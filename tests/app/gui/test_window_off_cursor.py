@@ -280,17 +280,17 @@ def test_a_window_with_no_room_is_counted_and_left_alone(
 def test_expected_frame_of_an_unsized_window_uses_its_size_hint(qapp: QApplication) -> None:
     """크기를 정하지 않은 창의 예상 프레임은 첫 표시에서 맞춰질 `sizeHint()`만큼 커야 한다.
 
-    고정 500×400 자식 하나를 레이아웃에 둔 창(resize 없음) -> 예상 프레임 폭 ≥ 500 · 높이 ≥ 400
+    고정 900×700 자식 하나를 레이아웃에 둔 창(resize 없음) -> 예상 프레임 폭 ≥ 900 · 높이 ≥ 700
     """
     win = QWidget()
     child = QWidget()
-    child.setFixedSize(500, 400)
+    child.setFixedSize(900, 700)  # 최상위 창 기본 크기(640×480)보다 커야 둘을 가른다
     layout = QVBoxLayout(win)
     layout.addWidget(child)
     assert not win.testAttribute(Qt.WidgetAttribute.WA_Resized), "전제: 크기를 정하지 않았다"
     frame = expected_frame(win)
-    assert frame.width() >= 500
-    assert frame.height() >= 400
+    assert frame.width() >= 900
+    assert frame.height() >= 700
     win.deleteLater()
 
 
