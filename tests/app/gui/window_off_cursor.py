@@ -25,7 +25,8 @@ from tests.qt_platform import NATIVE_SWITCH
 # 창 프레임과 커서 사이에 두는 거리(px). 표시 전에 모르는 제목 표시줄 높이(macOS 약 28px)보다 커야
 # 표시 뒤 프레임이 커서 쪽으로 자라도 덮지 않는다
 CURSOR_GAP = 48
-# 표시 전에 프레임 여백을 모를 때(`frameGeometry()` == `geometry()`) 창 높이에 더해 두는 제목 표시줄 몫(px)
+# 표시 전에 프레임 여백을 모를 때(`frameGeometry()` == `geometry()`) 창 높이에 더해 두는 제목 표시줄 몫(px).
+# 테두리 없는 창(`FramelessWindowHint`)에는 더하지 않는다
 TITLE_GUESS = 40
 # 한 번 살펴본 창에 다는 동적 속성 이름 — 다시 보일 때(숨겼다 다시 보임)는 옮기지 않는다
 SEEN_PROPERTY = "_cvdv2WindowOffCursorSeen"
@@ -112,7 +113,8 @@ class WindowOffCursor(QObject):
         ):
             return
         frame = window.frameGeometry()
-        if frame == window.geometry():
+        frameless = bool(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
+        if frame == window.geometry() and not frameless:
             frame = QRect(frame.topLeft(), frame.size() + QSize(0, TITLE_GUESS))
         cursor = QCursor.pos()
         if not covers(frame, cursor):
