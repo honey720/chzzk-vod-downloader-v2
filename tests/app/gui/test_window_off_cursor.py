@@ -18,6 +18,9 @@ from tests.app.gui.window_off_cursor import (
 )
 from tests.qt_platform import NATIVE_SWITCH
 
+# 감싸기 전 `QWidget.show` — native 실행에서 공용 픽스처가 테스트마다 감싸기 전, 모듈을 읽을 때 잡아 둔다.
+# 테스트의 도우미는 이것을 감싸야 공용 픽스처의 감싸기와 겹치지 않는다
+ORIGINAL_SHOW = QWidget.show
 AVAILABLE = QRect(0, 0, 1600, 900)  # 순수 함수 테스트의 작업 영역(가상 값)
 SIZE = (500, 400)  # 순수 함수 테스트의 창 크기(px)
 
@@ -112,8 +115,8 @@ def test_covers_counts_the_gap(cursor: tuple[int, int], expected: bool) -> None:
     ("environ", "expected"),
     [({}, False), ({NATIVE_SWITCH: "0"}, False), ({NATIVE_SWITCH: "1"}, True)],
 )
-def test_filter_is_wanted_only_in_native_runs(environ: dict[str, str], expected: bool) -> None:
-    """필터는 `CVDV2_TEST_NATIVE=1`일 때만 걸어야 한다.
+def test_wrapping_is_wanted_only_in_native_runs(environ: dict[str, str], expected: bool) -> None:
+    """`QWidget.show` · `QDialog.open` 감싸기는 `CVDV2_TEST_NATIVE=1`일 때만 해야 한다.
 
     표의 환경 변수 -> 표의 결과
     """
@@ -156,7 +159,7 @@ def _screen_centre(qapp: QApplication) -> QPoint:
 
 def _show(keeper: WindowOffCursor, window: QWidget) -> QWidget:
     """감싼 `QWidget.show`로 창을 띄운다."""
-    keeper.wrap(QWidget.show)(window)
+    keeper.wrap(ORIGINAL_SHOW)(window)
     QApplication.processEvents()
     assert window.isVisible()
     return window
