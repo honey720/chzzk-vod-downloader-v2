@@ -1,7 +1,7 @@
 """native 실행에서 테스트 창을 실제 커서 밖으로 옮기는 도우미 테스트 (#667)."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
@@ -122,65 +122,74 @@ def test_the_gui_fixture_installs_the_filter_exactly_in_native_runs(qapp: QAppli
 
 
 class _FakeCursor:
-    """`QCursor.pos()`만 흉내 낸다 — 실제 커서를 읽지도 옮기지도 않는다."""
+    """`QCursor.pos()`만 흉내 낸다 — 실제 커서를 읽지도 옮기지도 않는다.
 
-    at = QPoint()
+    native 창은 `show()` 안에서 OS가 첫 자리를 정한다(Windows는 표시 전 (0, 0)에서 화면 가운데로). 그래서
+    커서 자리는 미리 정하지 않고, 필터가 읽는 순간 그때의 창 프레임에서 `offset`만큼 떨어진 곳으로 낸다.
+    """
+
+    window: QWidget | None = None
+    offset: Callable[[QRect], QPoint] = staticmethod(lambda frame: frame.center())
+    read: list[QPoint] = []
 
     @classmethod
     def pos(cls) -> QPoint:
-        """흉내 낸 커서 자리."""
-        return cls.at
+        """흉내 낸 커서 자리 — 읽은 자리는 `read`에 남는다."""
+        assert cls.window is not None
+        at = cls.offset(cls.window.frameGeometry())
+        cls.read.append(at)
+        return at
 
 
 @pytest.fixture
 def keeper(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[WindowOffCursor]:
-    """테스트 동안만 앱에 건 필터 — 커서 자리는 `_FakeCursor.at`."""
+    """테스트 동안만 앱에 건 필터 — 커서 자리는 `_FakeCursor`가 정한다."""
     monkeypatch.setattr(window_off_cursor, "QCursor", _FakeCursor)
+    monkeypatch.setattr(_FakeCursor, "read", [])
     keeper = WindowOffCursor()
     qapp.installEventFilter(keeper)
     yield keeper
     qapp.removeEventFilter(keeper)
 
 
-def _window(size: tuple[int, int] = (300, 200)) -> QWidget:
+def _show(
+    size: tuple[int, int] = (300, 200),
+    offset: Callable[[QRect], QPoint] = lambda frame: frame.center(),
+    flags: Qt.WindowType | None = None,
+) -> QWidget:
+    """창을 만들어 흉내 커서를 `offset` 자리에 두고 처음 보인다."""
     top = QWidget()
+    if flags is not None:
+        top.setWindowFlag(flags)
     top.resize(*size)
+    _FakeCursor.window = top
+    _FakeCursor.offset = staticmethod(offset)
+    top.show()
+    QApplication.processEvents()
+    assert top.isVisible()
     return top
-
-
-def _cursor_over(window: QWidget) -> QPoint:
-    """첫 표시 전 창 자리의 가운데에 흉내 커서를 둔다."""
-    _FakeCursor.at = window.frameGeometry().center()
-    return _FakeCursor.at
 
 
 def test_a_window_over_the_cursor_is_moved_off_it(keeper: WindowOffCursor) -> None:
     """처음 보이는 창이 커서를 덮으면 크기는 그대로 커서를 덮지 않는 자리로 옮겨져야 한다.
 
-    300×200 창 · 커서 = 창 가운데 -> 보인 뒤 프레임이 커서를 덮지 않음 · 크기 300×200 · moved 1
+    300×200 창 · 커서 = 그때 창 가운데 -> 보인 뒤 프레임이 그 커서를 덮지 않음 · 크기 그대로 · moved 1
     """
-    win = _window()
-    cursor = _cursor_over(win)
-    win.show()
-    QApplication.processEvents()
-    assert win.isVisible()
-    assert not covers(win.frameGeometry(), cursor)
+    win = _show()
+    assert len(_FakeCursor.read) == 1
+    assert not covers(win.frameGeometry(), _FakeCursor.read[0])
     assert win.size().toTuple() == (300, 200)
     assert keeper.take() == {"moved": 1}
     win.hide()
 
 
 def test_a_window_away_from_the_cursor_stays(keeper: WindowOffCursor) -> None:
-    """처음 보이는 창이 커서를 덮지 않으면 그 자리에 있어야 한다.
+    """처음 보이는 창이 커서를 덮지 않으면 옮기지 않아야 한다.
 
-    커서 = 창 프레임에서 `CURSOR_GAP` + 10px 왼쪽 -> 표시 전 자리 그대로 · 센 것 없음
+    커서 = 그때 창 프레임에서 `CURSOR_GAP` + 10px 왼쪽 -> 커서를 한 번 읽음 · 센 것 없음
     """
-    win = _window()
-    before = win.pos()
-    _FakeCursor.at = QPoint(win.frameGeometry().left() - CURSOR_GAP - 10, before.y())
-    win.show()
-    QApplication.processEvents()
-    assert win.pos() == before
+    win = _show(offset=lambda frame: QPoint(frame.left() - CURSOR_GAP - 10, frame.top()))
+    assert len(_FakeCursor.read) == 1
     assert keeper.take() == {}
     win.hide()
 
@@ -188,33 +197,32 @@ def test_a_window_away_from_the_cursor_stays(keeper: WindowOffCursor) -> None:
 def test_a_window_placed_by_the_test_is_left_alone(keeper: WindowOffCursor) -> None:
     """테스트가 `move()`로 자리를 정한 창은 커서를 덮어도 옮기지 않아야 한다.
 
-    move(120, 90) · 커서 = 창 가운데 -> 보인 뒤 pos() == (120, 90) · 센 것 없음
+    move(120, 90) · 커서 = 창 가운데 -> 커서를 읽지 않음 · 센 것 없음
     """
-    win = _window()
-    win.move(120, 90)
-    _cursor_over(win)
-    win.show()
+    top = QWidget()
+    top.resize(300, 200)
+    top.move(120, 90)
+    _FakeCursor.window = top
+    _FakeCursor.offset = staticmethod(lambda frame: frame.center())
+    top.show()
     QApplication.processEvents()
-    assert win.pos().toTuple() == (120, 90)
+    assert top.isVisible()
+    assert _FakeCursor.read == []
     assert keeper.take() == {}
-    win.hide()
+    top.hide()
 
 
 def test_a_window_is_placed_only_on_its_first_show(keeper: WindowOffCursor) -> None:
-    """한 번 옮긴 창을 숨겼다 다시 보이면 다시 옮기지 않아야 한다.
+    """한 번 살핀 창을 숨겼다 다시 보이면 다시 살피지 않아야 한다.
 
-    첫 표시(옮김) · 숨김 · 커서를 새 자리 가운데로 · 다시 표시 -> 자리 그대로 · moved 1
+    첫 표시(옮김) · 숨김 · 다시 표시(커서 = 그때 창 가운데) -> 커서를 한 번만 읽음 · moved 1
     """
-    win = _window()
-    _cursor_over(win)
-    win.show()
-    QApplication.processEvents()
+    win = _show()
     win.hide()
-    placed = win.pos()
-    _FakeCursor.at = win.frameGeometry().center()
     win.show()
     QApplication.processEvents()
-    assert win.pos() == placed
+    assert win.isVisible()
+    assert len(_FakeCursor.read) == 1
     assert keeper.take() == {"moved": 1}
     win.hide()
 
@@ -222,15 +230,10 @@ def test_a_window_is_placed_only_on_its_first_show(keeper: WindowOffCursor) -> N
 def test_a_popup_is_left_alone(keeper: WindowOffCursor) -> None:
     """팝업 창은 커서를 덮어도 옮기지 않아야 한다.
 
-    Qt.Popup 창 · 커서 = 창 가운데 -> 보인 뒤에도 프레임이 커서를 덮음 · 센 것 없음
+    Qt.Popup 창 · 커서 = 창 가운데 -> 커서를 읽지 않음 · 센 것 없음
     """
-    win = _window()
-    win.setWindowFlag(Qt.WindowType.Popup)
-    cursor = _cursor_over(win)
-    win.show()
-    QApplication.processEvents()
-    assert win.isVisible()
-    assert covers(win.frameGeometry(), cursor)
+    win = _show(flags=Qt.WindowType.Popup)
+    assert _FakeCursor.read == []
     assert keeper.take() == {}
     win.hide()
 
@@ -240,14 +243,11 @@ def test_a_window_with_no_room_is_counted_and_left_alone(
 ) -> None:
     """작업 영역이 좁아 비킬 자리가 없으면 옮기지 않고 no_room으로 세어야 한다.
 
-    창 = 작업 영역에서 `CURSOR_GAP`씩 뺀 크기 · 커서 = 창 가운데 -> 자리 그대로 · no_room 1
+    창 = 작업 영역에서 `CURSOR_GAP`씩 뺀 크기 · 커서 = 창 가운데 -> 보인 뒤에도 커서를 덮음 · no_room 1
     """
     available = qapp.primaryScreen().availableGeometry()
-    win = _window((available.width() - CURSOR_GAP, available.height() - CURSOR_GAP))
-    before = win.pos()
-    _cursor_over(win)
-    win.show()
-    QApplication.processEvents()
-    assert win.pos() == before
+    win = _show((available.width() - CURSOR_GAP, available.height() - CURSOR_GAP))
+    assert len(_FakeCursor.read) == 1
+    assert covers(win.frameGeometry(), _FakeCursor.read[0])
     assert keeper.take() == {"no_room": 1}
     win.hide()
