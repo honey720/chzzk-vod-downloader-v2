@@ -1,13 +1,16 @@
 """GUI 테스트 공통 픽스처."""
 
+import os
 from collections.abc import Iterator
 
 import pytest
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from app.widgets import tip_bubble
 from tests.app.gui.mouse_buttons import release_left_by
 from tests.app.gui.pointer_moves import PointerMoves
+from tests.app.gui.window_off_cursor import install_once, window_off_cursor_wanted
 
 # 프로세스 하나에 하나 — 마지막 자리를 테스트 사이에도 기억한다
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
@@ -46,3 +49,25 @@ def _pointer_moves_hover(monkeypatch: pytest.MonkeyPatch) -> None:
     `tests/app/gui/pointer_moves.py`. 테스트 본문은 그대로 `QTest.mouseMove`를 부른다.
     """
     monkeypatch.setattr(QTest, "mouseMove", _POINTER_MOVES)
+
+
+@pytest.fixture(autouse=True)
+def _window_off_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """native 실행에서 테스트 창이 처음 보일 때 실제 커서를 덮으면 덮지 않는 자리로 옮긴다(#667).
+
+    실제 커서 아래에 창이 뜨면 OS가 보내는 Enter로 hover가 커서 아래 위젯으로 옮겨 간다. 커서는 옮기지
+    않는다 — 까닭과 옮기지 않는 창은 `tests/app/gui/window_off_cursor.py`. 그 테스트가 옮긴 창 수 ·
+    자리가 없어 못 옮긴 창 수는 junit 속성 `window_off_cursor_<moved|no_room>`으로 남긴다.
+
+    offscreen · CI에서는 아무것도 하지 않는다 — `qapp`도 청하지 않는다(테스트 뒤 정리가 `qapp`을 청한
+    테스트에만 순환 수집을 돌리므로, 청하면 offscreen 동작이 바뀐다).
+    """
+    if not window_off_cursor_wanted(os.environ):
+        yield
+        return
+    keeper = install_once(QApplication.instance() or request.getfixturevalue("qapp"))
+    record = request.getfixturevalue("record_property")
+    keeper.take()
+    yield
+    for kind, count in sorted(keeper.take().items()):
+        record(f"window_off_cursor_{kind}", count)
