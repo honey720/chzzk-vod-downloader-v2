@@ -5,13 +5,14 @@ import os
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
 from tests.app.gui import window_off_cursor
 from tests.app.gui.window_off_cursor import (
     CURSOR_GAP,
     WindowOffCursor,
     covers,
+    expected_frame,
     spot_off_cursor,
     window_off_cursor_wanted,
 )
@@ -274,3 +275,30 @@ def test_a_window_with_no_room_is_counted_and_left_alone(
     assert not win.testAttribute(Qt.WidgetAttribute.WA_Moved)
     assert keeper.take() == {"no_room": 1}
     win.hide()
+
+
+def test_expected_frame_of_an_unsized_window_uses_its_size_hint(qapp: QApplication) -> None:
+    """크기를 정하지 않은 창의 예상 프레임은 첫 표시에서 맞춰질 `sizeHint()`만큼 커야 한다.
+
+    고정 500×400 자식 하나를 레이아웃에 둔 창(resize 없음) -> 예상 프레임 폭 ≥ 500 · 높이 ≥ 400
+    """
+    win = QWidget()
+    child = QWidget()
+    child.setFixedSize(500, 400)
+    layout = QVBoxLayout(win)
+    layout.addWidget(child)
+    assert not win.testAttribute(Qt.WidgetAttribute.WA_Resized), "전제: 크기를 정하지 않았다"
+    frame = expected_frame(win)
+    assert frame.width() >= 500
+    assert frame.height() >= 400
+    win.deleteLater()
+
+
+def test_expected_frame_of_a_sized_window_keeps_its_size(qapp: QApplication) -> None:
+    """크기를 정한 창의 예상 프레임 폭은 정한 폭 그대로여야 한다.
+
+    resize(300, 200)인 창 -> 예상 프레임 폭 300
+    """
+    win = _window()
+    assert expected_frame(win).width() == 300
+    win.deleteLater()

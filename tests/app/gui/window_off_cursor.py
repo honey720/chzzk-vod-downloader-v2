@@ -26,7 +26,7 @@
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QWidget
 
@@ -83,12 +83,26 @@ def spot_off_cursor(frame: QRect, cursor: QPoint, available: QRect) -> QPoint | 
     return None
 
 
+def _first_show_size(window: QWidget) -> QSize:
+    """첫 `show()` 뒤의 클라이언트 크기를 어림한다.
+
+    크기를 정하지 않은 창(`Qt.WA_Resized` 없음)은 Qt가 첫 `show()`에서 `adjustSize()`로 `sizeHint()`에 맞춘다.
+    그래서 지금 크기와 `sizeHint()` 중 큰 쪽으로 잡는다. 스타일이 크기에 들어가게 먼저 polish한다(Qt도 첫
+    `show()`에서 한다).
+    """
+    if window.testAttribute(Qt.WidgetAttribute.WA_Resized):
+        return window.size()
+    window.ensurePolished()
+    return window.size().expandedTo(window.sizeHint())
+
+
 def expected_frame(window: QWidget) -> QRect:
     """`window`를 지금 띄우면 Qt가 놓을 프레임 사각형.
 
     네이티브 창이 이미 있으면(`winId()`를 불렀음) 그 자리 그대로다. 없으면 Qt가 자리를 정하지 않은 창을 놓는
     규칙을 따른다 — 부모가 있는 대화상자는 부모 창 가운데, 그 밖은 창이 놓일 화면 작업 영역의 가운데에
-    클라이언트 사각형을 둔다. 프레임 여백을 모르면 위에 `TITLE_GUESS`를 더한다.
+    클라이언트 사각형을 둔다. 크기는 첫 `show()` 뒤의 크기다(`_first_show_size`). 프레임 여백을 모르면 위에
+    `TITLE_GUESS`를 더한다.
     """
     frameless = bool(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
     if window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
@@ -97,7 +111,7 @@ def expected_frame(window: QWidget) -> QRect:
             return frame
         client = frame
     else:
-        client = QRect(QPoint(0, 0), window.size())
+        client = QRect(QPoint(0, 0), _first_show_size(window))
         parent = window.parentWidget()
         if parent is not None:
             client.moveCenter(parent.window().frameGeometry().center())
