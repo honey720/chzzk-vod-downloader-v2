@@ -56,6 +56,7 @@ from PySide6.QtCore import (
     QObject,
     QSize,
     Qt,
+    QTimer,
     QUrl,
 )
 
@@ -295,7 +296,7 @@ class _SameWidth(QObject):
 
     `fixed`면 폭을 고정하고(탭 안 선택 칸 — 칸 열 오른쪽 끝에 같은 폭으로 선다), 아니면 최소폭만 맞춘다(경로 버튼
     둘 — 늘어나는 폭은 레이아웃이 반씩 나눈다). 글 · 선택지를 바꾼 뒤 `fit()`을 부른다. 위젯의 polish · 스타일 · 글꼴이
-    바뀌면 저절로 다시 맞춘다 — QSS를 받아 sizeHint가 바뀌어도 따라간다.
+    바뀌면 저절로 다시 맞춘다 — QSS를 받아 sizeHint가 바뀌어도 따라간다. 글꼴 변경만 이벤트 처리 뒤에 잰다.
     """
 
     _EVENTS = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.FontChange)
@@ -335,7 +336,10 @@ class _SameWidth(QObject):
             self._fitting = False
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() in self._EVENTS:
+        if event.type() == QEvent.Type.FontChange:
+            # 필터가 받을 때는 글꼴만 바뀌고 sizeHint 캐시는 옛 글꼴 폭이다 — 위젯이 처리한 뒤로 미룬다(#673)
+            QTimer.singleShot(0, self, self.fit)
+        elif event.type() in self._EVENTS:
             self.fit()
         return False
 
