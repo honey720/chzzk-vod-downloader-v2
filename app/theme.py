@@ -186,6 +186,7 @@ FONTS = {
     "fontSizeTitle": "14px",  # 카드 제목 — 굵게(설계 §11.4 「크기 둘 14 · 12」, #550)
     "fontSizeBase": "14px",  # 앱 기본(입력창·버튼 등)
     "fontSizeMeta": "12px",  # 카드의 제목 밖 글(채널명 · 날짜 · 상태 · 저장 위치 · 정보) — #550
+    "fontSizeGroupHeader": "16px",  # 설정 창 묶음 머리글만 — 굵게, 옵션명(14)보다 먼저 읽힌다(#673)
 }
 
 #: 다크 테마 토큰 — 이 저장소의 모든 색·모서리·간격 값의 유일한 정의 지점.
@@ -905,8 +906,11 @@ class _DropDownComboBoxStyle(QProxyStyle):
     `ChoiceCombo`(펼치면 Qt 목록 대신 메뉴)로 바뀌어 두 동작이 걸릴 Qt 목록이 앱에 없으므로 걷어냈다(#620 · #622).
 
     체크박스 네모는 여기서 그린다(#673) — 앱의 모든 `QCheckBox`에 한 곳에서 적용되고 색은 토큰만 쓴다. QSS
-    `::indicator`로 그리면 ✓에 그림 파일이 필요하고 색이 theme.py 밖으로 나간다. 키보드 초점은 네모에 그리지 않는다
-    — 설정 창은 행 띠가 보인다(`app/views/dialog.py`).
+    `::indicator`로 그리면 ✓에 그림 파일이 필요하고 색이 theme.py 밖으로 나간다.
+
+    상태는 상자 자신이 낸다(설정 창 행 규칙 — 행 띠 없음, #673): 꺼진 상자 호버 = 테두리 한 단계(textMuted → text),
+    켠 상자 호버 = accentHover. 키보드로 받은 초점(`keyFocus` — app/widgets/focus_ring.py)이면 테두리를 강조색으로, 켠
+    상자는 채움과 대비가 나는 focusOnAccent로 그린다. 선택 줄 체크박스(`SelectCheck`)는 이 스타일을 거치지 않는다.
     """
 
     def pixelMetric(
@@ -936,12 +940,16 @@ class _DropDownComboBoxStyle(QProxyStyle):
             super().drawPrimitive(element, option, painter, widget)
             return
         state = option.state
-        names = check_box_colors(
-            bool(state & (QStyle.StateFlag.State_On | QStyle.StateFlag.State_NoChange)),
-            hover=bool(state & QStyle.StateFlag.State_MouseOver),
-            pressed=bool(state & QStyle.StateFlag.State_Sunken),
-            enabled=bool(state & QStyle.StateFlag.State_Enabled),
-        )
+        checked = bool(state & (QStyle.StateFlag.State_On | QStyle.StateFlag.State_NoChange))
+        hover = bool(state & QStyle.StateFlag.State_MouseOver)
+        pressed = bool(state & QStyle.StateFlag.State_Sunken)
+        enabled = bool(state & QStyle.StateFlag.State_Enabled)
+        names = check_box_colors(checked, hover=hover, pressed=pressed, enabled=enabled)
+        if enabled and not checked and hover and not pressed:
+            names = dict(names, border="text")
+        key_focus = widget is not None and widget.property("keyFocus") is True
+        if enabled and key_focus and state & QStyle.StateFlag.State_HasFocus:
+            names = dict(names, border="focusOnAccent" if checked else "accent")
         side = METRICS["selectCheckBox"]
         rect = option.rect
         box = QRectF(

@@ -391,28 +391,49 @@ QDialog QPushButton[role="subtle"][keyFocus="true"]:focus {
     padding: 3px 7px;
 }
 
-/* ---------- 설정 창 체크박스 행 (#673) ----------
- * 옵션명은 라벨 열(role="checkLabel"), 상자는 칸 열 왼쪽 끝이다(app/views/dialog.py::_CheckRow). 상자와 Fusion 초점
- * 사각형 끔은 앱 스타일이 맡는다(app/theme.py — `outline: none`은 체크박스의 초점 사각형에 닿지 않는다).
- * 행 띠(QFrame#settingsCheckBand)는 라벨 왼쪽 · 칸 오른쪽 선 바깥 6px까지 — 투명 테두리 1px가 자리를 미리 잡는다.
- * 호버 = 면 rowHoverBg, 키보드 초점 = 가장자리 강조색 1px(탭 칩 초점 규칙과 같다). 마우스 초점에는 테두리가 없다 */
-QFrame#settingsCheckBand {
+/* ---------- 설정 창 행 규칙 (#673) ----------
+ * 탭 쪽 안 배치는 app/views/dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
+ * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 없음 · 아래 구분선), 행 사이 구분선 border 1px, 꺼진 옵션명.
+ * 컨트롤 모서리는 6(controlRadius) — 선택 칸 · 입력 칸 · 즐겨찾기 목록 · 탭 쪽 버튼 · 이 창 대화상자 버튼. 높이 32는
+ * 코드가 건다. 위아래 안쪽 여백 0은 고정 높이 안에서 글이 잘리지 않게 한다. 행 띠는 없다 — 호버 · 초점은 컨트롤 자신이
+ * 낸다(체크박스 상자는 app/theme.py 앱 스타일). 확인 창 · 별칭 입력 창은 이 창의 자식이지만 탭 쪽 · 이 창 버튼 상자
+ * 밖이라 이 절이 닿지 않는다 */
+QStackedWidget#settingsPages QLabel#settingsGroupHeader {
     background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: @controlRadius;
+    color: @text;
+    font-size: @fontSizeGroupHeader;
+    font-weight: bold;
+    border: none;
+    border-bottom: 1px solid @border;
+    padding: 0px;
 }
 
-QFrame#settingsCheckBand[hover="true"] {
-    background-color: @rowHoverBg;
-}
-
-QFrame#settingsCheckBand[keyFocus="true"] {
-    border-color: @accent;
+QStackedWidget#settingsPages QFrame#settingsRowLine {
+    background-color: @border;
+    border: none;
 }
 
 /* 체크박스가 꺼지면 옵션명도 흐리게 — 전역 QWidget 글 색 규칙이 꺼진 라벨에도 text를 칠하므로 따로 되살린다 */
-QDialog QLabel[role="checkLabel"]:disabled {
+QStackedWidget#settingsPages QLabel[role="optionName"]:disabled {
     color: @textDisabled;
+}
+
+QStackedWidget#settingsPages QComboBox,
+QStackedWidget#settingsPages QLineEdit,
+QStackedWidget#settingsPages QFrame#favoriteList {
+    border-radius: @controlRadius;
+}
+
+QStackedWidget#settingsPages QComboBox {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+QStackedWidget#settingsPages QPushButton,
+QDialog#SettingDialog > QDialogButtonBox QPushButton {
+    border-radius: @controlRadius;
+    padding-top: 0px;
+    padding-bottom: 0px;
 }
 
 /* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
