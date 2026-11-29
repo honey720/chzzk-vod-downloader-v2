@@ -8,8 +8,8 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QPoint, QRect, Qt, QTranslator
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTranslator
+from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QWidget
 
@@ -371,6 +371,74 @@ def test_clicking_just_right_of_the_option_text_leaves_the_check(
     check.toggled.connect(flips.append)
     _click_at(dialog, QPoint(_text_end(dialog, row) + PAST_TEXT, _row_y(dialog, row)))
     assert flips == []
+
+
+def _send_button(label: QLabel, kind: QEvent.Type, spot: QPoint) -> None:
+    """라벨에 왼쪽 버튼 누름 · 놓음 이벤트 하나를 보낸다 — 창 좌표 `spot`, 앞선 이동 이벤트 없음.
+
+    창의 QWindow로 보내면 QGuiApplication이 앞선 위치와 다른 놓음 앞에 이동 이벤트를 만들어 넣어, 「이동 없이 밖에서
+    놓음」을 낼 수 없다.
+    """
+    local = QPointF(label.mapFrom(label.window(), spot))
+    buttons = (
+        Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton(0)
+    )
+    event = QMouseEvent(
+        kind,
+        local,
+        QPointF(label.mapToGlobal(local)),
+        Qt.MouseButton.LeftButton,
+        buttons,
+        Qt.KeyboardModifier(0),
+    )
+    QApplication.sendEvent(label, event)
+    _pump()
+
+
+def _text_middle(dialog: SettingDialog, row: int) -> QPoint:
+    """그 행 옵션명 글자 가운데(창 좌표)."""
+    label = _label(dialog, row)
+    left = label.mapTo(dialog, label.contentsRect().topLeft()).x()
+    return QPoint((left + _text_end(dialog, row)) // 2, _row_y(dialog, row))
+
+
+def test_releasing_outside_the_option_text_leaves_the_check(
+    dark: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """옵션명 글자에서 누른 뒤 이동 없이 글자 오른쪽 빈 곳에서 놓으면 체크가 그대로고 상자 눌림이 풀려야 한다.
+
+    화면 탭 둘째 행 끔, 라벨에 글자 가운데 누름 -> 글자 오른쪽 끝 + 3px 놓음 -> toggled 0번 · isDown 거짓
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    label = _label(dialog, 1)
+    flips: list[bool] = []
+    check.toggled.connect(flips.append)
+    _send_button(label, QEvent.Type.MouseButtonPress, _text_middle(dialog, 1))
+    assert check.isDown(), "전제: 글자를 누르면 상자가 눌림"
+    outside = QPoint(_text_end(dialog, 1) + PAST_TEXT, _row_y(dialog, 1))
+    assert not label.rect().contains(label.mapFrom(dialog, outside)), "전제: 놓는 자리는 라벨 밖"
+    _send_button(label, QEvent.Type.MouseButtonRelease, outside)
+    assert flips == []
+    assert not check.isDown()
+
+
+def test_releasing_on_the_option_text_toggles_the_check(
+    dark: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """옵션명 글자에서 누른 뒤 이동 없이 글자 위에서 놓으면 체크가 한 번 바뀌어야 한다.
+
+    화면 탭 둘째 행 끔, 라벨에 글자 가운데 누름 · 놓음 -> toggled [True] · isDown 거짓
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    label = _label(dialog, 1)
+    flips: list[bool] = []
+    check.toggled.connect(flips.append)
+    _send_button(label, QEvent.Type.MouseButtonPress, _text_middle(dialog, 1))
+    _send_button(label, QEvent.Type.MouseButtonRelease, _text_middle(dialog, 1))
+    assert flips == [True]
+    assert not check.isDown()
 
 
 # ================================================================ 호버 · 초점 — 상자 자신
