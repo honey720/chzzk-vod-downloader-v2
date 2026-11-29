@@ -1,7 +1,7 @@
-"""설정 창 행 규칙 — 작은 컨트롤 오른쪽 끝 · 행 48 · 구분선 · 같은 폭 · 경로 버튼 반씩 · 묶음 머리글 (#673).
+"""설정 창 행 규칙 — 작은 컨트롤 오른쪽 끝 · 행 칸 상한 · 행 48 · 구분선 없음 · 같은 폭 · 경로 버튼 반씩 · 묶음 머리글 (#673).
 
 실제 전역 QSS · 앱 스타일로 설정 창을 띄우고 탭 쪽 좌표로 잰다. 기대값은 제품 상수를 읽지 않고 이 파일의 숫자
-(행 여백 8 · 컨트롤 32 · 덩어리 간격 4 · 머리글 16)와 위젯 기하 · pixel로 낸다.
+(행 여백 8 · 컨트롤 32 · 덩어리 간격 4 · 머리글 16 · 들여쓰기 16 · 묶음 여백 24 · 상한 560)와 위젯 기하 · pixel로 낸다.
 """
 
 from collections.abc import Callable, Iterator
@@ -35,11 +35,16 @@ PAD = 8  # 행 위아래 여백(px)
 ROW = PAD + CONTROL + PAD  # 한 줄 행 높이(px)
 ATTACHED = 4  # 넓은 칸 ↔ 딸린 버튼 줄(px)
 HEADER_PX = 16  # 묶음 머리글 글 크기(px)
-INK_SLACK = 2  # 글자 시작 x 차 허용(px) — 테두리 있는 굵은 머리글이 대조 라벨보다 1 ~ 2 왼쪽(offscreen 실측)
+INDENT = 16  # 머리글 아래 옵션명 들여쓰기(px) — 오너 결정(#673)
+GROUP_GAP = 24  # 둘째 묶음 머리글 위 여백(px) — 오너 결정(#673)
+CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
+INK_SLACK = 2  # 글자 시작 x 차 허용(px) — 굵은 머리글이 대조 라벨보다 1 ~ 2 왼쪽(offscreen 실측)
 WIDE = 480  # 넓은 폭 — 창 최소폭에 더하는 값(px)
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 CODES = ("ko_KR", "en_US")  # 재는 언어
 RULE_TABS = ("general", "download", "display")  # 작은 컨트롤이 있는 탭
+HEADED_TABS = ("general", "download")  # 묶음 머리글이 있는 탭
+PLAIN_TABS = ("display", "account", "advanced")  # 묶음 머리글이 없는 탭
 #: 묶음 머리글 글 — 탭마다 위에서 아래(`translations/*.ts`)
 HEADERS = {
     "ko_KR": {
@@ -146,9 +151,25 @@ def _small_controls(page: QWidget) -> list[QWidget]:
 
 
 def _lines(page: QWidget) -> list[QRect]:
-    """보이는 구분선(높이 1 QFrame) 사각형 — 위에서 아래."""
-    found = [_rect(f, page) for f in _visible(page, QFrame) if f.height() == 1]
+    """보이는 가로 선 꼴 QFrame(높이 1 ~ 2 · 탭 쪽 폭 반 이상) 사각형 — 위에서 아래."""
+    found = [
+        _rect(f, page)
+        for f in _visible(page, QFrame)
+        if f.height() <= 2 and f.width() * 2 >= page.width()
+    ]
     return sorted(found, key=QRect.top)
+
+
+def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
+    """탭 쪽 행마다 초점을 받는 칸 덩어리(작은 컨트롤 · 넓은 칸 · 라벨 열 버튼) — 위에서 아래."""
+    units = {
+        "general": [dialog.language, dialog.afterDownload],
+        "download": [dialog.downloadPathRow, dialog.favoritesBox, dialog.defaultResolution],
+        "display": list(dialog.displayChecks.values()),
+        "account": [dialog.nidaut, dialog.nidses, dialog.helpButton],
+        "advanced": [dialog.logsFolder],
+    }[key]
+    return sorted(units, key=lambda w: w.mapTo(dialog.page[key], QPoint(0, 0)).y())
 
 
 def _headers(page: QWidget) -> list[QLabel]:
@@ -174,24 +195,43 @@ def _gap(colour: QColor, token: str) -> int:
 # ================================================================ 작은 컨트롤 · 행
 
 
-@pytest.mark.parametrize("extra", [0, WIDE])
-@pytest.mark.parametrize("code", CODES)
-def test_small_controls_share_one_right_edge_on_every_tab(
-    opened: Callable[[str, int], SettingDialog], code: str, extra: int
-) -> None:
-    """일반 · 다운로드 · 화면 탭의 선택 칸 · 체크박스 오른쪽 끝이 모두 탭 쪽 오른쪽 끝 한 값이어야 한다.
-
-    ko · en, 최소폭 · +480, 탭 셋 -> 작은 컨트롤 오른쪽 끝 x 집합 = {탭 쪽 폭}
-    """
-    dialog = opened(code, extra)
-    edges = set()
+def _small_control_edges(dialog: SettingDialog) -> tuple[set[int], set[int]]:
+    """탭 셋의 (작은 컨트롤 오른쪽 끝 x 집합, 탭 쪽 폭 집합)."""
+    edges: set[int] = set()
+    widths: set[int] = set()
     for key in RULE_TABS:
         page = _page(dialog, key)
         controls = _small_controls(page)
         assert controls, f"{key}: 전제 — 작은 컨트롤이 있다"
         edges |= {_rect(w, page).right() + 1 for w in controls}
-        edges.add(page.width())
-    assert len(edges) == 1, f"오른쪽 끝이 여럿: {sorted(edges)}"
+        widths.add(page.width())
+    return edges, widths
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_small_controls_share_the_page_right_edge_below_the_cap(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """탭 쪽 폭이 560 아래면 작은 컨트롤 오른쪽 끝이 모두 탭 쪽 오른쪽 끝 한 값이어야 한다.
+
+    ko · en, 최소폭, 탭 셋 -> 작은 컨트롤 오른쪽 끝 x 집합 = {탭 쪽 폭}
+    """
+    edges, widths = _small_control_edges(opened(code))
+    assert len(widths) == 1 and max(widths) < CAP, f"전제 — 탭 쪽 폭 {sorted(widths)} < {CAP}"
+    assert edges == widths, f"오른쪽 끝 {sorted(edges)} ≠ 탭 쪽 폭 {sorted(widths)}"
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_small_controls_stop_at_the_cap_on_a_wide_window(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """탭 쪽 폭이 560보다 넓으면 작은 컨트롤 오른쪽 끝이 모두 560이어야 한다.
+
+    ko · en, 최소폭 + 480, 탭 셋 -> 작은 컨트롤 오른쪽 끝 x 집합 = {560}
+    """
+    edges, widths = _small_control_edges(opened(code, WIDE))
+    assert min(widths) > CAP, f"전제 — 탭 쪽 폭 {sorted(widths)} > {CAP}"
+    assert edges == {CAP}, f"오른쪽 끝 {sorted(edges)}"
 
 
 @pytest.mark.parametrize("code", CODES)
@@ -215,78 +255,83 @@ def test_controls_in_a_page_are_32_high(
 
 
 @pytest.mark.parametrize("code", CODES)
-def test_single_line_rows_between_lines_are_48_high(
+def test_single_line_rows_are_48_high(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """구분선 사이 한 줄 행의 높이가 48이고 컨트롤이 위아래 8씩 떨어져야 한다.
+    """한 줄 행이 48 간격으로 쌓이고 첫 컨트롤이 탭 쪽 위끝에서 8 아래여야 한다.
 
-    ko · en, 화면 · 계정 탭: 구분선(또는 탭 쪽 위끝) ~ 다음 구분선 = 48, 그 안 컨트롤 위 · 아래 여백 = 8
+    ko · en, 화면 탭 체크박스 셋 · 계정 탭 입력 칸 둘 -> 첫 위끝 = 8, 이웃 위끝 차 = 48
     """
     dialog = opened(code)
-    for key, kinds in (("display", (QCheckBox,)), ("account", (QLineEdit,))):
+    for key, kinds, count in (("display", (QCheckBox,), 3), ("account", (QLineEdit,), 2)):
         page = _page(dialog, key)
-        lines = _lines(page)
-        assert len(lines) == 2, f"{key}: 전제 — 구분선 둘"
-        tops = [0] + [line.bottom() + 1 for line in lines[:-1]]
-        controls = sorted(
-            (_rect(w, page) for kind in kinds for w in _visible(page, kind)), key=QRect.top
-        )
-        assert len(controls) == {"display": 3, "account": 2}[key], f"{key}: 전제 — 컨트롤 수"
-        for top, line, control in zip(tops, lines, controls[: len(lines)], strict=True):
-            assert line.top() - top == ROW, f"{key}: 행 {top} ~ {line.top()}"
-            assert control.top() - top == PAD and line.top() - (control.bottom() + 1) == PAD
+        tops = sorted(_rect(w, page).top() for kind in kinds for w in _visible(page, kind))
+        assert len(tops) == count, f"{key}: 전제 — 컨트롤 수"
+        assert tops[0] == PAD, f"{key}: 첫 컨트롤 위끝 {tops[0]}"
+        assert [b - a for a, b in zip(tops, tops[1:])] == [ROW] * (count - 1), f"{key}: {tops}"
 
 
 @pytest.mark.parametrize("code", CODES)
-def test_controls_keep_eight_from_every_rule_line(
+def test_controls_keep_eight_from_neighbour_rows_and_headers(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """초점을 받는 컨트롤 사각형과 구분선 · 머리글 아랫줄 사이가 8 이상이어야 한다.
+    """행마다 초점을 받는 칸 덩어리와 가로로 겹치는 다른 행 덩어리 · 머리글 사이가 8 이상이어야 한다.
 
-    ko · en, 다섯 탭 -> 컨트롤(선택 칸 · 입력 칸 · 버튼 · 체크박스 · 목록) 위아래 끝 ↔ 가로로 겹치는 구분선 ≥ 8
+    ko · en, 다섯 탭 -> 칸 덩어리(선택 칸 · 체크박스 · 입력 칸 · 경로 줄 · 즐겨찾기 · 버튼) 위아래 끝 ↔
+    다른 덩어리 · 머리글 위아래 끝 ≥ 8
     """
     dialog = opened(code)
     near = []
     for key in TAB_KEYS:
         page = _page(dialog, key)
-        rules = _lines(page) + [
-            QRect(h.mapTo(page, QPoint(0, h.height() - 1)), h.size().__class__(h.width(), 1))
-            for h in _headers(page)
-        ]
-        controls = [
-            w
-            for kind in (QComboBox, QLineEdit, QPushButton, QCheckBox)
-            for w in _visible(page, kind)
-        ] + [dialog.favoriteList] * (key == "download")
-        for control in controls:
-            box = _rect(control, page)
-            for rule in rules:
-                if rule.right() < box.left() or rule.left() > box.right():
+        units = [(w.objectName(), _rect(w, page)) for w in _row_units(dialog, key)]
+        others = units + [(h.text(), _rect(h, page)) for h in _headers(page)]
+        for name, box in units:
+            for other, rect in others:
+                if other == name or rect.right() < box.left() or rect.left() > box.right():
                     continue
                 gap = (
-                    rule.top() - (box.bottom() + 1)
-                    if rule.top() > box.bottom()
-                    else box.top() - (rule.bottom() + 1)
+                    rect.top() - (box.bottom() + 1)
+                    if rect.top() > box.bottom()
+                    else box.top() - (rect.bottom() + 1)
                 )
                 if gap < PAD:
-                    near.append((key, control.objectName(), gap))
+                    near.append((key, name, other, gap))
     assert near == []
 
 
-def test_rule_lines_are_drawn_in_the_border_colour(
+@pytest.mark.parametrize("code", CODES)
+def test_no_rule_lines_between_rows(opened: Callable[[str, int], SettingDialog], code: str) -> None:
+    """다섯 탭 어디에도 행 사이 구분선 위젯이 없어야 한다.
+
+    ko · en, 다섯 탭 -> 보이는 가로 선 꼴 QFrame 0개 · objectName settingsRowLine 위젯 0개
+    """
+    dialog = opened(code)
+    found = {key: _lines(_page(dialog, key)) for key in TAB_KEYS}
+    assert {key: rects for key, rects in found.items() if rects} == {}
+    assert dialog.findChildren(QFrame, "settingsRowLine") == []
+
+
+def test_group_headers_have_no_bottom_line(
     opened: Callable[[str, int], SettingDialog],
 ) -> None:
-    """화면 탭 행 사이 구분선 pixel이 border여야 한다.
+    """묶음 머리글 맨 아래 pixel 줄이 머리글 맨 위 줄과 같은 색이어야 한다.
 
-    ko, 화면 탭 구분선 둘 -> 가로 가운데 pixel = border
+    ko, 일반 · 다운로드 머리글 넷 -> 오른쪽 끝 − 2 열의 맨 아래 pixel = 맨 위 pixel(글자 없는 자리)
     """
     dialog = opened("ko_KR")
-    page = _page(dialog, "display")
-    lines = _lines(page)
-    assert len(lines) == 2, "전제 — 구분선 둘"
-    image = page.grab().toImage()
-    for line in lines:
-        assert _gap(_pixel(image, line.center().x(), line.top()), "border") <= SLACK
+    for key in HEADED_TABS:
+        page = _page(dialog, key)
+        for header in _headers(page):
+            image = header.grab().toImage()
+            x = header.width() - 2
+            top = _pixel(image, x, 0)
+            bottom = _pixel(image, x, header.height() - 1)
+            assert (
+                abs(top.red() - bottom.red())
+                + abs(top.green() - bottom.green())
+                + abs(top.blue() - bottom.blue())
+            ) <= SLACK, f"{header.text()}: 아래 {bottom.name()} ≠ 위 {top.name()}"
 
 
 # ================================================================ 같은 폭 · 넓은 칸
@@ -414,12 +459,12 @@ def _text_origin(label: QLabel, page: QWidget) -> int:
 
 
 @pytest.mark.parametrize("code", CODES)
-def test_group_header_text_starts_on_the_option_name_line(
+def test_option_name_text_starts_sixteen_right_of_the_header_text(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """묶음 머리글 글자 시작 x가 옵션명 글자 시작 x와 2px 안이어야 한다.
+    """머리글 아래 옵션명 글자 시작 x가 머리글 글자 시작 x + 16과 2px 안이어야 한다.
 
-    ko · en, 일반 · 다운로드 탭 -> |머리글 글자 시작 x - 바로 아래 옵션명 글자 시작 x| ≤ 2(첫 글자 side bearing 뺌)
+    ko · en, 일반 · 다운로드 탭 -> |옵션명 글자 시작 x - (머리글 글자 시작 x + 16)| ≤ 2(첫 글자 side bearing 뺌)
     """
     dialog = opened(code)
     for key, label in (
@@ -428,18 +473,70 @@ def test_group_header_text_starts_on_the_option_name_line(
     ):
         page = _page(dialog, key)
         header = _headers(page)[0]
-        assert abs(_text_origin(header, page) - _text_origin(label, page)) <= INK_SLACK, key
+        shift = _text_origin(label, page) - _text_origin(header, page)
+        assert abs(shift - INDENT) <= INK_SLACK, f"{key}: {shift}"
 
 
-def test_second_group_header_sits_sixteen_below_the_first_group(
-    opened: Callable[[str, int], SettingDialog],
+@pytest.mark.parametrize("code", CODES)
+def test_option_names_under_a_header_are_indented_sixteen(
+    opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """둘째 묶음 머리글 위끝이 첫 묶음 마지막 행 아래끝보다 16 아래여야 한다.
+    """머리글이 있는 탭의 옵션명 왼쪽 끝이 모두 머리글 왼쪽 끝 + 16이어야 한다.
 
-    ko, 일반 탭 -> 둘째 머리글 위 - (언어 칸 아래 + 8) = 16
+    ko · en, 일반 · 다운로드 탭 -> 옵션명 왼쪽 끝 x 집합 = {머리글 왼쪽 끝 x + 16}, 머리글 왼쪽 끝 x = 0
+    """
+    dialog = opened(code)
+    labels = {
+        "general": [dialog.languageLabel, dialog.afterDownloadLabel],
+        "download": [
+            dialog.downloadPathLabel,
+            dialog.favoritesLabel,
+            dialog.defaultResolutionLabel,
+        ],
+    }
+    for key in HEADED_TABS:
+        page = _page(dialog, key)
+        heads = {_rect(h, page).left() for h in _headers(page)}
+        assert heads == {0}, f"{key}: 머리글 왼쪽 끝 {sorted(heads)}"
+        lefts = {_rect(label, page).left() for label in labels[key]}
+        assert lefts == {INDENT}, f"{key}: 옵션명 왼쪽 끝 {sorted(lefts)}"
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_option_names_without_a_header_are_not_indented(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """머리글이 없는 탭의 옵션명 · 라벨 열 버튼 왼쪽 끝이 탭 쪽 왼쪽 끝이어야 한다.
+
+    ko · en, 화면 · 계정 · 고급 탭 -> 머리글 0개, 옵션명(체크박스 옵션명 · 쿠키 라벨 둘 · 도움말 · 로그 폴더 라벨)
+    왼쪽 끝 x 집합 = {0}
+    """
+    dialog = opened(code)
+    labels = {
+        "display": [row.label for row in dialog.displayRows.values()],
+        "account": [dialog.nidautLabel, dialog.nidsesLabel, dialog.helpButton],
+        "advanced": [dialog.logsFolderLabel],
+    }
+    for key in PLAIN_TABS:
+        page = _page(dialog, key)
+        assert _headers(page) == [], f"{key}: 전제 — 머리글 없음"
+        lefts = {_rect(label, page).left() for label in labels[key]}
+        assert lefts == {0}, f"{key}: 옵션명 왼쪽 끝 {sorted(lefts)}"
+
+
+@pytest.mark.parametrize(
+    "key, last",
+    [("general", "language"), ("download", "favoritesBox")],
+)
+def test_second_group_header_sits_twenty_four_below_the_first_group(
+    opened: Callable[[str, int], SettingDialog], key: str, last: str
+) -> None:
+    """둘째 묶음 머리글 위끝이 첫 묶음 마지막 행 아래끝보다 24 아래여야 한다.
+
+    ko, 일반 탭(마지막 행 = 언어) · 다운로드 탭(마지막 행 = 즐겨찾기) -> 둘째 머리글 위 - (칸 아래 + 8) = 24
     """
     dialog = opened("ko_KR")
-    page = _page(dialog, "general")
+    page = _page(dialog, key)
     second = _rect(_headers(page)[1], page)
-    language = _rect(dialog.language, page)
-    assert second.top() - (language.bottom() + 1 + PAD) == 16
+    field = _rect(getattr(dialog, last), page)
+    assert second.top() - (field.bottom() + 1 + PAD) == GROUP_GAP

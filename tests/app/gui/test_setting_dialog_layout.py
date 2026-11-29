@@ -5,8 +5,9 @@ QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 �
 레이아웃과 무관하다):
 
   ① 필드 성장 — 남는 가로 공간은 칸 열이 전부 흡수하고 라벨 열은 넓어지지 않는다. 행 규칙(#673)부터
-     넓은 칸(경로 줄 · 즐겨찾기 · 입력 칸)은 늘어나고 작은 컨트롤(선택 칸 · 버튼 하나)은 칸 열 오른쪽 끝을 따라간다
-  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙는다. 세로는 행 규칙(#673)부터
+     넓은 칸(경로 줄 · 즐겨찾기 · 입력 칸)은 늘어나고 작은 컨트롤(선택 칸 · 버튼 하나)은 칸 열 오른쪽 끝을 따라간다.
+     행 칸 폭은 560에서 멈추고 그 위 폭은 오른쪽 빈 칸이 받는다
+  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙는다(머리글 아래 행은 16 들여 씀). 세로는 행 규칙(#673)부터
      옵션명 글자 가운데 = 한 줄 컨트롤 가운데다(구 폼의 ×7/4 높이 규칙은 걷었다). 라벨 열의 도움말 버튼도
      가로 규칙은 같다
 
@@ -80,6 +81,10 @@ TAB_ORDER = {
     "advanced": ["logsFolder"],
 }
 TAB_BUTTONS = [f"settingsTab_{key}" for key in TAB_KEYS]  # 탭 줄 — 쪽 위젯보다 앞
+CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
+WIDEN = 240  # 넓히는 폭(px)
+#: 머리글 아래 옵션명 들여쓰기(px) — 머리글이 있는 탭 쪽만(#673)
+INDENT = {"generalPage": 16, "downloadPage": 16}
 
 
 def _seed_config() -> None:
@@ -155,42 +160,94 @@ def test_no_form_layout_remains(dialog) -> None:
 # ================================================================ ① 필드 성장
 
 
-@pytest.mark.parametrize("extra", [0, 240])
-def test_fields_reach_the_inner_right_edge(dialog, extra) -> None:
-    """필드는 어느 폭에서든 그룹 상자 안쪽 오른쪽 끝까지 닿는다."""
-    _at_width(dialog, extra)
+def _cap_room(dlg: SettingDialog) -> int:
+    """최소폭에서 탭 쪽 폭이 상한까지 남긴 폭 — 이만큼 넓혀도 상한에 닿을 뿐 넘지 않는다."""
+    _at_width(dlg, 0)
+    page = _show_page(dlg, "generalPage")
+    room = CAP - page.width()
+    assert room > 0, f"전제 — 최소폭 탭 쪽 {page.width()} < {CAP}"
+    return room
+
+
+def test_fields_reach_the_inner_right_edge(dialog) -> None:
+    """탭 쪽 폭이 560 이하면 필드 오른쪽 끝이 탭 쪽 안쪽 오른쪽 끝이어야 한다.
+
+    최소폭 · 최소폭 + (560 - 최소폭 탭 쪽 폭) -> 필드 오른쪽 끝 = 탭 쪽 안쪽 오른쪽 끝
+    """
+    room = _cap_room(dialog)
+    for extra in (0, room):
+        _at_width(dialog, extra)
+        for box_name, rows in ROWS.items():
+            box = _show_page(dialog, box_name)
+            for _, field_name in rows:
+                field = _widget(dialog, field_name)
+                assert _right(field) == _box_inner_right(box), (
+                    f"{field_name}: 오른쪽 끝 {_right(field)} ≠ 상자 안쪽 끝 {_box_inner_right(box)} (extra={extra})"
+                )
+
+
+def test_fields_stop_at_the_cap_on_a_wide_window(dialog) -> None:
+    """탭 쪽 폭이 560보다 넓으면 필드 오른쪽 끝이 탭 쪽 왼쪽 끝 + 560이어야 한다.
+
+    최소폭 + (560 - 최소폭 탭 쪽 폭) + 240 -> 필드 오른쪽 끝(탭 쪽 좌표) = 560
+    """
+    room = _cap_room(dialog)
+    _at_width(dialog, room + WIDEN)
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
+        assert box.width() > CAP, f"{box_name}: 전제 — 탭 쪽 {box.width()} > {CAP}"
         for _, field_name in rows:
             field = _widget(dialog, field_name)
-            assert _right(field) == _box_inner_right(box), (
-                f"{field_name}: 오른쪽 끝 {_right(field)} ≠ 상자 안쪽 끝 {_box_inner_right(box)} (extra={extra})"
-            )
+            right = field.mapTo(box, field.rect().topRight()).x() + 1
+            assert right == CAP, f"{field_name}: 오른쪽 끝 {right}"
+
+
+def _row_geometry(dlg: SettingDialog) -> dict[str, tuple[int, int]]:
+    """ROWS 라벨 · 필드의 (x, 폭)."""
+    found = {}
+    for box_name, rows in ROWS.items():
+        _show_page(dlg, box_name)
+        for pair in rows:
+            for name in pair:
+                geometry = _widget(dlg, name).geometry()
+                found[name] = (geometry.x(), geometry.width())
+    return found
 
 
 def test_extra_width_goes_to_wide_fields_and_moves_small_ones(dialog) -> None:
-    """창을 넓히면 넓은 칸은 늘어난 만큼 넓어지고 작은 컨트롤은 그만큼 오른쪽으로 옮겨져야 한다.
+    """상한 아래로 넓히면 넓은 칸은 늘어난 만큼 넓어지고 작은 컨트롤은 그만큼 오른쪽으로 옮겨져야 한다.
 
-    창 폭 최소 → +240 -> 라벨 x · 폭 그대로, 넓은 칸 x 그대로 · 폭 +240, 작은 컨트롤 폭 그대로 · x +240
+    창 폭 최소 → 최소 + (560 - 최소폭 탭 쪽 폭) = room -> 라벨 x · 폭 그대로, 넓은 칸 x 그대로 · 폭 +room,
+    작은 컨트롤 폭 그대로 · x +room
     """
-    _at_width(dialog, 0)
-    narrow = {}
+    room = _cap_room(dialog)
+    narrow = _row_geometry(dialog)
+    _at_width(dialog, room)
+    _assert_shifted(dialog, narrow, room)
+
+
+def test_width_past_the_cap_leaves_the_rows_alone(dialog) -> None:
+    """상한을 넘어 넓히면 라벨 · 넓은 칸 · 작은 컨트롤 기하가 상한에서 멈춰야 한다.
+
+    창 폭 최소 → 최소 + room + 240 -> 라벨 그대로, 넓은 칸 폭 +room, 작은 컨트롤 x +room(+240만큼은 늘지 않음)
+    """
+    room = _cap_room(dialog)
+    narrow = _row_geometry(dialog)
+    _at_width(dialog, room + WIDEN)
+    _assert_shifted(dialog, narrow, room)
+
+
+def _assert_shifted(dlg: SettingDialog, narrow: dict[str, tuple[int, int]], shift: int) -> None:
+    """라벨은 최소폭 기하 그대로, 넓은 칸은 폭 +shift, 작은 컨트롤은 x +shift인지 단언한다."""
     for box_name, rows in ROWS.items():
-        _show_page(dialog, box_name)
-        for pair in rows:
-            for name in pair:
-                geometry = _widget(dialog, name).geometry()
-                narrow[name] = (geometry.x(), geometry.width())
-    _at_width(dialog, 240)
-    for box_name, rows in ROWS.items():
-        _show_page(dialog, box_name)
+        _show_page(dlg, box_name)
         for label_name, field_name in rows:
-            label, field = _widget(dialog, label_name), _widget(dialog, field_name)
+            label, field = _widget(dlg, label_name), _widget(dlg, field_name)
             assert (label.geometry().x(), label.geometry().width()) == narrow[label_name], (
                 f"{label_name}: 창을 넓혔더니 라벨이 움직였다/넓어졌다"
             )
             x, width = narrow[field_name]
-            expected = (x + 240, width) if field_name in SMALL_FIELDS else (x, width + 240)
+            expected = (x + shift, width) if field_name in SMALL_FIELDS else (x, width + shift)
             actual = (field.geometry().x(), field.geometry().width())
             assert actual == expected, f"{field_name}: (x, 폭) {actual} ≠ {expected}"
 
@@ -199,11 +256,12 @@ def test_extra_width_goes_to_wide_fields_and_moves_small_ones(dialog) -> None:
 
 
 def test_labels_hug_their_size_hint_on_the_left(dialog) -> None:
-    """라벨은 열 폭이 아니라 자기 sizeHint 폭이고, 상자 안쪽 왼쪽 끝에 붙는다."""
+    """라벨은 열 폭이 아니라 자기 sizeHint 폭이고, 상자 안쪽 왼쪽 끝(머리글 아래 행은 + 16)에 붙는다."""
     _at_width(dialog, 240)
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
         left = box.contentsRect().left() + box.layout().contentsMargins().left()
+        left += INDENT.get(box_name, 0)
         for label_name, _ in rows:
             label = _widget(dialog, label_name)
             assert label.geometry().x() == left, f"{label_name}: 왼쪽 끝이 상자 안쪽 끝과 다르다"
