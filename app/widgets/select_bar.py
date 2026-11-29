@@ -11,7 +11,7 @@
 
 import re
 
-from PySide6.QtCore import QCoreApplication, QPointF, QRect, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QCoreApplication, QRect, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPaintEvent, QPen
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QWidget
 
@@ -22,18 +22,6 @@ from app.widgets.view import is_delete_key
 
 FADE_MS = 90  # 나타남 · 사라짐 시간(ms) — 프로토 TIP_FADE_MS
 SHADOW_ALPHA = 0.05  # 그림자 가장 안쪽 한 겹의 불투명도 — 말풍선과 같다(tip_bubble)
-
-
-def off_border_token(face: str) -> str:
-    """꺼진 체크박스 테두리 토큰 — 떠 있는 면과 비텍스트 대비 3.0을 넘는 첫 토큰(borderStrong → textMuted → text).
-
-    borderStrong은 떠 있는 면 위에서 대비가 낮아 네모가 보이지 않았다(프로토 inbox 49).
-    """
-    tokens = theme.current_tokens()
-    for name in ("borderStrong", "textMuted", "text"):
-        if theme.contrast_ratio(tokens[name], tokens[face]) >= 3.0:
-            return name
-    return "text"
 
 
 class SelectCheck(QPushButton):
@@ -63,40 +51,21 @@ class SelectCheck(QPushButton):
             self.update()
 
     def colors(self) -> dict[str, str]:
-        """지금 상태 · 호버 · 눌림의 채움 · 테두리 · 기호 토큰 — 채움 · 기호가 없으면 빈 글."""
-        pressed, hover = self.isDown(), self.underMouse()
-        if self._state:
-            fill = "accentPressed" if pressed else ("accentHover" if hover else "accent")
-            return {"fill": fill, "border": fill, "mark": "onAccent"}
-        border = "accent" if (hover or pressed) else off_border_token("tipBg")
-        return {"fill": "surfacePressed" if pressed else "", "border": border, "mark": ""}
+        """지금 상태 · 호버 · 눌림의 채움 · 테두리 · 기호 토큰 — 설정 창 체크박스와 같은 함수다(#673)."""
+        return theme.check_box_colors(
+            bool(self._state), hover=self.underMouse(), pressed=self.isDown(), face="tipBg"
+        )
 
     def paintEvent(self, event: QPaintEvent) -> None:
         tokens = theme.current_tokens()
-        names = self.colors()
         side = theme.METRICS["selectCheckBox"]
-        box = QRectF(
-            (self.width() - side) / 2 + 0.5, (self.height() - side) / 2 + 0.5, side - 1, side - 1
-        )
+        box = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         painter = QPainter(self)
+        theme.paint_check_box(
+            painter, box, self.colors(), {0: "", 1: "dash", 2: "check"}[self._state]
+        )
+        box = box.adjusted(0.5, 0.5, -0.5, -0.5)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(tokens[names["border"]]), 1))
-        painter.setBrush(QColor(tokens[names["fill"]]) if names["fill"] else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(box, 3, 3)
-        if self._state:
-            pen = QPen(QColor(tokens[names["mark"]]), 2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            x, y = box.left(), box.top()
-            if self._state == 1:  # 일부 ━
-                painter.drawLine(
-                    QPointF(x + 4, y + side / 2 - 0.5), QPointF(x + side - 5, y + side / 2 - 0.5)
-                )
-            else:  # 모두 ✓
-                painter.drawPolyline(
-                    [QPointF(x + 3.5, y + 8), QPointF(x + 6.5, y + 11), QPointF(x + 11.5, y + 5)]
-                )
         if self.hasFocus():
             painter.setPen(QPen(QColor(tokens["accent"]), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)

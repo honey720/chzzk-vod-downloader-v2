@@ -391,6 +391,30 @@ QDialog QPushButton[role="subtle"][keyFocus="true"]:focus {
     padding: 3px 7px;
 }
 
+/* ---------- 설정 창 체크박스 행 (#673) ----------
+ * 옵션명은 라벨 열(role="checkLabel"), 상자는 칸 열 왼쪽 끝이다(app/views/dialog.py::_CheckRow). 상자와 Fusion 초점
+ * 사각형 끔은 앱 스타일이 맡는다(app/theme.py — `outline: none`은 체크박스의 초점 사각형에 닿지 않는다).
+ * 행 띠(QFrame#settingsCheckBand)는 라벨 왼쪽 · 칸 오른쪽 선 바깥 6px까지 — 투명 테두리 1px가 자리를 미리 잡는다.
+ * 호버 = 면 rowHoverBg, 키보드 초점 = 가장자리 강조색 1px(탭 칩 초점 규칙과 같다). 마우스 초점에는 테두리가 없다 */
+QFrame#settingsCheckBand {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: @controlRadius;
+}
+
+QFrame#settingsCheckBand[hover="true"] {
+    background-color: @rowHoverBg;
+}
+
+QFrame#settingsCheckBand[keyFocus="true"] {
+    border-color: @accent;
+}
+
+/* 체크박스가 꺼지면 옵션명도 흐리게 — 전역 QWidget 글 색 규칙이 꺼진 라벨에도 text를 칠하므로 따로 되살린다 */
+QDialog QLabel[role="checkLabel"]:disabled {
+    color: @textDisabled;
+}
+
 /* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
  * 메뉴바 · 헤더바 · 하단바 안의 컨트롤만 — 설정 창 · 편집 창은 설정 메뉴 단계에서 맞춘다.
  * 높이(@barControl)는 코드가 건다(mainWindow._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.

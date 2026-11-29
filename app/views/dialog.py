@@ -40,12 +40,16 @@ from PySide6.QtGui import (
     QDesktopServices,
     QGuiApplication,
     QKeySequence,
+    QMouseEvent,
     QShortcut,
 )
 from PySide6.QtCore import (
     QEvent,
     QKeyCombination,
     QMetaObject,
+    QObject,
+    QPoint,
+    QRect,
     QSize,
     Qt,
     QUrl,
@@ -208,6 +212,173 @@ class _RowHeightPathLabel(PathLabel):
     def minimumSizeHint(self) -> QSize:
         hint = super().minimumSizeHint()
         return QSize(hint.width(), max(hint.height(), self._match.sizeHint().height()))
+
+
+class _RowCheck(QCheckBox):
+    """높이를 같은 행 폼 라벨 · 선택 칸 가운데 높은 쪽과 같게 내는 글 없는 체크박스 — 설정 창 체크박스 행 (#673).
+
+    옵션명은 라벨 열의 폼 라벨이고 이 체크박스는 칸 열에 상자만 있다. 높이를 라벨과 같게 두면 상자(위젯 세로
+    가운데)가 옵션명 글자(폼 규칙 높이의 가운데)와 같은 줄에 선다. 선택 칸보다 낮으면 행이 다른 탭 행보다 촘촘하다.
+
+    선택 칸은 다른 탭에 있어 QSS를 받아 높이가 바뀌어도 이 격자는 모른다 — 선택 칸의 polish · 스타일 · 글꼴이
+    바뀌면 크기를 다시 묻게 한다(빼면 영어 행이 선택 칸보다 2px 낮게 남는다 — offscreen 실측).
+    """
+
+    _FIELD_EVENTS = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.FontChange)
+
+    def __init__(self, parent: QWidget, label: QLabel, field: QWidget) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._field = field
+        field.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._field and event.type() in self._FIELD_EVENTS:
+            self.updateGeometry()
+        return False
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        height = max(
+            hint.height(), self._label.sizeHint().height(), self._field.sizeHint().height()
+        )
+        return QSize(hint.width(), height)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
+class _CheckRow(QWidget):
+    """설정 창 체크박스 한 행 — 옵션명 라벨 · 체크박스 · 행 띠를 맡는다 (#673).
+
+    배치: 옵션명은 라벨 열의 폼 라벨, 체크박스는 칸 열 왼쪽 끝(상자 왼쪽 = 선택 칸 왼쪽 끝과 같은 세로선)이다.
+    이 위젯은 두 열에 걸쳐 그 위에 놓이는 투명한 누름 자리다 — 크기 힌트가 0이라 열 폭 · 행 높이에 보태지 않는다.
+
+    마우스: 행 어디를 눌러도(라벨 · 상자 · 둘 사이) 체크가 바뀐다. 누름 자리가 위에 있어 체크박스는 마우스를 직접
+    받지 않는다 — 호버(`WA_UnderMouse`) · 눌림(`setDown`)을 이 위젯이 체크박스에 옮기고, 놓으면 `click()`한다.
+    라벨에서 상자로 포인터가 옮겨 가도 이 위젯 하나 안이라 들어옴 · 나감이 생기지 않는다(띠가 깜빡이지 않는다).
+
+    띠: 라벨 왼쪽 선 · 칸 오른쪽 선 바깥으로 `BAND_PAD`씩 나간다 — 탭 쪽 밖이라 쪽의 자식이면 잘린다. 그래서 띠는
+    대화상자의 자식(`QFrame#settingsCheckBand`)이고 탭 쪽 아래에 깔리며, 이 위젯이 움직이거나 보일 때 자리를 따라간다.
+    호버 = 면 `rowHoverBg`, 키보드 초점(`keyFocus`) = 가장자리 강조색 1px(탭 칩 초점 규칙). 모양은 전역 QSS가 칠한다.
+
+    체크박스가 꺼지면 라벨도 꺼져 글자가 textDisabled가 된다. 체크박스 `accessibleName`은 옵션명이다(`setText`).
+    """
+
+    BAND_PAD = 6  # 띠가 라벨 왼쪽 · 칸 오른쪽 선 바깥으로 나가는 폭(px) — 창 바깥 여백(12) 안
+
+    def __init__(self, page: QWidget, dialog: QWidget, field: QWidget, key: str) -> None:
+        super().__init__(page)
+        self.setObjectName(f"{key}Row")
+        self._dialog = dialog
+        self.label = _FormLabel(page)
+        self.label.setObjectName(f"{key}Label")
+        self.label.setProperty("role", "checkLabel")
+        self.check = _RowCheck(page, self.label, field)
+        self.check.setObjectName(key)
+        self.label.setBuddy(self.check)
+        self.raise_()  # 라벨 · 체크박스 위 — 마우스는 이 위젯이 받는다
+        self.band = QFrame(dialog)
+        self.band.setObjectName("settingsCheckBand")
+        self.band.setProperty("hover", False)
+        self.band.setProperty("keyFocus", False)
+        self.band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.band.hide()
+        self.check.installEventFilter(self)
+        self._pages = page.parentWidget()
+        if self._pages is not None:
+            self._pages.installEventFilter(self)
+
+    def place(self, grid: QGridLayout, row: int) -> None:
+        """격자의 그 행에 라벨 · 체크박스 · 누름 자리를 넣는다."""
+        grid.addWidget(self.label, row, _LABEL_COLUMN, _LABEL_ALIGNMENT)
+        grid.addWidget(self.check, row, _FIELD_COLUMN, Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self, row, _LABEL_COLUMN, 1, 2)
+
+    def setText(self, text: str) -> None:
+        """옵션명 — 라벨 글과 체크박스 accessibleName(글 없는 체크박스의 이름)."""
+        self.label.setText(text)
+        self.check.setAccessibleName(text)
+
+    def sizeHint(self) -> QSize:
+        return QSize(0, 0)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, 0)
+
+    # ---- 띠 ----
+
+    def _setBand(self, name: str, on: bool) -> None:
+        if self.band.property(name) is not on:
+            self.band.setProperty(name, on)
+            theme.repolish(self.band)
+
+    def _placeBand(self) -> None:
+        """띠를 이 위젯 사각형 + 좌우 BAND_PAD 자리(대화상자 좌표)에 둔다 — 숨은 쪽이면 숨긴다."""
+        if not self.isVisible():
+            self.band.hide()
+            return
+        top_left = self.mapTo(self._dialog, QPoint(-self.BAND_PAD, 0))
+        self.band.setGeometry(
+            QRect(top_left, QSize(self.width() + 2 * self.BAND_PAD, self.height()))
+        )
+        self.band.lower()
+        self.band.show()
+
+    def _refreshFocus(self) -> None:
+        self._setBand("keyFocus", self.check.hasFocus() and self.check.property("keyFocus") is True)
+
+    def _setHover(self, on: bool) -> None:
+        on = on and self.check.isEnabled()
+        self._setBand("hover", on)
+        if self.check.testAttribute(Qt.WidgetAttribute.WA_UnderMouse) is not on:
+            self.check.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, on)
+            self.check.update()
+
+    def event(self, event: QEvent) -> bool:
+        kind = event.type()
+        if kind in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide):
+            self._placeBand()
+        elif kind == QEvent.Type.Enter:
+            self._setHover(True)
+        elif kind == QEvent.Type.Leave:
+            self._setHover(False)
+        return super().event(event)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        kind = event.type()
+        if watched is self.check:
+            if kind in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+                self._refreshFocus()
+            elif kind == QEvent.Type.DynamicPropertyChange:
+                if event.propertyName().data() == b"keyFocus":
+                    self._refreshFocus()
+            elif kind == QEvent.Type.EnabledChange:
+                self.label.setEnabled(self.check.isEnabled())
+                self._setHover(self.underMouse())
+        elif watched is self._pages and kind in (QEvent.Type.Move, QEvent.Type.Resize):
+            self._placeBand()
+        return False
+
+    # ---- 마우스 ----
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self.check.isEnabled():
+            event.ignore()
+            return
+        self.check.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.check.setDown(True)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton and self.check.isEnabled():
+            self.check.setDown(self.rect().contains(event.position().toPoint()))
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self.check.isDown():
+            event.ignore()
+            return
+        self.check.setDown(False)
+        self.check.click()
 
 
 def _label_field_grid(page: QWidget, object_name: str) -> QGridLayout:
@@ -426,15 +597,17 @@ class SettingDialog(QDialog):
         self.downloadGridLayout.addWidget(self.defaultResolution, 2, _FIELD_COLUMN)
         _pin_rows_to_top(self.downloadGridLayout)
 
-        # ---- 화면 — 체크박스 셋(#645, 설계 §14.3). 체크박스 글이 라벨이라 두 열에 걸친다 ----
+        # ---- 화면 — 체크박스 셋(#645, 설계 §14.3). 옵션명은 라벨 열, 상자는 칸 열 왼쪽 끝(#673) ----
+        # 행 높이는 일반 탭 선택 칸(언어)보다 낮지 않다 — 탭을 오가도 행 간격이 같다
         display = self.page["display"]
         self.displayGridLayout = _label_field_grid(display, "displayGridLayout")
+        self.displayRows: dict[str, _CheckRow] = {}
         self.displayChecks: dict[str, QCheckBox] = {}
         for row, key in enumerate(DISPLAY_KEYS):
-            check = QCheckBox(display)
-            check.setObjectName(key)
-            self.displayGridLayout.addWidget(check, row, _LABEL_COLUMN, 1, 2)
-            self.displayChecks[key] = check
+            check_row = _CheckRow(display, dialog, self.language, key)
+            check_row.place(self.displayGridLayout, row)
+            self.displayRows[key] = check_row
+            self.displayChecks[key] = check_row.check
         _pin_rows_to_top(self.displayGridLayout)
 
         # ---- 계정 ----
@@ -548,8 +721,8 @@ class SettingDialog(QDialog):
             card_display.COMPACT_THUMBNAIL_KEY: self.tr("Smaller thumbnails"),
             card_display.ANIMATIONS_KEY: self.tr("Smooth animations"),
         }
-        for key, check in self.displayChecks.items():
-            check.setText(display_texts[key])
+        for key, check_row in self.displayRows.items():
+            check_row.setText(display_texts[key])
         self.logsFolder.setText(self.tr("Open"))
 
     def tabNames(self) -> dict[str, str]:
