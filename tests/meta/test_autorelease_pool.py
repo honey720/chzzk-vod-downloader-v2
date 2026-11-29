@@ -10,6 +10,7 @@ import os
 import sys
 
 import pytest
+from pytestqt.qtbot import QtBot
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -20,6 +21,9 @@ COREFOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreF
 LIBOBJC_PATH = "/usr/lib/libobjc.A.dylib"
 CG_WINDOW_LIST_OPTION_ALL = 0  # kCGWindowListOptionAll — 화면 밖 창도 센다
 CF_NUMBER_SINT64 = 4  # kCFNumberSInt64Type
+# NSWindow가 해제된 뒤 macOS 창이 사라지기를 기다리는 상한(ms). 고친 맥 실행에서는 뒤 테스트가
+# 끝날 때 이미 0이었다
+CG_SETTLE_MS = 5000
 
 _before: dict[str, int] = {}  # 앞 테스트가 창을 만들기 전에 잰 수 — 뒤 테스트가 비교한다
 
@@ -135,14 +139,14 @@ def test_autorelease_pool_windows_are_created(qapp: QApplication) -> None:
         assert _cg_window_count() == _before["cg"]
 
 
-def test_autorelease_pool_windows_are_released_after_test(qapp: QApplication) -> None:
+def test_autorelease_pool_windows_are_released_after_test(qtbot: QtBot) -> None:
     """앞 테스트가 끝난 뒤 NSWindow · macOS 창 수가 앞 테스트 전보다 늘지 않아야 한다.
 
-    앞 테스트(`test_autorelease_pool_windows_are_created`) 뒤, 이벤트 한 번 처리
-    -> NSWindow 수 <= 앞 테스트 전 수, macOS 창 수 <= 앞 테스트 전 수
+    앞 테스트(`test_autorelease_pool_windows_are_created`) 뒤
+    -> NSWindow 수 <= 앞 테스트 전 수(바로), macOS 창 수 <= 앞 테스트 전 수(5초 안)
     """
     assert _before, "같은 파일의 앞 테스트(창 만들기)가 먼저 돌아야 한다"
-    qapp.processEvents()
 
     assert _ns_window_count() <= _before["ns"]
-    assert _cg_window_count() <= _before["cg"]
+    # NSWindow가 해제된 뒤 WindowServer가 창을 치우기까지 이벤트 처리가 몇 번 더 필요하다
+    qtbot.waitUntil(lambda: _cg_window_count() <= _before["cg"], timeout=CG_SETTLE_MS)
