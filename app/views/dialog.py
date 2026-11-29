@@ -62,7 +62,10 @@ from PySide6.QtCore import (
 # 행 규칙(설계 §11.2 값, #673) — 탭 쪽 안의 배치 간격이라 QSS 토큰이 아니다
 ROW_PAD = 8  # 행 위아래 안쪽 여백(px) — 한 줄 행 높이 48 = 8 + 컨트롤 32 + 8
 COLUMN_GAP = 16  # 라벨 열 ↔ 칸 열(px)
-GROUP_TOP = 16  # 둘째 묶음부터 머리글 위 여백(px)
+GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없이 묶음 경계가 보이는 거리
+GROUP_INDENT = 16  # 머리글 아래 옵션명 왼쪽 들여쓰기(px) — 머리글 ↔ 옵션을 왼쪽 선 차이로 가른다
+ROWS_MAX_WIDTH = 560  # 탭 쪽 행 칸 최대 폭(px) — 넓은 창에서 옵션명 ↔ 컨트롤 거리를 묶는다
+# 560 = 가장 넓을 칸 줄(템플릿 칩, en 탭 쪽 542 + 들여쓰기 16 = 558 추정) 위의 16 배수
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
 _LABEL_COLUMN = 0  # 행 격자의 옵션명 열
 _FIELD_COLUMN = 1  # 행 격자의 칸 열
@@ -333,15 +336,18 @@ class _SameWidth(QObject):
 
 
 class _RowStack:
-    """설정 창 탭 쪽 하나의 행 규칙 배치 — 묶음 머리글 · 행 · 행 사이 구분선을 위에서 아래로 쌓는다 (#673).
+    """설정 창 탭 쪽 하나의 행 규칙 배치 — 묶음 머리글 · 행을 위에서 아래로 쌓는다 (#673).
 
     행은 격자 한 줄이다 — 라벨 열(옵션명, 가장 긴 옵션명 폭) | 칸 열(남는 폭 전부), 열 사이 `COLUMN_GAP`. 행 위아래
     안쪽 여백은 `ROW_PAD`라 한 줄 행은 48이다. 작은 컨트롤(선택 칸 · 체크박스 · 버튼 하나)은 칸 열 **오른쪽 끝**에 자기
     폭으로, 넓은 칸(`wide`)은 칸 열 전체를 쓴다. 옵션명은 행 위쪽(여백 안)에 붙는다 — 두 줄 칸이어도 첫 줄과 같은 높이다.
 
-    구분선(`QFrame#settingsRowLine`, 1px)은 한 묶음 안 행 사이에만 둔다. 묶음 첫 행 위는 머리글 아랫줄(QSS)이다.
-    머리글(`QLabel#settingsGroupHeader`)은 두 열에 걸쳐 왼쪽에서 시작하고(글 왼쪽 끝 = 옵션명 왼쪽 끝), 둘째 묶음부터
-    위에 `GROUP_TOP`을 둔다. 모양은 전역 QSS가 칠한다.
+    행 사이 구분선 · 머리글 아랫줄은 없다(오너 결정, #673). 머리글(`QLabel#settingsGroupHeader`)은 두 열에 걸쳐 왼쪽
+    끝에서 시작하고, 머리글 아래 행은 옵션명을 `GROUP_INDENT`만큼 들여 쓴다 — 머리글 ↔ 옵션을 선 대신 왼쪽 선 차이로
+    가른다. 머리글이 없는 탭은 들여 쓰지 않는다(가리킬 머리글이 없다). 둘째 묶음부터 머리글 위에 `GROUP_TOP`을 둔다.
+
+    격자는 최대 폭 `ROWS_MAX_WIDTH`인 상자(`rows`)에 담기고 탭 쪽의 남는 폭은 그 오른쪽 빈 칸이 받는다 — 넓은 창에서
+    작은 컨트롤 오른쪽 끝은 상자 오른쪽 끝에서 멈춘다. 상한보다 좁으면 상자가 탭 쪽 폭 전체다.
 
     다 쌓은 뒤 `end()`를 부른다 — 남는 세로 공간을 행 아래 빈 줄 하나에 몰아 행이 위에 붙는다. 격자는 늘어날 수 있는
     줄이 없으면 남는 공간을 줄 앞 · 사이 · 뒤에 나눠 뿌린다(qlayoutengine.cpp `qGeomCalc`).
@@ -349,7 +355,15 @@ class _RowStack:
 
     def __init__(self, page: QWidget, object_name: str) -> None:
         self.page = page
-        self.grid = QGridLayout(page)
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.rows = QWidget(page)
+        self.rows.setObjectName(object_name.removesuffix("GridLayout") + "Rows")
+        self.rows.setMaximumWidth(ROWS_MAX_WIDTH)
+        outer.addWidget(self.rows, 1)
+        outer.addStretch(0)
+        self.grid = QGridLayout(self.rows)
         self.grid.setObjectName(object_name)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(COLUMN_GAP)
@@ -357,9 +371,7 @@ class _RowStack:
         self.grid.setColumnStretch(_LABEL_COLUMN, 0)
         self.grid.setColumnStretch(_FIELD_COLUMN, 1)
         self.headers: list[QLabel] = []  # 머리글 — 위에서 아래 차례
-        self.lines: list[QFrame] = []  # 행 사이 구분선 — 위에서 아래 차례
         self._next = 0  # 다음에 쓸 격자 줄
-        self._rowsInGroup = 0  # 지금 묶음에 쌓은 행 수 — 0이면 구분선을 두지 않는다
 
     def _take(self) -> int:
         row = self._next
@@ -371,30 +383,23 @@ class _RowStack:
         if self.headers:
             spacer = QSpacerItem(0, GROUP_TOP, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             self.grid.addItem(spacer, self._take(), _LABEL_COLUMN, 1, 2)
-        head = QLabel(self.page)
+        head = QLabel(self.rows)
         head.setObjectName("settingsGroupHeader")
         head.setProperty("group", object_name)
-        # 테두리 있는 QLabel의 기본 들여쓰기(x 반 폭)를 없애 옵션명 왼쪽 선에 맞춘다
+        # 기본 들여쓰기(-1)는 테두리가 생기면 x 반 폭을 띄운다 — 글 왼쪽 끝을 탭 쪽 왼쪽 끝에 묶어 둔다
         head.setIndent(0)
         head.setFixedHeight(theme.METRICS["barControl"])
         head.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.grid.addWidget(head, self._take(), _LABEL_COLUMN, 1, 2)
         self.headers.append(head)
-        self._rowsInGroup = 0
         return head
 
     def row(self, label: QWidget, control: QWidget | None, *, wide: bool = False) -> int:
         """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼)."""
-        if self._rowsInGroup:
-            line = QFrame(self.page)
-            line.setObjectName("settingsRowLine")
-            line.setFixedHeight(1)
-            self.grid.addWidget(line, self._take(), _LABEL_COLUMN, 1, 2)
-            self.lines.append(line)
-        self._rowsInGroup += 1
         row = self._take()
         labelCell = QVBoxLayout()
-        labelCell.setContentsMargins(0, ROW_PAD, 0, ROW_PAD)
+        indent = GROUP_INDENT if self.headers else 0
+        labelCell.setContentsMargins(indent, ROW_PAD, 0, ROW_PAD)
         labelCell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         labelCell.addStretch(1)
         self.grid.addLayout(labelCell, row, _LABEL_COLUMN)
@@ -498,7 +503,7 @@ class SettingDialog(QDialog):
             self.pages.addWidget(page)
             self.page[key] = page
 
-        # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 행(옵션명 | 칸) · 행 사이 구분선. 작은 컨트롤은 칸 열 오른쪽 끝 ----
+        # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 행(옵션명 | 칸), 구분선 없음. 작은 컨트롤은 칸 열 오른쪽 끝 ----
         bar = theme.METRICS["barControl"]
 
         # ---- 일반 — 「앱」 언어 / 「다운로드가 끝나면」 다운로드 후 동작 ----
