@@ -847,7 +847,9 @@ def check_box_colors(
 
     선택 줄 세 상태 체크박스(`SelectCheck`)와 앱의 `QCheckBox`(앱 스타일 `PE_IndicatorCheckBox`)가 이 함수
     하나를 쓴다 — 두 체크박스 색이 갈라지지 않게(#673). 켬은 강조색 채움과 그 안 기호(onAccent), 꺼짐은 테두리만이다.
-    호버 · 눌림은 강조색 단계다. 꺼짐(비활성)은 테두리 border, 켬이면 textDisabled 채움이다.
+    켬의 호버 · 눌림은 강조색 단계(accentHover · accentPressed)다. 꺼짐 호버는 테두리 한 단계(평소 테두리 → text),
+    꺼짐 눌림은 테두리 accent와 면 surfacePressed다 — 꺼짐 호버를 강조색으로 두면 설정 창 행 규칙(꺼진 상자 호버
+    = text)과 갈라진다(#677). 꺼짐(비활성)은 테두리 border, 켬이면 textDisabled 채움이다.
 
     Args:
         checked: 켜짐(세 상태 체크박스는 일부 · 모두)
@@ -860,7 +862,7 @@ def check_box_colors(
     if checked:
         fill = "accentPressed" if pressed else ("accentHover" if hover else "accent")
         return {"fill": fill, "border": fill, "mark": "onAccent"}
-    border = "accent" if (hover or pressed) else check_off_border(face)
+    border = "accent" if pressed else ("text" if hover else check_off_border(face))
     return {"fill": "surfacePressed" if pressed else "", "border": border, "mark": ""}
 
 
@@ -908,8 +910,8 @@ class _DropDownComboBoxStyle(QProxyStyle):
     체크박스 네모는 여기서 그린다(#673) — 앱의 모든 `QCheckBox`에 한 곳에서 적용되고 색은 토큰만 쓴다. QSS
     `::indicator`로 그리면 ✓에 그림 파일이 필요하고 색이 theme.py 밖으로 나간다.
 
-    상태는 상자 자신이 낸다(설정 창 행 규칙 — 행 띠 없음, #673): 꺼진 상자 호버 = 테두리 한 단계(textMuted → text),
-    켠 상자 호버 = accentHover. 키보드로 받은 초점(`keyFocus` — app/widgets/focus_ring.py)이면 테두리를 강조색으로, 켠
+    상태는 상자 자신이 낸다(설정 창 행 규칙 — 행 띠 없음, #673): 호버 색(꺼진 상자 테두리 text · 켠 상자 accentHover)은
+    `check_box_colors`가 고른다 — 선택 줄 체크박스와 같은 값이다(#677). 키보드로 받은 초점(`keyFocus` — app/widgets/focus_ring.py)이면 테두리를 강조색으로, 켠
     상자는 채움과 대비가 나는 focusOnAccent로 그린다. 선택 줄 체크박스(`SelectCheck`)는 이 스타일을 거치지 않는다.
     """
 
@@ -948,8 +950,6 @@ class _DropDownComboBoxStyle(QProxyStyle):
         pressed = bool(state & QStyle.StateFlag.State_Sunken)
         enabled = bool(state & QStyle.StateFlag.State_Enabled)
         names = check_box_colors(checked, hover=hover, pressed=pressed, enabled=enabled)
-        if enabled and not checked and hover and not pressed:
-            names = dict(names, border="text")
         key_focus = widget is not None and widget.property("keyFocus") is True
         if enabled and key_focus and state & QStyle.StateFlag.State_HasFocus:
             names = dict(names, border="focusOnAccent" if checked else "accent")

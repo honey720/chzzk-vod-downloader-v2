@@ -28,7 +28,8 @@ class SelectCheck(QPushButton):
     """세 상태 체크박스 — 0 하나도 ☐ · 1 일부 ━ · 2 모두 ☑. 상태는 창이 고른 수로 정한다(`setState`).
 
     누름이 스스로 상태를 바꾸지 않는다 — 누르면 창이 모두 선택 ↔ 모두 해제(일부면 모두 선택)를 한다. 켜짐(일부 ·
-    모두)은 강조색 채움과 그 안 기호(onAccent), 꺼짐은 테두리만이다. 호버 · 눌림은 강조색 단계다.
+    모두)은 강조색 채움과 그 안 기호(onAccent), 꺼짐은 테두리만이다. 호버 · 눌림 색은 설정 창 체크박스와 같다 —
+    `theme.check_box_colors`(꺼짐 호버 테두리 text · 켬 호버 accentHover, #677).
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
