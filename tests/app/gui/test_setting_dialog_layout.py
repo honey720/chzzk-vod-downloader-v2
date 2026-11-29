@@ -1,14 +1,14 @@
-"""설정 창 레이아웃 게이트 — QFormLayout을 걷어낸 뒤(v2.9.7 S2) 살려낸 것을 고정한다.
+"""설정 창 레이아웃 게이트 — QFormLayout을 걷어낸 뒤(v2.9.7 S2) 살려낸 것과 행 규칙(#673)을 고정한다.
 
 QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 쓰고 있던 것은 둘이었다
 (1단계 실측 — buddy·니모닉(`&`)·행 줄바꿈은 쓰이지 않았고, 탭 순서는 생성 순서라
 레이아웃과 무관하다):
 
-  ① 필드 성장 — 남는 가로 공간은 필드 열이 전부 흡수하고 라벨 열은 넓어지지 않는다
-  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙고,
-     세로 위치·높이는 **같은 라벨을 QFormLayout에 넣었을 때와 같다**(행 상단, 높이는
-     sizeHint × 7/4 — 가운데 정렬이면 2px 내려앉는다, 오너 실기 확인). 라벨 열의
-     도움말 버튼도 가로 규칙은 같다
+  ① 필드 성장 — 남는 가로 공간은 칸 열이 전부 흡수하고 라벨 열은 넓어지지 않는다. 행 규칙(#673)부터
+     넓은 칸(경로 줄 · 즐겨찾기 · 입력 칸)은 늘어나고 작은 컨트롤(선택 칸 · 버튼 하나)은 칸 열 오른쪽 끝을 따라간다
+  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙는다. 세로는 행 규칙(#673)부터
+     옵션명 글자 가운데 = 한 줄 컨트롤 가운데다(구 폼의 ×7/4 높이 규칙은 걷었다). 라벨 열의 도움말 버튼도
+     가로 규칙은 같다
 
 여기에 레이아웃 교체가 건드리기 쉬운 것 둘을 더 잰다:
 
@@ -18,10 +18,8 @@ QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 �
 #644에서 그룹 상자 셋(쿠키 · 다운로드 · 일반)이 탭 쪽(일반 · 계정 · 고급)으로 바뀌었다. 재는 성질
 ①~⑤는 그대로이고, 상자 대신 탭 쪽마다 그 쪽을 보인 채 잰다(숨은 쪽은 기하가 없다).
 
-전부 **폰트에 의존하지 않는 기하 관계**로 잰다(sizeHint·상대 위치·폭 차이만 본다).
-고장 주입으로 확인한 것: 열 stretch를 빼면 ①이, 라벨 정렬을 빼면 ②(가로)가, 세로 정렬을
-AlignVCenter로 되돌리거나 라벨을 평범한 QLabel(×7/4 없음)로 되돌리면 ②(세로 대조군)가,
-생성 순서를 바꾸면 ③이, QFormLayout으로 되돌리면 첫 게이트가 실패한다.
+전부 **폰트에 의존하지 않는 기하 관계**로 잰다(sizeHint·상대 위치·폭 차이만 본다). 행 높이 · 오른쪽 끝 ·
+구분선 · 머리글은 tests/app/gui/test_setting_row_rules.py가 잰다.
 """
 
 import os
@@ -57,8 +55,12 @@ ROWS = {
     "accountPage": [("nidautLabel", "nidaut"), ("nidsesLabel", "nidses")],
     "advancedPage": [("logsFolderLabel", "logsFolder")],
 }
-#: 목록 첫 줄 글자에 맞추는 라벨 — 폼 규칙 대조군 대신 `test_favorites_label_text_sits_on_the_first_row`가 잰다(#646)
+#: 목록 첫 줄 글자에 맞추는 라벨 — `test_favorites_label_text_sits_on_the_first_row`가 잰다(#646)
 LIST_LABELS = {"favoritesLabel"}
+#: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
+SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "logsFolder"}
+#: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
+TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
 TAB_ORDER = {
     "general": ["language", "afterDownload"],
@@ -166,8 +168,11 @@ def test_fields_reach_the_inner_right_edge(dialog, extra) -> None:
             )
 
 
-def test_extra_width_goes_to_fields_not_labels(dialog) -> None:
-    """창을 넓히면 늘어난 만큼 필드만 넓어지고 라벨 열(라벨 x·폭, 필드 x)은 그대로다."""
+def test_extra_width_goes_to_wide_fields_and_moves_small_ones(dialog) -> None:
+    """창을 넓히면 넓은 칸은 늘어난 만큼 넓어지고 작은 컨트롤은 그만큼 오른쪽으로 옮겨져야 한다.
+
+    창 폭 최소 → +240 -> 라벨 x · 폭 그대로, 넓은 칸 x 그대로 · 폭 +240, 작은 컨트롤 폭 그대로 · x +240
+    """
     _at_width(dialog, 0)
     narrow = {}
     for box_name, rows in ROWS.items():
@@ -184,12 +189,10 @@ def test_extra_width_goes_to_fields_not_labels(dialog) -> None:
             assert (label.geometry().x(), label.geometry().width()) == narrow[label_name], (
                 f"{label_name}: 창을 넓혔더니 라벨이 움직였다/넓어졌다"
             )
-            assert field.geometry().x() == narrow[field_name][0], (
-                f"{field_name}: 필드 시작이 밀렸다"
-            )
-            assert field.geometry().width() == narrow[field_name][1] + 240, (
-                f"{field_name}: 늘어난 240px 을 필드가 전부 흡수하지 않았다"
-            )
+            x, width = narrow[field_name]
+            expected = (x + 240, width) if field_name in SMALL_FIELDS else (x, width + 240)
+            actual = (field.geometry().x(), field.geometry().width())
+            assert actual == expected, f"{field_name}: (x, 폭) {actual} ≠ {expected}"
 
 
 # ================================================================ ② 라벨 정렬
@@ -209,50 +212,22 @@ def test_labels_hug_their_size_hint_on_the_left(dialog) -> None:
             )
 
 
-def _form_reference(label_font, label_text: str, field_height: int) -> tuple[int, int]:
-    """같은 라벨을 같은 높이의 필드와 QFormLayout에 넣었을 때의 (행 상단 대비 y, 높이) — 대조군.
+def test_option_names_sit_on_their_control_line(dialog) -> None:
+    """한 줄 행의 옵션명 세로 가운데가 같은 행 컨트롤 세로 가운데와 같아야 한다.
 
-    구 폼의 규칙(qformlayout.cpp: 라벨 높이 = min(행 높이, sizeHint 높이 × 7/4), 행 상단
-    배치)을 테스트가 직접 적지 않고 **QFormLayout 자체에게 묻는다** — 제품(_FormLabel)이
-    규칙을 틀리게 옮겨도 대조군은 틀리지 않는다. 폰트 무의존.
-    """
-    host = QWidget()
-    form = QFormLayout(host)
-    label = QLabel(label_text)
-    label.setFont(label_font)
-    field = QWidget()
-    field.setFixedHeight(field_height)
-    form.addRow(label, field)
-    host.resize(300, field_height + 40)
-    host.show()
-    QApplication.processEvents()
-    result = (label.geometry().y() - field.geometry().y(), label.geometry().height())
-    host.close()
-    host.deleteLater()
-    return result
-
-
-def test_labels_sit_where_a_form_layout_would_put_them(dialog) -> None:
-    """라벨의 세로 위치·높이가 구 QFormLayout과 같다 — 위쪽 끝은 필드와 같고 높이는 폼 규칙.
-
-    구 폼은 라벨을 행 상단에 놓되 높이를 sizeHint × 7/4까지 늘려 글자가 그 안에서
-    가운데 온다. sizeHint 그대로 상단에 붙이면 글자가 위로, 가운데 정렬이면 아래로
-    어긋난다(2px, 오너 실기 확인). 대조군은 QFormLayout에게 직접 묻는다.
+    창 폭 최소 + 120, 탭 쪽마다 한 줄 행(두 줄 칸 · 즐겨찾기 제외)
+    -> 라벨 가운데 y(탭 쪽 좌표) = 칸 가운데 y, 라벨 · 칸 위끝이 같은 행 안
     """
     _at_width(dialog, 120)
     for box_name, rows in ROWS.items():
-        _show_page(dialog, box_name)
+        page = _show_page(dialog, box_name)
         for label_name, field_name in rows:
-            if label_name in LIST_LABELS:
+            if label_name in LIST_LABELS or field_name in TWO_LINE_FIELDS:
                 continue
             label, field = _widget(dialog, label_name), _widget(dialog, field_name)
-            expected_dy, expected_h = _form_reference(
-                label.font(), label.text(), field.geometry().height()
-            )
-            actual = (label.geometry().y() - field.geometry().y(), label.geometry().height())
-            assert actual == (expected_dy, expected_h), (
-                f"{label_name}: (필드 대비 y, 높이) {actual} ≠ QFormLayout 대조군 {(expected_dy, expected_h)}"
-            )
+            label_y = label.mapTo(page, label.rect().topLeft()).y() + label.height() / 2
+            field_y = field.mapTo(page, field.rect().topLeft()).y() + field.height() / 2
+            assert label_y == field_y, f"{label_name}: 가운데 {label_y} ≠ {field_name} {field_y}"
 
 
 def test_help_button_sits_in_the_label_column_at_hint_width(dialog) -> None:
@@ -265,18 +240,24 @@ def test_help_button_sits_in_the_label_column_at_hint_width(dialog) -> None:
 
 
 def test_rows_in_a_box_share_columns(dialog) -> None:
-    """같은 상자의 행들은 라벨 x 와 필드 x·폭을 공유한다 — 열이 하나로 정렬돼 있다."""
+    """같은 탭 쪽의 행은 라벨 왼쪽 x와 칸 오른쪽 끝 x를 공유해야 한다.
+
+    창 폭 최소 + 120, 행이 둘 이상인 탭 쪽 -> 라벨 x 한 값 · 칸 오른쪽 끝(탭 쪽 좌표) 한 값
+    """
     _at_width(dialog, 120)
     for box_name, rows in ROWS.items():
         if len(rows) < 2:
             continue
-        _show_page(dialog, box_name)
-        label_x = {_widget(dialog, label).geometry().x() for label, _ in rows}
-        field_span = {
-            (_widget(dialog, field).geometry().x(), _widget(dialog, field).geometry().width())
+        page = _show_page(dialog, box_name)
+        label_x = {
+            _widget(dialog, label).mapTo(page, _widget(dialog, label).rect().topLeft()).x()
+            for label, _ in rows
+        }
+        field_right = {
+            _widget(dialog, field).mapTo(page, _widget(dialog, field).rect().topRight()).x()
             for _, field in rows
         }
-        assert len(label_x) == 1 and len(field_span) == 1
+        assert len(label_x) == 1 and len(field_right) == 1, (label_x, field_right)
 
 
 # ================================================================ ③ 탭 순서
@@ -409,29 +390,6 @@ def test_default_path_text_sits_on_the_label_line(dialog) -> None:
         assert gap <= TEXT_LINE_TOLERANCE, f"+{extra}: 라벨 · 경로 글자 가운데 차이 {gap}px"
         assert path.height() == label.height(), (
             f"+{extra}: 경로 높이 {path.height()} ≠ 라벨 높이 {label.height()}"
-        )
-
-
-def test_path_buttons_start_at_the_path_left_one_row_gap_below(dialog) -> None:
-    """경로 아래 버튼 줄은 경로 왼쪽 끝에서 시작하고 행 사이 간격만큼 아래여야 한다.
-
-    다운로드 탭, 창 폭 최소 · +480
-    -> 찾기….x = 경로.x(경로 글자 여백 0), 찾기….y - 경로 아래 끝 = 다른 행 사이 간격
-    """
-    for extra in (0, 480):
-        _at_width(dialog, extra)
-        page = _show_page(dialog, "downloadPage")
-        path = _page_rect(_widget(dialog, "downloadPath"), page)
-        browse = _page_rect(_widget(dialog, "downloadPathBrowse"), page)
-        assert _widget(dialog, "downloadPath").contentsMargins().left() == 0, (
-            "전제 — 경로 글자 여백 0"
-        )
-        assert browse.x() == path.x(), f"+{extra}: 찾기… x {browse.x()} ≠ 경로 x {path.x()}"
-        resolution = _page_rect(_widget(dialog, "defaultResolution"), page)
-        favorites = _page_rect(_widget(dialog, "favoritesBox"), page)
-        row_gap = resolution.y() - (favorites.y() + favorites.height())  # 다른 행 사이 간격
-        assert browse.y() - (path.y() + path.height()) == row_gap, (
-            f"+{extra}: 경로 · 버튼 사이 {browse.y() - (path.y() + path.height())} ≠ 행 사이 {row_gap}"
         )
 
 

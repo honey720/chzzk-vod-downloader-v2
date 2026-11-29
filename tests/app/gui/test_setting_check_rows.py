@@ -1,7 +1,7 @@
-"""설정 창 체크박스 행 — 옵션명 라벨 열 · 칸 열 상자 · 행 띠 · 앱 스타일 상자 (#673).
+"""설정 창 체크박스 행 — 옵션명 글자 + 상자 누름 · 상자 자신의 호버 · 키보드 초점 · 앱 스타일 상자 (#673).
 
-실제 전역 QSS · 앱 스타일로 설정 창을 띄우고 화면 탭 체크박스 행을 화소로 잰다. 상자 자리는 제품 계산 함수를 부르지
-않고 격자 `cellRect`와 그림의 화소로 찾는다. 마우스는 창의 `QWindow`에 합성 이벤트로, 키보드 초점은 실제 Tab 키로 낸다.
+실제 전역 QSS · 앱 스타일로 설정 창을 띄우고 화면 탭 체크박스 행을 pixel로 잰다. 상자 자리는 제품 계산 함수를 부르지
+않고 그림의 pixel로 찾는다. 마우스는 창의 `QWindow`에 합성 이벤트로, 키보드 초점은 실제 Tab 키로 낸다.
 """
 
 from collections.abc import Callable, Iterator
@@ -26,11 +26,11 @@ pytestmark = pytest.mark.os_window
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 ACTIVE_WAIT_MS = 3000  # 창 활성 · 초점을 기다리는 한도(ms) — X11 · xvfb는 활성이 비동기로 온다
 TAB_PRESSES = 30  # 체크박스에 닿을 때까지 누르는 Tab 한도 — 설정 창 Tab 순서보다 넉넉하다
-WIDE = 480  # 넓은 폭 — 창 최소폭에 더하는 값(px)
 DISPLAY_TAB = 2  # 화면 탭 차례
 FILL_DROP = (
     4  # 켬 상자의 채움을 읽는 자리 — 상자 세로 가운데에서 위로(px). ✓ 선에서 3px 넘게 떨어진다
 )
+PAST_TEXT = 3  # 옵션명 글자 오른쪽 끝에서 빈 곳으로 나가는 거리(px)
 #: 옵션명 — 언어마다(`translations/*.ts`의 SettingDialog 원문 · 번역)
 OPTION_NAMES = {
     "ko_KR": ["완료 · 실패 카드 색조", "썸네일 줄이기", "부드러운 애니메이션"],
@@ -130,21 +130,23 @@ def _checks(dialog: SettingDialog) -> list[QCheckBox]:
 
 
 def _label(dialog: SettingDialog, row: int) -> QLabel:
-    """화면 탭 격자 라벨 열의 그 행 위젯."""
-    item = dialog.displayGridLayout.itemAtPosition(row, 0)
-    labels = [
-        w
-        for w in dialog.page["display"].findChildren(QLabel)
-        if w.isVisible() and w.geometry().intersects(dialog.displayGridLayout.cellRect(row, 0))
-    ]
-    assert item is not None and len(labels) == 1, f"행 {row}: 라벨 열 위젯이 하나가 아니다"
-    return labels[0]
+    """화면 탭 그 행의 옵션명 라벨(objectName `<키>Label`) — 보인다."""
+    label = dialog.findChild(QLabel, f"{DISPLAY_KEYS[row]}Label")
+    assert label is not None and label.isVisible(), f"행 {row}: 옵션명 라벨"
+    return label
 
 
-def _cell_left(dialog: SettingDialog, row: int) -> QPoint:
-    """칸 열 그 행 칸의 왼쪽 끝 · 세로 가운데(창 좌표)."""
-    cell = dialog.displayGridLayout.cellRect(row, 1)
-    return dialog.page["display"].mapTo(dialog, QPoint(cell.left(), cell.center().y()))
+def _row_y(dialog: SettingDialog, row: int) -> int:
+    """그 행 체크박스 세로 가운데(창 좌표)."""
+    check = _checks(dialog)[row]
+    return check.mapTo(dialog, check.rect().center()).y()
+
+
+def _text_end(dialog: SettingDialog, row: int) -> int:
+    """옵션명 글자 오른쪽 끝 x(창 좌표) — 라벨 왼쪽 끝 + 글자 폭. 라벨 위젯 폭은 쓰지 않는다."""
+    label = _label(dialog, row)
+    left = label.mapTo(dialog, label.contentsRect().topLeft()).x()
+    return left + label.fontMetrics().horizontalAdvance(label.text())
 
 
 def _pixel(image: QImage, x: int, y: int) -> QColor:
@@ -162,27 +164,29 @@ def _gap(colour: QColor, token: str) -> int:
 
 
 def _box_left(dialog: SettingDialog, image: QImage, row: int) -> int:
-    """그 행 세로 가운데 줄에서 라벨 오른쪽 끝 뒤 처음으로 창 바탕과 다른 화소의 x(창 좌표) — 상자 왼쪽 끝."""
-    label = _label(dialog, row)
-    start = label.mapTo(dialog, QPoint(label.width(), 0)).x()
-    y = _cell_left(dialog, row).y()
-    for x in range(start, dialog.width()):
+    """그 행 세로 가운데 줄에서 옵션명 글자 뒤 처음으로 창 바탕과 다른 pixel의 x(창 좌표) — 상자 왼쪽 끝."""
+    y = _row_y(dialog, row)
+    for x in range(_text_end(dialog, row) + 1, dialog.width()):
         if _gap(_pixel(image, x, y), "windowBg") > SLACK:
             return x
     raise AssertionError(f"행 {row}: 상자를 찾지 못했다")
 
 
-def _band_edge(dialog: SettingDialog, row: int) -> QPoint:
-    """그 행 띠의 왼쪽 가장자리 · 세로 가운데(창 좌표) — 라벨 왼쪽 6px 바깥."""
-    label = _label(dialog, row)
-    return QPoint(label.mapTo(dialog, QPoint(0, 0)).x() - 6, _cell_left(dialog, row).y())
+def _box_edge(dialog: SettingDialog, row: int) -> QColor:
+    """그 행 상자 왼쪽 테두리 pixel 색(세로 가운데)."""
+    image = dialog.grab().toImage()
+    return _pixel(image, _box_left(dialog, image, row), _row_y(dialog, row))
+
+
+def _click_at(dialog: SettingDialog, spot: QPoint) -> None:
+    """창 좌표 한 점을 창의 QWindow에 합성 누름 · 놓음으로 누른다."""
+    QTest.mouseClick(dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier(0), spot)
+    _pump()
 
 
 def _click(dialog: SettingDialog, widget: QWidget) -> None:
-    """위젯 가운데를 창의 QWindow에 합성 누름 · 놓음으로 누른다."""
-    spot = widget.mapTo(dialog, widget.rect().center())
-    QTest.mouseClick(dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier(0), spot)
-    _pump()
+    """위젯 가운데를 누른다."""
+    _click_at(dialog, widget.mapTo(dialog, widget.rect().center()))
 
 
 def _tab_to(qtbot: QtBot, dialog: SettingDialog, target: QWidget) -> None:
@@ -216,7 +220,7 @@ def test_checked_box_is_filled_with_the_accent(
     assert check.isVisible()
     image = dialog.grab().toImage()
     left = _box_left(dialog, image, 0)
-    y = _cell_left(dialog, 0).y() - FILL_DROP
+    y = _row_y(dialog, 0) - FILL_DROP
     side = theme.METRICS["selectCheckBox"]
     assert _gap(_pixel(image, left + side // 2, y), "accent") <= SLACK
 
@@ -226,16 +230,14 @@ def test_unchecked_box_border_stands_out_from_the_window(
 ) -> None:
     """끈 체크박스 상자 테두리와 창 바탕의 대비가 3.0 이상이어야 한다.
 
-    다크 · 라이트, 화면 탭 첫 행을 끔, 상자 왼쪽 끝 화소 ↔ windowBg -> 대비 ≥ 3.0
+    다크 · 라이트, 화면 탭 첫 행을 끔, 상자 왼쪽 끝 pixel ↔ windowBg -> 대비 ≥ 3.0
     """
     dialog = opened(0)
     check = _checks(dialog)[0]
     check.setChecked(False)
     _pump()
     assert check.isVisible()
-    image = dialog.grab().toImage()
-    left = _box_left(dialog, image, 0)
-    edge = _pixel(image, left, _cell_left(dialog, 0).y())
+    edge = _box_edge(dialog, 0)
     window = theme.current_tokens()["windowBg"]
     assert theme.contrast_ratio(edge.name(), window) >= 3.0, f"{edge.name()} ↔ {window}"
 
@@ -246,13 +248,13 @@ def test_disabled_row_label_is_drawn_in_the_disabled_text_colour(
     """체크박스가 꺼지면 같은 행 옵션명 글자가 textDisabled여야 한다.
 
     다크 · 라이트, 화면 탭 둘째 행 체크박스 setEnabled(False)
-    -> 라벨 꺼짐 · 라벨 안 화소에 textDisabled가 있고 text는 없음
+    -> 라벨 꺼짐 · 라벨 안 pixel에 textDisabled가 있고 text는 없음
     """
     dialog = opened(0)
     _checks(dialog)[1].setEnabled(False)
     _pump()
     label = _label(dialog, 1)
-    assert label.isVisible() and not label.isEnabled()
+    assert not label.isEnabled()
     image = dialog.grab().toImage()
     rect = QRect(label.mapTo(dialog, QPoint(0, 0)), label.size())
     pixels = [
@@ -264,97 +266,22 @@ def test_disabled_row_label_is_drawn_in_the_disabled_text_colour(
     assert not any(_gap(p, "text") <= SLACK for p in pixels), "text 색 글자가 남았다"
 
 
-# ================================================================ 배치
-
-
-@pytest.mark.parametrize("extra", [0, WIDE])
-@pytest.mark.parametrize("code", sorted(OPTION_NAMES))
-def test_box_left_edge_sits_on_the_field_column_left_edge(
-    dark: str,
-    language: Callable[[str], None],
-    opened: Callable[[int], SettingDialog],
-    code: str,
-    extra: int,
-) -> None:
-    """화면 탭 체크박스 상자 왼쪽 끝이 같은 탭 칸 열 왼쪽 끝과 같아야 한다.
-
-    ko · en, 최소폭 · 최소폭 + 480, 행 셋 -> 상자 왼쪽 끝 x = 격자 cellRect(행, 1) 왼쪽 x
-    """
-    language(code)
-    dialog = opened(extra)
-    image = dialog.grab().toImage()
-    for row in range(len(DISPLAY_KEYS)):
-        assert _checks(dialog)[row].isVisible()
-        assert _box_left(dialog, image, row) == _cell_left(dialog, row).x(), f"행 {row}"
+# ================================================================ 옵션명 · 이름
 
 
 @pytest.mark.parametrize("code", sorted(OPTION_NAMES))
 def test_row_labels_show_the_option_names(
     dark: str, language: Callable[[str], None], opened: Callable[[int], SettingDialog], code: str
 ) -> None:
-    """화면 탭 라벨 열이 옵션명을 위에서 아래 차례로 보여야 한다.
+    """화면 탭 옵션명이 위에서 아래 차례로 보여야 한다.
 
     ko -> 완료 · 실패 카드 색조 · 썸네일 줄이기 · 부드러운 애니메이션, en -> Tint finished … · Smaller … · Smooth …
     """
     language(code)
     dialog = opened(0)
     labels = [_label(dialog, row) for row in range(len(DISPLAY_KEYS))]
+    assert [label.y() for label in labels] == sorted(label.y() for label in labels)
     assert [label.text() for label in labels] == OPTION_NAMES[code]
-
-
-@pytest.mark.parametrize("code", sorted(OPTION_NAMES))
-def test_row_height_is_the_taller_of_label_and_choice_field(
-    dark: str, language: Callable[[str], None], opened: Callable[[int], SettingDialog], code: str
-) -> None:
-    """화면 탭 행 높이가 옵션명 라벨 높이와 일반 탭 선택 칸 높이 가운데 큰 쪽이어야 한다.
-
-    ko · en, 일반 탭 언어 칸 높이를 따로 읽음 -> 화면 탭 격자 행 셋의 높이 = max(라벨 높이, 언어 칸 높이)
-    """
-    language(code)
-    dialog = opened(0)
-    dialog.showTab(0)
-    _pump()
-    assert dialog.language.isVisible()
-    field = dialog.language.height()
-    dialog.showTab(DISPLAY_TAB)
-    _pump()
-    for row in range(len(DISPLAY_KEYS)):
-        label = _label(dialog, row)
-        height = dialog.displayGridLayout.cellRect(row, 1).height()
-        assert height == max(label.height(), field), f"행 {row}: {height}"
-
-
-# ================================================================ 라벨 누름 · 이름
-
-
-def test_clicking_the_label_toggles_the_check_and_turns_save_on(
-    dark: str, opened: Callable[[int], SettingDialog]
-) -> None:
-    """옵션명 라벨을 마우스로 누르면 그 행 체크가 바뀌고 저장 버튼이 켜져야 한다.
-
-    화면 탭 둘째 행 끔, 라벨 가운데 누름 -> 켬 · 저장 켜짐
-    """
-    dialog = opened(0)
-    check = _checks(dialog)[1]
-    assert not check.isChecked() and not dialog.saveButton.isEnabled(), "전제: 끔 · 저장 꺼짐"
-    _click(dialog, _label(dialog, 1))
-    assert check.isChecked()
-    assert dialog.saveButton.isEnabled()
-
-
-def test_clicking_the_box_toggles_the_check_once(
-    dark: str, opened: Callable[[int], SettingDialog]
-) -> None:
-    """상자를 마우스로 한 번 누르면 체크가 한 번만 바뀌어야 한다.
-
-    화면 탭 둘째 행 끔, 상자 가운데 누름 -> 켬(toggled 1번)
-    """
-    dialog = opened(0)
-    check = _checks(dialog)[1]
-    flips: list[bool] = []
-    check.toggled.connect(flips.append)
-    _click(dialog, check)
-    assert flips == [True]
 
 
 @pytest.mark.parametrize("code", sorted(OPTION_NAMES))
@@ -385,82 +312,172 @@ def test_check_accessible_name_follows_a_language_change(
     assert [c.accessibleName() for c in _checks(dialog)] == OPTION_NAMES["en_US"]
 
 
-# ================================================================ 띠 · 초점
+def test_label_buddy_is_the_check(dark: str, opened: Callable[[int], SettingDialog]) -> None:
+    """화면 탭 옵션명 라벨의 buddy가 같은 행 체크박스여야 한다.
 
-
-def test_hover_band_stays_while_the_pointer_moves_from_label_to_box(
-    scheme: str, opened: Callable[[int], SettingDialog]
-) -> None:
-    """포인터가 옵션명에서 상자로 옮겨 가는 동안 그 행 띠 면이 rowHoverBg로 남아야 한다.
-
-    다크 · 라이트, 화면 탭 둘째 행: 라벨 가운데 → 라벨 · 상자 사이 → 상자 가운데로 합성 이동
-    -> 자리마다 띠 왼쪽 안쪽 화소 = rowHoverBg
+    화면 탭 행 셋 -> 라벨 buddy = 그 행 체크박스
     """
     dialog = opened(0)
-    handle = dialog.windowHandle()
-    label, check = _label(dialog, 1), _checks(dialog)[1]
-    label_spot = label.mapTo(dialog, label.rect().center())
-    box_spot = check.mapTo(dialog, check.rect().center())
-    between = QPoint(
-        (label.mapTo(dialog, QPoint(label.width(), 0)).x() + box_spot.x()) // 2, box_spot.y()
-    )
-    inside = _band_edge(dialog, 1) + QPoint(3, 0)
-    for spot in (label_spot, between, box_spot):
-        QTest.mouseMove(handle, spot)
-        _pump()
-        image = dialog.grab().toImage()
-        assert _gap(_pixel(image, inside.x(), inside.y()), "rowHoverBg") <= SLACK, f"{spot}"
+    for row, check in enumerate(_checks(dialog)):
+        assert _label(dialog, row).buddy() is check, f"행 {row}"
 
 
-def test_tab_key_focus_draws_the_accent_band_edge(
-    scheme: str, qtbot: QtBot, opened: Callable[[int], SettingDialog]
+# ================================================================ 누르는 곳
+
+
+def test_clicking_the_option_text_toggles_the_check_and_turns_save_on(
+    dark: str, opened: Callable[[int], SettingDialog]
 ) -> None:
-    """Tab 키로 체크박스에 초점이 오면 그 행 띠 가장자리가 강조색이어야 한다.
+    """옵션명 글자를 마우스로 누르면 그 행 체크가 바뀌고 저장 버튼이 켜져야 한다.
 
-    다크 · 라이트, 실제 Tab 키로 화면 탭 둘째 행 체크박스 초점 -> 띠 왼쪽 가장자리 화소 = accent
+    화면 탭 둘째 행 끔, 옵션명 글자 가운데 누름 -> 켬 · 저장 켜짐
     """
     dialog = opened(0)
     check = _checks(dialog)[1]
-    with tab_reaches_all_controls():
-        _tab_to(qtbot, dialog, check)
-    edge = _band_edge(dialog, 1)
-    assert _gap(_pixel(dialog.grab().toImage(), edge.x(), edge.y()), "accent") <= SLACK
+    assert not check.isChecked() and not dialog.saveButton.isEnabled(), "전제: 끔 · 저장 꺼짐"
+    label = _label(dialog, 1)
+    left = label.mapTo(dialog, label.contentsRect().topLeft()).x()
+    _click_at(dialog, QPoint((left + _text_end(dialog, 1)) // 2, _row_y(dialog, 1)))
+    assert check.isChecked()
+    assert dialog.saveButton.isEnabled()
 
 
-def test_mouse_focus_draws_no_band_edge(
+def test_clicking_the_box_toggles_the_check_once(
+    dark: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """상자를 마우스로 한 번 누르면 체크가 한 번만 바뀌어야 한다.
+
+    화면 탭 둘째 행 끔, 상자 가운데 누름 -> 켬(toggled 1번)
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    flips: list[bool] = []
+    check.toggled.connect(flips.append)
+    _click(dialog, check)
+    assert flips == [True]
+
+
+@pytest.mark.parametrize("row", range(len(DISPLAY_KEYS)))
+def test_clicking_just_right_of_the_option_text_leaves_the_check(
+    dark: str, opened: Callable[[int], SettingDialog], row: int
+) -> None:
+    """옵션명 글자 오른쪽 빈 곳을 누르면 체크가 바뀌지 않아야 한다.
+
+    화면 탭 행마다, 글자 오른쪽 끝 + 3px · 행 세로 가운데 누름 -> toggled 0번
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[row]
+    flips: list[bool] = []
+    check.toggled.connect(flips.append)
+    _click_at(dialog, QPoint(_text_end(dialog, row) + PAST_TEXT, _row_y(dialog, row)))
+    assert flips == []
+
+
+# ================================================================ 호버 · 초점 — 상자 자신
+
+
+def test_hovering_the_option_text_hovers_the_box(
     scheme: str, opened: Callable[[int], SettingDialog]
 ) -> None:
-    """옵션명을 마우스로 눌러 체크박스에 초점이 와도 그 행 띠 가장자리가 강조색이 아니어야 한다.
+    """포인터가 옵션명 글자에 오면 끈 상자 테두리가 text여야 한다.
 
-    다크 · 라이트, 화면 탭 둘째 행 라벨 누름 -> 체크박스 초점 · 띠 왼쪽 가장자리 화소 ≠ accent
+    다크 · 라이트, 화면 탭 둘째 행 끔, 옵션명 가운데로 합성 이동 -> 상자 왼쪽 테두리 pixel = text
+    """
+    dialog = opened(0)
+    label = _label(dialog, 1)
+    assert _gap(_box_edge(dialog, 1), "text") > SLACK, "전제: 평소 테두리는 text가 아니다"
+    QTest.mouseMove(dialog.windowHandle(), label.mapTo(dialog, label.rect().center()))
+    _pump()
+    assert _gap(_box_edge(dialog, 1), "text") <= SLACK
+
+
+def test_hovering_the_box_draws_the_text_border(
+    scheme: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """포인터가 끈 상자에 오면 상자 테두리가 text여야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 끔, 상자 가운데로 합성 이동 -> 상자 왼쪽 테두리 pixel = text
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    QTest.mouseMove(dialog.windowHandle(), check.mapTo(dialog, check.rect().center()))
+    _pump()
+    assert _gap(_box_edge(dialog, 1), "text") <= SLACK
+
+
+def test_hovering_right_of_the_option_text_leaves_the_box(
+    scheme: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """포인터가 옵션명 글자 오른쪽 빈 곳에 오면 상자 테두리가 평소 그대로여야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 끔, 글자 오른쪽 끝 + 3px로 합성 이동 -> 상자 왼쪽 테두리 pixel = 이동 전
+    """
+    dialog = opened(0)
+    before = _box_edge(dialog, 1)
+    spot = QPoint(_text_end(dialog, 1) + PAST_TEXT, _row_y(dialog, 1))
+    QTest.mouseMove(dialog.windowHandle(), spot)
+    _pump()
+    assert _box_edge(dialog, 1) == before
+
+
+@pytest.mark.parametrize(("checked", "token"), [(False, "accent"), (True, "focusOnAccent")])
+def test_tab_key_focus_draws_the_box_border(
+    scheme: str,
+    qtbot: QtBot,
+    opened: Callable[[int], SettingDialog],
+    checked: bool,
+    token: str,
+) -> None:
+    """Tab 키로 체크박스에 초점이 오면 상자 테두리가 강조색(켬이면 focusOnAccent)이어야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 끔 · 켬, 실제 Tab 키로 초점 -> 상자 왼쪽 테두리 pixel = accent · focusOnAccent
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    check.setChecked(checked)
+    _pump()
+    with tab_reaches_all_controls():
+        _tab_to(qtbot, dialog, check)
+    assert _gap(_box_edge(dialog, 1), token) <= SLACK
+
+
+def test_mouse_focus_draws_no_accent_border(
+    scheme: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """옵션명을 마우스로 눌러 체크박스에 초점이 오면 상자 테두리가 강조색이 아니어야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 옵션명 두 번 누름(끔으로 돌아옴) · 포인터를 귀퉁이로
+    -> 체크박스 초점 · 상자 왼쪽 테두리 pixel ≠ accent
     """
     dialog = opened(0)
     check = _checks(dialog)[1]
     _click(dialog, _label(dialog, 1))
-    assert check.hasFocus(), "전제: 누름으로 초점"
-    edge = _band_edge(dialog, 1)
-    assert _gap(_pixel(dialog.grab().toImage(), edge.x(), edge.y()), "accent") > SLACK
+    _click(dialog, _label(dialog, 1))
+    _park(dialog)
+    assert check.hasFocus() and not check.isChecked(), "전제: 누름으로 초점 · 끔"
+    assert _gap(_box_edge(dialog, 1), "accent") > SLACK
 
 
-def test_tab_key_focus_leaves_the_box_unchanged(
+def test_tab_key_focus_leaves_the_box_inside_unchanged(
     scheme: str, qtbot: QtBot, opened: Callable[[int], SettingDialog]
 ) -> None:
-    """Tab 키로 초점이 와도 체크박스 위젯 안 그림이 바뀌지 않아야 한다(Fusion 초점 사각형 없음).
+    """Tab 키로 초점이 와도 끈 상자 안쪽 pixel이 바뀌지 않아야 한다(Fusion 초점 사각형 없음).
 
-    다크 · 라이트, 실제 Tab 키로 화면 탭 둘째 행 체크박스 초점 -> 체크박스 사각형(위 · 아래 끝 1줄 제외) 안 화소가 초점 전과 같음
+    다크 · 라이트, 실제 Tab 키로 화면 탭 둘째 행 체크박스 초점 -> 상자 테두리 · 둥근 귀퉁이 안쪽(한 변 − 6) pixel이 초점 전과 같음
     """
     dialog = opened(0)
     check = _checks(dialog)[1]
-    # 위 · 아래 끝 1줄은 뺀다 — 행 띠 테두리(초점 때 강조색)가 체크박스와 같은 높이라 그 줄에 걸린다
-    rect = QRect(check.mapTo(dialog, QPoint(0, 0)), check.size()).adjusted(0, 1, 0, -1)
-    before = dialog.grab().toImage()
+    image = dialog.grab().toImage()
+    side = theme.METRICS["selectCheckBox"]
+    left, y = _box_left(dialog, image, 1), _row_y(dialog, 1)
+    inside = QRect(left + 3, y - side // 2 + 3, side - 6, side - 6)  # 모서리 3의 안티에일리어싱 밖
     with tab_reaches_all_controls():
         _tab_to(qtbot, dialog, check)
     after = dialog.grab().toImage()
     changed = [
-        (x, y)
-        for x in range(rect.left(), rect.right() + 1)
-        for y in range(rect.top(), rect.bottom() + 1)
-        if _pixel(after, x, y) != _pixel(before, x, y)
+        (x, yy)
+        for x in range(inside.left(), inside.right() + 1)
+        for yy in range(inside.top(), inside.bottom() + 1)
+        if _pixel(after, x, yy) != _pixel(image, x, yy)
     ]
     assert changed == []
