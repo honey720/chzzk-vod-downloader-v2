@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QPoint, QRect, QTranslator
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QFont, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -414,6 +414,31 @@ def test_path_buttons_split_the_path_width(
     assert default.right() == path.right()
     assert abs(browse.width() - default.width()) <= 1
     assert browse.top() - (path.bottom() + 1) == ATTACHED
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_path_buttons_follow_a_larger_button_font(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """「기본 위치」 버튼 글꼴만 키우면 두 경로 버튼 최소폭이 커진 버튼의 sizeHint 폭 이상이어야 한다.
+
+    ko · en, 다운로드 탭, downloadPathDefault 글꼴 pixel 크기 × 2
+    -> 찾기… · 기본 위치 minimumWidth ≥ 기본 위치 sizeHint 폭(전보다 넓음)
+    """
+    dialog = opened(code)
+    dialog.showTab(TAB_KEYS.index("download"))
+    _pump()
+    default = dialog.downloadPathDefault
+    before = default.sizeHint().width()
+    font = QFont(default.font())
+    assert font.pixelSize() > 0, "전제: 글꼴 크기가 pixel 단위"
+    font.setPixelSize(font.pixelSize() * 2)
+    default.setFont(font)
+    _pump()
+    after = default.sizeHint().width()
+    assert after > before, f"전제: 글꼴을 키우면 sizeHint가 넓어짐 {before} -> {after}"
+    assert dialog.downloadPathBrowse.minimumWidth() >= after
+    assert default.minimumWidth() >= after
 
 
 # ================================================================ 묶음 머리글
