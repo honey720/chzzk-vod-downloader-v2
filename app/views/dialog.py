@@ -374,9 +374,8 @@ class _RowStack:
         head = QLabel(self.page)
         head.setObjectName("settingsGroupHeader")
         head.setProperty("group", object_name)
-        head.setIndent(
-            0
-        )  # 테두리 있는 QLabel의 기본 들여쓰기(x 반 폭)를 없애 옵션명 왼쪽 선에 맞춤
+        # 테두리 있는 QLabel의 기본 들여쓰기(x 반 폭)를 없애 옵션명 왼쪽 선에 맞춘다
+        head.setIndent(0)
         head.setFixedHeight(theme.METRICS["barControl"])
         head.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.grid.addWidget(head, self._take(), _LABEL_COLUMN, 1, 2)
