@@ -6,7 +6,7 @@ QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 �
 
   ① 필드 성장 — 남는 가로 공간은 칸 열이 전부 흡수하고 라벨 열은 넓어지지 않는다. 행 규칙(#673)부터
      넓은 칸(경로 줄 · 즐겨찾기 · 입력 칸)은 늘어나고 작은 컨트롤(선택 칸 · 버튼 하나)은 칸 열 오른쪽 끝을 따라간다.
-     행 칸 폭은 560에서 멈추고 그 위 폭은 오른쪽 빈 칸이 받는다
+     창 폭은 560 + 바깥 여백 12 × 2 = 584에서 멈춘다(그보다 넓게 요청해도 행 칸은 560)
   ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙는다(머리글 아래 행은 16 들여 씀). 세로는 행 규칙(#673)부터
      옵션명 글자 가운데 = 한 줄 컨트롤 가운데다(구 폼의 ×7/4 높이 규칙은 걷었다). 라벨 열의 도움말 버튼도
      가로 규칙은 같다
@@ -82,6 +82,8 @@ TAB_ORDER = {
 }
 TAB_BUTTONS = [f"settingsTab_{key}" for key in TAB_KEYS]  # 탭 줄 — 쪽 위젯보다 앞
 CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
+OUTER = 12  # 창 바깥 여백(px) — 본 창 바 안쪽 여백과 같다
+WINDOW_CAP = CAP + OUTER * 2  # 창 최대 폭(px) — 오너 결정(#673)
 WIDEN = 240  # 넓히는 폭(px)
 #: 머리글 아래 옵션명 들여쓰기(px) — 머리글이 있는 탭 쪽만(#673)
 INDENT = {"generalPage": 16, "downloadPage": 16}
@@ -120,6 +122,22 @@ def _at_width(dlg: SettingDialog, extra: int) -> None:
     dlg.resize(dlg.minimumSizeHint().width() + extra, dlg.height())
     QApplication.processEvents()
     assert dlg.width() == dlg.minimumSizeHint().width() + extra, "폭이 요청대로 안 잡혔다 — 전제"
+
+
+def _cap_extra(dlg: SettingDialog) -> int:
+    """최소폭에 더해 창 최대 폭(584)이 되는 값 — 가장 넓은 창."""
+    extra = WINDOW_CAP - dlg.minimumSizeHint().width()
+    assert extra > 0, f"전제 — 최소폭 {dlg.minimumSizeHint().width()} < {WINDOW_CAP}"
+    return extra
+
+
+def _past_cap(dlg: SettingDialog, extra: int) -> None:
+    """창을 최소폭 + extra(창 최대 폭보다 넓게)로 요청하고 창 폭이 최대 폭에서 멈췄는지 본다."""
+    requested = dlg.minimumSizeHint().width() + extra
+    assert requested > WINDOW_CAP, f"전제 — 요청 폭 {requested} > {WINDOW_CAP}"
+    dlg.resize(requested, dlg.height())
+    QApplication.processEvents()
+    assert dlg.width() == WINDOW_CAP, f"창 폭 {dlg.width()} ≠ {WINDOW_CAP}"
 
 
 def _widget(dlg: SettingDialog, name: str) -> QWidget:
@@ -186,16 +204,16 @@ def test_fields_reach_the_inner_right_edge(dialog) -> None:
                 )
 
 
-def test_fields_stop_at_the_cap_on_a_wide_window(dialog) -> None:
-    """탭 쪽 폭이 560보다 넓으면 필드 오른쪽 끝이 탭 쪽 왼쪽 끝 + 560이어야 한다.
+def test_fields_end_at_the_cap_when_resized_past_the_window_cap(dialog) -> None:
+    """창을 최대 폭보다 넓게 요청하면 탭 쪽 폭 · 필드 오른쪽 끝이 560이어야 한다.
 
-    최소폭 + (560 - 최소폭 탭 쪽 폭) + 240 -> 필드 오른쪽 끝(탭 쪽 좌표) = 560
+    최소폭 + (560 - 최소폭 탭 쪽 폭) + 240 요청 -> 창 폭 584, 탭 쪽 폭 = 필드 오른쪽 끝(탭 쪽 좌표) = 560
     """
     room = _cap_room(dialog)
-    _at_width(dialog, room + WIDEN)
+    _past_cap(dialog, room + WIDEN)
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
-        assert box.width() > CAP, f"{box_name}: 전제 — 탭 쪽 {box.width()} > {CAP}"
+        assert box.width() == CAP, f"{box_name}: 탭 쪽 폭 {box.width()}"
         for _, field_name in rows:
             field = _widget(dialog, field_name)
             right = field.mapTo(box, field.rect().topRight()).x() + 1
@@ -227,13 +245,14 @@ def test_extra_width_goes_to_wide_fields_and_moves_small_ones(dialog) -> None:
 
 
 def test_width_past_the_cap_leaves_the_rows_alone(dialog) -> None:
-    """상한을 넘어 넓히면 라벨 · 넓은 칸 · 작은 컨트롤 기하가 상한에서 멈춰야 한다.
+    """창 최대 폭을 넘겨 요청하면 라벨 · 넓은 칸 · 작은 컨트롤 기하가 상한에서 멈춰야 한다.
 
-    창 폭 최소 → 최소 + room + 240 -> 라벨 그대로, 넓은 칸 폭 +room, 작은 컨트롤 x +room(+240만큼은 늘지 않음)
+    창 폭 최소 → 최소 + room + 240 요청(창 폭 584) -> 라벨 그대로, 넓은 칸 폭 +room,
+    작은 컨트롤 x +room(+240만큼은 늘지 않음)
     """
     room = _cap_room(dialog)
     narrow = _row_geometry(dialog)
-    _at_width(dialog, room + WIDEN)
+    _past_cap(dialog, room + WIDEN)
     _assert_shifted(dialog, narrow, room)
 
 
@@ -257,7 +276,7 @@ def _assert_shifted(dlg: SettingDialog, narrow: dict[str, tuple[int, int]], shif
 
 def test_labels_hug_their_size_hint_on_the_left(dialog) -> None:
     """라벨은 열 폭이 아니라 자기 sizeHint 폭이고, 상자 안쪽 왼쪽 끝(머리글 아래 행은 + 16)에 붙는다."""
-    _at_width(dialog, 240)
+    _at_width(dialog, _cap_extra(dialog))
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
         left = box.contentsRect().left() + box.layout().contentsMargins().left()
@@ -273,10 +292,10 @@ def test_labels_hug_their_size_hint_on_the_left(dialog) -> None:
 def test_option_names_sit_on_their_control_line(dialog) -> None:
     """한 줄 행의 옵션명 세로 가운데가 같은 행 컨트롤 세로 가운데와 같아야 한다.
 
-    창 폭 최소 + 120, 탭 쪽마다 한 줄 행(두 줄 칸 · 즐겨찾기 제외)
+    창 폭 584(최대), 탭 쪽마다 한 줄 행(두 줄 칸 · 즐겨찾기 제외)
     -> 라벨 가운데 y(탭 쪽 좌표) = 칸 가운데 y, 라벨 · 칸 위끝이 같은 행 안
     """
-    _at_width(dialog, 120)
+    _at_width(dialog, _cap_extra(dialog))
     for box_name, rows in ROWS.items():
         page = _show_page(dialog, box_name)
         for label_name, field_name in rows:
@@ -300,9 +319,9 @@ def test_help_button_sits_in_the_label_column_at_hint_width(dialog) -> None:
 def test_rows_in_a_box_share_columns(dialog) -> None:
     """같은 탭 쪽의 행은 라벨 왼쪽 x와 칸 오른쪽 끝 x를 공유해야 한다.
 
-    창 폭 최소 + 120, 행이 둘 이상인 탭 쪽 -> 라벨 x 한 값 · 칸 오른쪽 끝(탭 쪽 좌표) 한 값
+    창 폭 584(최대), 행이 둘 이상인 탭 쪽 -> 라벨 x 한 값 · 칸 오른쪽 끝(탭 쪽 좌표) 한 값
     """
-    _at_width(dialog, 120)
+    _at_width(dialog, _cap_extra(dialog))
     for box_name, rows in ROWS.items():
         if len(rows) < 2:
             continue
@@ -437,10 +456,10 @@ def _text_center_y(label: QLabel, page: QWidget) -> float:
 def test_default_path_text_sits_on_the_label_line(dialog) -> None:
     """기본 저장 위치 경로 글자가 라벨 글자와 같은 높이여야 한다.
 
-    다운로드 탭, 창 폭 최소 · +160 · +480
+    다운로드 탭, 창 폭 최소 · 584(최대)
     -> |라벨 글자 가운데 y - 경로 글자 가운데 y| <= 1, 경로 높이 = 라벨 높이
     """
-    for extra in (0, 160, 480):
+    for extra in (0, _cap_extra(dialog)):
         _at_width(dialog, extra)
         page = _show_page(dialog, "downloadPage")
         label, path = _widget(dialog, "downloadPathLabel"), _widget(dialog, "downloadPath")
@@ -455,7 +474,7 @@ def test_default_path_text_sits_on_the_label_line(dialog) -> None:
 def test_favorites_label_text_sits_on_the_first_row(qapp, count: int) -> None:
     """즐겨찾기 라벨 글자가 목록 첫 줄(빈 목록이면 안내 글) 글자와 같은 높이여야 한다.
 
-    즐겨찾기 0개 · 3개, 창 폭 최소 · +480
+    즐겨찾기 0개 · 3개, 창 폭 최소 · 584(최대)
     -> |라벨 글자 가운데 y - 첫 줄 별칭(안내 글) 글자 가운데 y| <= 1
     """
     values = settings.default_settings()
@@ -468,7 +487,7 @@ def test_favorites_label_text_sits_on_the_first_row(qapp, count: int) -> None:
     dlg.show()
     QApplication.processEvents()
     try:
-        for extra in (0, 480):
+        for extra in (0, _cap_extra(dlg)):
             _at_width(dlg, extra)
             page = _show_page(dlg, "downloadPage")
             favorites = dlg.favoriteList

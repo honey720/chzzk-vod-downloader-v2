@@ -1,7 +1,8 @@
-"""설정 창 행 규칙 — 작은 컨트롤 오른쪽 끝 · 행 칸 상한 · 행 48 · 구분선 없음 · 같은 폭 · 경로 버튼 반씩 · 묶음 머리글 (#673).
+"""설정 창 행 규칙 — 작은 컨트롤 오른쪽 끝 · 창 최대 폭 · 행 48 · 구분선 없음 · 같은 폭 · 경로 버튼 반씩 · 묶음 머리글 (#673).
 
 실제 전역 QSS · 앱 스타일로 설정 창을 띄우고 탭 쪽 좌표로 잰다. 기대값은 제품 상수를 읽지 않고 이 파일의 숫자
-(행 여백 8 · 컨트롤 32 · 덩어리 간격 4 · 머리글 16 · 들여쓰기 16 · 묶음 여백 24 · 상한 560)와 위젯 기하 · pixel로 낸다.
+(행 여백 8 · 컨트롤 32 · 덩어리 간격 4 · 머리글 16 · 들여쓰기 16 · 묶음 여백 24 · 상한 560 · 창 바깥 여백 12)와
+위젯 기하 · pixel로 낸다.
 """
 
 from collections.abc import Callable, Iterator
@@ -38,8 +39,11 @@ HEADER_PX = 16  # 묶음 머리글 글 크기(px)
 INDENT = 16  # 머리글 아래 옵션명 들여쓰기(px) — 오너 결정(#673)
 GROUP_GAP = 24  # 둘째 묶음 머리글 위 여백(px) — 오너 결정(#673)
 CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
+OUTER = 12  # 창 바깥 여백(px) — 본 창 바 안쪽 여백과 같다
+WINDOW_CAP = CAP + OUTER * 2  # 창 최대 폭(px) — 오너 결정(#673)
 INK_SLACK = 2  # 글자 시작 x 차 허용(px) — 굵은 머리글이 대조 라벨보다 1 ~ 2 왼쪽(offscreen 실측)
-WIDE = 480  # 넓은 폭 — 창 최소폭에 더하는 값(px)
+TALLER = 40  # 최소 높이에 더해 요청하는 높이(px) — 작은 화면(높이 720)의 창 안에 드는 값
+WIDE = 480  # 창 최대 폭을 넘겨 요청하는 폭 — 창 최소폭에 더하는 값(px)
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 CODES = ("ko_KR", "en_US")  # 재는 언어
 RULE_TABS = ("general", "download", "display")  # 작은 컨트롤이 있는 탭
@@ -125,6 +129,14 @@ def opened(
         return dialog
 
     return open_
+
+
+def _resize_past_the_cap(dialog: SettingDialog, height_extra: int = 0) -> None:
+    """창을 최소폭 + `WIDE`(창 최대 폭보다 넓게) · 최소 높이 + `height_extra`로 요청한다."""
+    hint = dialog.minimumSizeHint()
+    assert hint.width() + WIDE > WINDOW_CAP, f"전제 — 요청 폭 {hint.width() + WIDE} > {WINDOW_CAP}"
+    dialog.resize(hint.width() + WIDE, hint.height() + height_extra)
+    _pump()
 
 
 def _page(dialog: SettingDialog, key: str) -> QWidget:
@@ -222,15 +234,17 @@ def test_small_controls_share_the_page_right_edge_below_the_cap(
 
 
 @pytest.mark.parametrize("code", CODES)
-def test_small_controls_stop_at_the_cap_on_a_wide_window(
+def test_small_controls_end_at_the_cap_when_resized_past_the_window_cap(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """탭 쪽 폭이 560보다 넓으면 작은 컨트롤 오른쪽 끝이 모두 560이어야 한다.
+    """창을 최대 폭보다 넓게 요청하면 탭 쪽 폭 · 작은 컨트롤 오른쪽 끝이 모두 560이어야 한다.
 
-    ko · en, 최소폭 + 480, 탭 셋 -> 작은 컨트롤 오른쪽 끝 x 집합 = {560}
+    ko · en, 최소폭 + 480 요청, 탭 셋 -> 탭 쪽 폭 집합 = {560}, 작은 컨트롤 오른쪽 끝 x 집합 = {560}
     """
-    edges, widths = _small_control_edges(opened(code, WIDE))
-    assert min(widths) > CAP, f"전제 — 탭 쪽 폭 {sorted(widths)} > {CAP}"
+    dialog = opened(code)
+    _resize_past_the_cap(dialog)
+    edges, widths = _small_control_edges(dialog)
+    assert widths == {CAP}, f"탭 쪽 폭 {sorted(widths)}"
     assert edges == {CAP}, f"오른쪽 끝 {sorted(edges)}"
 
 
@@ -378,17 +392,20 @@ def test_choice_fields_fit_their_longest_choice(
             assert field.width() >= widest, f"{combo.objectName()}: {field.width()} < {widest}"
 
 
-@pytest.mark.parametrize("extra", [0, WIDE])
+@pytest.mark.parametrize("widest", [False, True])
 @pytest.mark.parametrize("code", CODES)
 def test_path_buttons_split_the_path_width(
-    opened: Callable[[str, int], SettingDialog], code: str, extra: int
+    opened: Callable[[str, int], SettingDialog], code: str, widest: bool
 ) -> None:
     """경로 버튼 줄의 두 끝이 경로 칸 두 끝과 같고 두 버튼이 반씩이어야 한다.
 
-    ko · en, 최소폭 · +480 -> 찾기….x = 경로.x, 기본 위치 오른쪽 = 경로 오른쪽,
+    ko · en, 최소폭 · 창 최대 폭(584) -> 찾기….x = 경로.x, 기본 위치 오른쪽 = 경로 오른쪽,
     |두 버튼 폭 차| ≤ 1, 버튼 위 - 경로 아래 = 4
     """
-    dialog = opened(code, extra)
+    dialog = opened(code)
+    if widest:
+        _resize_past_the_cap(dialog)
+        assert dialog.width() == WINDOW_CAP, f"전제 — 창 폭 {dialog.width()}"
     page = _page(dialog, "download")
     path = _rect(dialog.downloadPath, page)
     browse = _rect(dialog.downloadPathBrowse, page)
@@ -540,3 +557,119 @@ def test_second_group_header_sits_twenty_four_below_the_first_group(
     second = _rect(_headers(page)[1], page)
     field = _rect(getattr(dialog, last), page)
     assert second.top() - (field.bottom() + 1 + PAD) == GROUP_GAP
+
+
+# ================================================================ 창 최대 폭
+
+
+def _right_edges(dialog: SettingDialog) -> dict[str, set[int]]:
+    """창 좌표의 오른쪽 끝 — 탭 셋 작은 컨트롤 · 저장 · 취소 · 탭 줄."""
+    controls: set[int] = set()
+    for key in RULE_TABS:
+        page = _page(dialog, key)
+        controls |= {_rect(w, dialog).right() + 1 for w in _small_controls(page)}
+    buttons = {_rect(b, dialog).right() for b in dialog.dialogButtonBox.buttons() if b.isVisible()}
+    assert buttons, "전제 — 저장 · 취소가 보인다"
+    return {
+        "controls": controls,
+        "buttons": {max(buttons) + 1},
+        "tabs": {_rect(dialog.tabBar, dialog).right() + 1},
+    }
+
+
+def _widen_content(qtbot: QtBot, dialog: SettingDialog) -> None:
+    """계정 탭 넓은 칸(NID_AUT)의 최소폭을 560 + 100으로 올려 창 최소폭이 창 최대 폭을 넘게 한다.
+
+    계정 탭을 보인 채 올린다 — 숨은 위젯의 크기 변경은 창 레이아웃에 닿지 않는다(QWidget::updateGeometry).
+    레이아웃 요청은 탭 쪽 → 쪽 묶음 → 창으로 한 단계씩 전해져 조건 대기로 기다린다.
+    """
+    _page(dialog, "account")
+    dialog.nidaut.setMinimumWidth(CAP + 100)
+    qtbot.waitUntil(lambda: dialog.minimumWidth() > WINDOW_CAP)
+    _pump()
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_window_stops_at_the_cap_width_when_resized_wider(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창을 최대 폭보다 넓게 요청하면 창 폭이 560 + 12 × 2 = 584여야 한다.
+
+    ko · en, 최소폭 + 480 요청 -> 창 폭 = 584, maximumWidth = 584
+    """
+    dialog = opened(code)
+    _resize_past_the_cap(dialog)
+    assert (dialog.width(), dialog.maximumWidth()) == (WINDOW_CAP, WINDOW_CAP)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_window_handle_carries_the_cap_width(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창 핸들(QWindow)의 최대 폭이 584여야 한다.
+
+    ko · en, 보인 창 -> windowHandle().maximumWidth() = 584
+    """
+    dialog = opened(code)
+    assert dialog.windowHandle().maximumWidth() == WINDOW_CAP
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_right_edges_line_up_at_the_cap_width(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창이 최대 폭이면 작은 컨트롤 · 저장 · 취소 · 탭 줄 오른쪽 끝이 모두 584 - 12여야 한다.
+
+    ko · en, 최소폭 + 480 요청, 탭 셋 -> 오른쪽 끝(창 좌표) 집합 셋 = {572}
+    """
+    dialog = opened(code)
+    _resize_past_the_cap(dialog)
+    want = {WINDOW_CAP - OUTER}
+    assert _right_edges(dialog) == {"controls": want, "buttons": want, "tabs": want}
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_minimum_width_wins_over_the_cap(
+    qtbot: QtBot, opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창 최소폭이 584보다 넓으면 창 최대 폭 · 창 핸들 최대 폭 · 넓게 요청한 창 폭이 최소폭이어야 한다.
+
+    ko · en, NID_AUT 최소폭 660, 최소폭 + 480 요청 -> maximumWidth = 창 핸들 최대 폭 = 창 폭 = 최소폭
+    """
+    dialog = opened(code)
+    _widen_content(qtbot, dialog)
+    least = dialog.minimumWidth()
+    _resize_past_the_cap(dialog)
+    found = (dialog.maximumWidth(), dialog.windowHandle().maximumWidth(), dialog.width())
+    assert found == (least, least, least)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_right_edges_line_up_when_the_minimum_wins(
+    qtbot: QtBot, opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창 최소폭이 584보다 넓어도 작은 컨트롤 · 저장 · 취소 · 탭 줄 오른쪽 끝이 창 폭 - 12여야 한다.
+
+    ko · en, NID_AUT 최소폭 660, 최소폭 + 480 요청, 탭 셋 -> 오른쪽 끝(창 좌표) 집합 셋 = {창 폭 - 12}
+    """
+    dialog = opened(code)
+    _widen_content(qtbot, dialog)
+    _resize_past_the_cap(dialog)
+    want = {dialog.width() - OUTER}
+    assert _right_edges(dialog) == {"controls": want, "buttons": want, "tabs": want}
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_height_still_grows_under_the_width_cap(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """창 폭이 최대 폭에서 멈춰도 높이는 요청한 만큼 늘어나야 한다.
+
+    ko · en, 최소폭 + 480 · 최소 높이 + 40 요청 -> 창 높이 = 최소 높이 + 40, 창 폭 = 584
+    """
+    dialog = opened(code)
+    taller = dialog.minimumSizeHint().height() + TALLER
+    room = dialog.screen().availableGeometry().height()
+    assert taller < room, f"전제 — 요청 높이 {taller} < 화면 높이 {room}"
+    _resize_past_the_cap(dialog, TALLER)
+    assert (dialog.width(), dialog.height()) == (WINDOW_CAP, taller)
