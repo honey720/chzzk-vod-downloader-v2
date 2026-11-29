@@ -124,8 +124,8 @@ def test_autorelease_pool_windows_are_created(qapp: QApplication) -> None:
     """
     _before["ns"] = _ns_window_count()
     _before["cg"] = _cg_window_count()
-    for _ in range(WINDOW_COUNT):
-        window = QWidget()
+    windows = [QWidget() for _ in range(WINDOW_COUNT)]  # 세는 동안 Python이 창을 파괴하지 않게 쥔다
+    for window in windows:
         window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         window.resize(200, 100)
         window.show()
