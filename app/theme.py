@@ -941,7 +941,10 @@ class _DropDownComboBoxStyle(QProxyStyle):
             return
         state = option.state
         checked = bool(state & (QStyle.StateFlag.State_On | QStyle.StateFlag.State_NoChange))
-        hover = bool(state & QStyle.StateFlag.State_MouseOver)
+        # 옵션명 글자 위 포인터도 상자 호버다(설정 창 `optionHover`). `WA_UnderMouse`를 대신 세우면 체크박스가 마지막으로
+        # 받은 호버 위치(상자 밖이면 꺼짐)를 따라 `State_MouseOver`가 빠진다
+        option_hover = widget is not None and widget.property("optionHover") is True
+        hover = bool(state & QStyle.StateFlag.State_MouseOver) or option_hover
         pressed = bool(state & QStyle.StateFlag.State_Sunken)
         enabled = bool(state & QStyle.StateFlag.State_Enabled)
         names = check_box_colors(checked, hover=hover, pressed=pressed, enabled=enabled)

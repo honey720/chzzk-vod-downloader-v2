@@ -391,6 +391,24 @@ def test_hovering_the_option_text_hovers_the_box(
     assert _gap(_box_edge(dialog, 1), "text") <= SLACK
 
 
+def test_option_text_hover_after_the_box_edge_still_hovers_the_box(
+    scheme: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """포인터가 체크박스 위젯의 상자 밖 자리를 지난 뒤 옵션명 글자에 와도 끈 상자 테두리가 text여야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 끔, 체크박스 위젯 위끝 + 2px(상자 위 빈 자리) → 옵션명 가운데로 합성 이동
+    -> 상자 왼쪽 테두리 pixel = text
+    """
+    dialog = opened(0)
+    handle = dialog.windowHandle()
+    check, label = _checks(dialog)[1], _label(dialog, 1)
+    QTest.mouseMove(handle, check.mapTo(dialog, QPoint(check.width() // 2, 2)))
+    _pump()
+    QTest.mouseMove(handle, label.mapTo(dialog, label.rect().center()))
+    _pump()
+    assert _gap(_box_edge(dialog, 1), "text") <= SLACK
+
+
 def test_hovering_the_box_draws_the_text_border(
     scheme: str, opened: Callable[[int], SettingDialog]
 ) -> None:

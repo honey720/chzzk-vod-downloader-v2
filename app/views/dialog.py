@@ -213,7 +213,7 @@ class _CheckText(QLabel):
     """체크박스 옵션명 — 글자 위 누름 · 호버를 상자로 옮긴다 (#673).
 
     누르는 곳은 옵션명 글자와 상자뿐이다(오너 결정) — 이 라벨은 행 격자에서 왼쪽 정렬이라 폭이 글자 폭이고, 글자 오른쪽
-    빈 곳 · 행 빈 곳은 위젯이 없어 누름 · 호버를 받지 않는다. 글자에 포인터가 오면 상자가 호버 모양(`WA_UnderMouse`),
+    빈 곳 · 행 빈 곳은 위젯이 없어 누름 · 호버를 받지 않는다. 글자에 포인터가 오면 상자가 호버 모양(체크박스 속성 `optionHover`),
     누르면 상자가 눌린 모양(`setDown`)이고 글자 안에서 놓으면 `click()`한다 — 상자를 직접 누른 것과 같은 길이다.
     상자가 꺼지면 이 라벨도 꺼져 글자가 textDisabled다. buddy는 상자다.
     """
@@ -235,8 +235,8 @@ class _CheckText(QLabel):
 
     def _hover(self, on: bool) -> None:
         on = on and self._check.isEnabled()
-        if self._check.testAttribute(Qt.WidgetAttribute.WA_UnderMouse) is not on:
-            self._check.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, on)
+        if (self._check.property("optionHover") is True) is not on:
+            self._check.setProperty("optionHover", on)
             self._check.update()
 
     def enterEvent(self, event: QEnterEvent) -> None:

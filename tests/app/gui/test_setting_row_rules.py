@@ -231,7 +231,8 @@ def test_single_line_rows_between_lines_are_48_high(
         controls = sorted(
             (_rect(w, page) for kind in kinds for w in _visible(page, kind)), key=QRect.top
         )
-        for top, line, control in zip(tops, lines, controls, strict=False):
+        assert len(controls) == {"display": 3, "account": 2}[key], f"{key}: 전제 — 컨트롤 수"
+        for top, line, control in zip(tops, lines, controls[: len(lines)], strict=True):
             assert line.top() - top == ROW, f"{key}: 행 {top} ~ {line.top()}"
             assert control.top() - top == PAD and line.top() - (control.bottom() + 1) == PAD
 
