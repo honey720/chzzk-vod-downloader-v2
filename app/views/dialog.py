@@ -219,6 +219,7 @@ class _CheckText(QLabel):
     누르는 곳은 옵션명 글자와 상자뿐이다(오너 결정) — 이 라벨은 행 격자에서 왼쪽 정렬이라 폭이 글자 폭이고, 글자 오른쪽
     빈 곳 · 행 빈 곳은 위젯이 없어 누름 · 호버를 받지 않는다. 글자에 포인터가 오면 상자가 호버 모양(체크박스 속성 `optionHover`),
     누르면 상자가 눌린 모양(`setDown`)이고 글자 안에서 놓으면 `click()`한다 — 상자를 직접 누른 것과 같은 길이다.
+    글자 밖에서 놓으면 눌림만 푼다 — 앞선 이동 이벤트가 없어도 놓은 자리로 정한다(QAbstractButton과 같음, #673).
     상자가 꺼지면 이 라벨도 꺼져 글자가 textDisabled다. buddy는 상자다.
     """
 
@@ -267,7 +268,10 @@ class _CheckText(QLabel):
             event.ignore()
             return
         self._check.setDown(False)
-        self._check.click()
+        if self.rect().contains(event.position().toPoint()):
+            self._check.click()
+        else:
+            event.ignore()
 
 
 class _CheckRow:
