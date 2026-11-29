@@ -302,6 +302,28 @@ def test_row_labels_show_the_option_names(
     assert [label.text() for label in labels] == OPTION_NAMES[code]
 
 
+@pytest.mark.parametrize("code", sorted(OPTION_NAMES))
+def test_row_height_is_the_taller_of_label_and_choice_field(
+    dark: str, language: Callable[[str], None], opened: Callable[[int], SettingDialog], code: str
+) -> None:
+    """화면 탭 행 높이가 옵션명 라벨 높이와 일반 탭 선택 칸 높이 가운데 큰 쪽이어야 한다.
+
+    ko · en, 일반 탭 언어 칸 높이를 따로 읽음 -> 화면 탭 격자 행 셋의 높이 = max(라벨 높이, 언어 칸 높이)
+    """
+    language(code)
+    dialog = opened(0)
+    dialog.showTab(0)
+    _pump()
+    assert dialog.language.isVisible()
+    field = dialog.language.height()
+    dialog.showTab(DISPLAY_TAB)
+    _pump()
+    for row in range(len(DISPLAY_KEYS)):
+        label = _label(dialog, row)
+        height = dialog.displayGridLayout.cellRect(row, 1).height()
+        assert height == max(label.height(), field), f"행 {row}: {height}"
+
+
 # ================================================================ 라벨 누름 · 이름
 
 
