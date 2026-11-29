@@ -38,6 +38,7 @@ from tests.app.gui.test_section_dialog_c5 import (  # noqa: F401 — 픽스처�
     _keep_windows,
     _pixel,
 )
+from tests.app.gui.window_switch import activate_other_window
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _apply_production_qss,
     _destroy_windows,
@@ -230,10 +231,7 @@ def test_the_hover_goes_off_when_the_window_becomes_inactive(qtbot, tmp_path, ba
     dialog = _editor(qtbot, tmp_path, basis, [A, B])
     _enter(dialog._rows[1])
     assert _hovered(dialog) == [1], "전제: 활성 창에서 들어간 행을 칠한다"
-    other = QWidget()
-    other.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
-    other.show()
-    other.activateWindow()
+    other = activate_other_window(dialog)
     QTest.qWaitForWindowActive(other)
     try:
         qtbot.waitUntil(lambda: not dialog.isActiveWindow(), timeout=3000)
