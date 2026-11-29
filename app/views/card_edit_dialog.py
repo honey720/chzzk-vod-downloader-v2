@@ -67,7 +67,7 @@ DIALOG_WIDTH = 520  # 창 폭(px) — 프로토 카드 편집 창 값에서 시�
 
 
 class CardEditDialog(QDialog):
-    """대기 카드 하나의 편집 창. `open()`으로 열고 저장 · 취소는 `finished`로 받는다."""
+    """대기 카드 하나의 편집 창. 앱 모달로 `show()`하고 저장 · 취소는 `finished`로 받는다."""
 
     def __init__(
         self,
@@ -405,7 +405,9 @@ class CardEditDialog(QDialog):
         dialog = SectionEditDialog(viewmodel, self)
         self.sectionDialog = dialog
         dialog.finished.connect(lambda result: self._onSectionsClosed(viewmodel, dialog, result))
-        dialog.open()
+        # macOS에서 open()은 카드 편집 창 위에 sheet를 하나 더 띄운다(#672)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.show()
         viewmodel.start()
 
     def _onSectionsClosed(self, viewmodel, dialog, result: int) -> None:
