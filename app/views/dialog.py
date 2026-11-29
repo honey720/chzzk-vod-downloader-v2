@@ -47,6 +47,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QMouseEvent,
     QShortcut,
+    QShowEvent,
 )
 from PySide6.QtCore import (
     QEvent,
@@ -64,7 +65,7 @@ ROW_PAD = 8  # 행 위아래 안쪽 여백(px) — 한 줄 행 높이 48 = 8 + �
 COLUMN_GAP = 16  # 라벨 열 ↔ 칸 열(px)
 GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없이 묶음 경계가 보이는 거리
 GROUP_INDENT = 16  # 머리글 아래 옵션명 왼쪽 들여쓰기(px) — 머리글 ↔ 옵션을 왼쪽 선 차이로 가른다
-ROWS_MAX_WIDTH = 560  # 탭 쪽 행 칸 최대 폭(px) — 넓은 창에서 옵션명 ↔ 컨트롤 거리를 묶는다
+ROWS_MAX_WIDTH = 560  # 탭 쪽 행 칸 최대 폭(px) — 창 최대 폭 = 이 값 + 창 바깥 여백 × 2(#673)
 # 560 = 가장 넓을 칸 줄(템플릿 칩, en 탭 쪽 542 + 들여쓰기 16 = 558 추정) 위의 16 배수
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
 _LABEL_COLUMN = 0  # 행 격자의 옵션명 열
@@ -346,8 +347,9 @@ class _RowStack:
     끝에서 시작하고, 머리글 아래 행은 옵션명을 `GROUP_INDENT`만큼 들여 쓴다 — 머리글 ↔ 옵션을 선 대신 왼쪽 선 차이로
     가른다. 머리글이 없는 탭은 들여 쓰지 않는다(가리킬 머리글이 없다). 둘째 묶음부터 머리글 위에 `GROUP_TOP`을 둔다.
 
-    격자는 최대 폭 `ROWS_MAX_WIDTH`인 상자(`rows`)에 담기고 탭 쪽의 남는 폭은 그 오른쪽 빈 칸이 받는다 — 넓은 창에서
-    작은 컨트롤 오른쪽 끝은 상자 오른쪽 끝에서 멈춘다. 상한보다 좁으면 상자가 탭 쪽 폭 전체다.
+    격자는 상자(`rows`)에 담기고 상자는 탭 쪽 폭 전체다. 행 칸 폭 상한(`ROWS_MAX_WIDTH`)은 상자가 아니라 창 최대
+    폭이 건다(`SettingDialog._fitMaxWidth`) — 상자에 따로 걸면 최소폭이 상한을 넘는 창에서 행만 560에서 멈춰 탭 줄 ·
+    저장 · 취소 오른쪽 끝과 어긋난다.
 
     다 쌓은 뒤 `end()`를 부른다 — 남는 세로 공간을 행 아래 빈 줄 하나에 몰아 행이 위에 붙는다. 격자는 늘어날 수 있는
     줄이 없으면 남는 공간을 줄 앞 · 사이 · 뒤에 나눠 뿌린다(qlayoutengine.cpp `qGeomCalc`).
@@ -360,9 +362,7 @@ class _RowStack:
         outer.setSpacing(0)
         self.rows = QWidget(page)
         self.rows.setObjectName(object_name.removesuffix("GridLayout") + "Rows")
-        self.rows.setMaximumWidth(ROWS_MAX_WIDTH)
         outer.addWidget(self.rows, 1)
-        outer.addStretch(0)
         self.grid = QGridLayout(self.rows)
         self.grid.setObjectName(object_name)
         self.grid.setContentsMargins(0, 0, 0, 0)
@@ -459,6 +459,7 @@ class SettingDialog(QDialog):
         self._keyFocus = watch_dialog_buttons(self)  # 키보드 초점에만 버튼 테두리(#622)
         # 툴팁은 모두 말풍선으로 뜬다 — 카드 편집 창과 같다(#629). 지금은 버튼 툴팁만 있어 바로 뜬다
         install_tips(self)
+        self._fitMaxWidth()  # 창 최대 폭 — 보일 때 · 레이아웃 요청마다 다시 맞춘다
 
     def setupUi(self, dialog: QDialog) -> None:
         """위젯·레이아웃 조립 — 탭 줄 · 탭 쪽 다섯 · 버튼 상자 차례(키보드 초점 차례도 같다)."""
@@ -979,6 +980,32 @@ class SettingDialog(QDialog):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange):
             close_floats_if_left(self)
+
+    def _fitMaxWidth(self) -> None:
+        """창 최대 폭을 행 칸 상한 + 창 바깥 여백 × 2로 묶는다 — 최소폭이 더 넓으면 최소폭이다(#673).
+
+        넓은 창에서 탭 줄 · 저장 · 취소 오른쪽 끝이 행 칸 오른쪽 끝(560)과 한 선에 서게 한다(오너 결정 — 설정 창을
+        넓힐 까닭이 없다). 앞으로 넓은 칸이 늘어 최소폭이 상한을 넘으면 최소폭이 이긴다 — 최대 폭이 최소폭보다
+        작으면 OS에 넘기는 최소 · 최대 크기가 서로 어긋나고 창이 내용을 자를 수 있다. 높이는 막지 않는다.
+
+        최소폭은 레이아웃이 다시 잴 때마다 바뀐다(글꼴 · 번역 · QSS) — 보일 때와 레이아웃 요청마다 다시 부른다.
+        """
+        margins = self.settingLayout.contentsMargins()
+        cap = ROWS_MAX_WIDTH + margins.left() + margins.right()
+        least = max(self.minimumWidth(), self.settingLayout.totalMinimumSize().width())
+        self.setMaximumWidth(max(cap, least))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다."""
+        self._fitMaxWidth()
+        super().showEvent(event)
+
+    def event(self, event: QEvent) -> bool:
+        """레이아웃 요청을 처리한 뒤 창 최대 폭을 다시 맞춘다 — 그때 최소폭이 바뀌었을 수 있다."""
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fitMaxWidth()
+        return handled
 
     # ---- 다운로드 탭 (#646) ----
 
