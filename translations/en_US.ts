@@ -696,6 +696,22 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Default resolution</translation>
     </message>
     <message>
+        <source>App</source>
+        <translation>App</translation>
+    </message>
+    <message>
+        <source>When downloads finish</source>
+        <translation>When downloads finish</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>Save location</translation>
+    </message>
+    <message>
+        <source>Defaults for new cards</source>
+        <translation>Defaults for new cards</translation>
+    </message>
+    <message>
         <source>General</source>
         <translation>General</translation>
     </message>

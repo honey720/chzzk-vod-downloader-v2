@@ -12,7 +12,7 @@
 
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QWidget
 
 import app.theme as theme
 
@@ -313,11 +313,23 @@ class KeyFocusMarker(QObject):
         return False
 
 
+def drop_key_focus(widget: QWidget) -> None:
+    """그 위젯의 키보드 초점 표시를 끈다 — 이미 초점이 있는 칸을 마우스로 누르거나 고른 때 (#673).
+
+    초점이 이미 있으면 마우스 누름에 초점 들어옴이 오지 않아 `KeyFocusMarker`가 종류를 바꾸지 못한다. 걸지 않은
+    위젯(`keyFocus`가 없음)은 그대로 둔다.
+    """
+    if widget.property("keyFocus") is True:
+        widget.setProperty("keyFocus", False)
+        theme.repolish(widget)
+
+
 def watch_dialog_buttons(dialog: QWidget) -> KeyFocusMarker:
     """대화상자 안 버튼 모두에 키보드 초점 표시를 건다 — 그 창의 `KeyFocusMarker`를 돌려준다 (#622).
 
-    지금 있는 버튼(`QPushButton`과 그 하위)만 건다. 나중에 만드는 버튼(구간 창의 행 ✕)은 만드는 쪽이 돌려받은
-    marker로 `watch`한다. 걸지 않은 버튼은 `keyFocus`가 없어 focus ring이 없다(마우스 누름에 테두리가 생기는
+    지금 있는 버튼(`QPushButton`과 그 하위) · 체크박스(`QCheckBox` — 앱 스타일이 읽는다, #673) · 선택 칸
+    (`QComboBox` — 전역 QSS가 읽는다, #673)만 건다. 입력 칸은 걸지 않는다 — 마우스 초점에도 강조색이다.
+    나중에 만드는 버튼(구간 창의 행 ✕)은 만드는 쪽이 돌려받은 marker로 `watch`한다. 걸지 않은 버튼은 `keyFocus`가 없어 focus ring이 없다(마우스 누름에 테두리가 생기는
     쪽으로 새지 않는다). marker는 대화상자의 자식이라 창과 함께 사라진다.
     """
     marker = KeyFocusMarker(dialog)
@@ -325,4 +337,8 @@ def watch_dialog_buttons(dialog: QWidget) -> KeyFocusMarker:
     track_input(dialog)  # 이 창에서 여는 창(편집 창의 구간 창)이 첫 초점 종류를 읽는다
     for button in dialog.findChildren(QPushButton):
         marker.watch(button)
+    for check in dialog.findChildren(QCheckBox):
+        marker.watch(check)
+    for combo in dialog.findChildren(QComboBox):
+        marker.watch(combo)
     return marker
