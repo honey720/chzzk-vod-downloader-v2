@@ -146,7 +146,7 @@ class TestFourZones:
         """창 최소 크기와 그보다 넓고 높은 크기에서 네 칸은 보이고 메뉴바 · 헤더바 · 목록 · 하단바 차례로 겹침 없이 놓여야 한다."""
         win = _window()
         room = room_on_screen(win) - win.minimumSize()
-        wide, high = min(extra, room.width()), min(extra, room.height())
+        wide, high = (max(0, min(extra, side)) for side in (room.width(), room.height()))
         assert extra == 0 or (wide > 0 and high > 0), "전제: 최소보다 큰 창이 화면에 들어간다"
         _at_size(win, win.minimumWidth() + wide, win.minimumHeight() + high)
         rects = [_in_window(win, z) for z in _zones(win)]
