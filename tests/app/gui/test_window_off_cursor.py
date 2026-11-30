@@ -948,13 +948,15 @@ def test_a_window_with_no_room_at_first_show_is_not_filtered(
 ) -> None:
     """처음 띄울 때 자리가 없던 창은 키우기 전에는 OS Enter · Leave를 받아야 한다 (#681).
 
-    창 = 작업 영역에서 `CURSOR_GAP`씩 뺀 크기 · 커서 = 작업 영역 가운데 -> no_room 1 · 둘 다 닿음
+    창 = 작업 영역에서 `CURSOR_GAP`씩 뺀 크기 · 커서 = 작업 영역 가운데 -> no_room 1 · 필터 없음 · 둘 다 닿음
     """
     available = qapp.primaryScreen().availableGeometry()
     win = _window((available.width() - CURSOR_GAP, available.height() - CURSOR_GAP))
     _FakeCursor.at = available.center()
     _watched(_show(keeper, win))
     assert keeper.take() == {"no_room": 1}, "전제: 자리가 없다"
+    # 이벤트를 적는 필터가 뒤에 걸려 먼저 받으므로, 버리는 필터가 없는지 따로 본다
+    assert os_hover_filter(win.windowHandle()) is None
     assert _seen_by(win, _os_events()) == BOTH
     win.hide()
 
