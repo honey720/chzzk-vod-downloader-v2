@@ -336,23 +336,21 @@ def test_no_rule_lines_between_rows(opened: Callable[[str, int], SettingDialog],
 def test_group_headers_have_no_bottom_line(
     opened: Callable[[str, int], SettingDialog],
 ) -> None:
-    """묶음 머리글 맨 아래 pixel 줄이 머리글 맨 위 줄과 같은 색이어야 한다.
+    """묶음 머리글의 글자 없는 열이 맨 위부터 맨 아래까지 창 바탕색이어야 한다 — 위아래 어디에도 선이 없다.
 
-    ko, 일반 · 다운로드 머리글 넷 -> 오른쪽 끝 − 2 열의 맨 아래 pixel = 맨 위 pixel(글자 없는 자리)
+    ko, 다크, 일반 · 다운로드 머리글 넷, 오른쪽 끝 − 2 열의 모든 줄 -> #1b1c1f(정확히 같은 색)
     """
     dialog = opened("ko_KR")
     for key in HEADED_TABS:
         page = _page(dialog, key)
-        for header in _headers(page):
-            image = header.grab().toImage()
-            x = header.width() - 2
-            top = _pixel(image, x, 0)
-            bottom = _pixel(image, x, header.height() - 1)
-            assert (
-                abs(top.red() - bottom.red())
-                + abs(top.green() - bottom.green())
-                + abs(top.blue() - bottom.blue())
-            ) <= SLACK, f"{header.text()}: 아래 {bottom.name()} ≠ 위 {top.name()}"
+        image = dialog.grab().toImage()
+        headers = _headers(page)
+        assert headers, f"{key}: 전제 — 머리글이 있다"
+        for header in headers:
+            rect = _rect(header, dialog)
+            x = rect.right() - 1
+            column = {_pixel(image, x, y).name() for y in range(rect.top(), rect.bottom() + 1)}
+            assert column == {GROUND["dark"]}, f"{header.text()}: {column}"
 
 
 # ================================================================ 같은 폭 · 넓은 칸
