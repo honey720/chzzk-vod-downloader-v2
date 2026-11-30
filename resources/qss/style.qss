@@ -391,6 +391,58 @@ QDialog QPushButton[role="subtle"][keyFocus="true"]:focus {
     padding: 3px 7px;
 }
 
+/* ---------- 설정 창 행 규칙 (#673) ----------
+ * 탭 쪽 안 배치는 app/views/dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
+ * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 · 선 없음), 묶음 띠(창 왼쪽 끝 ~ 오른쪽 끝 · 모서리 없음 · 카드 면 ·
+ * 위아래 1px 선), 꺼진 옵션명. 행 사이 구분선 · 머리글 아랫줄은 없다 — 묶음 경계는 띠와 머리글 위 여백 24(코드)다.
+ * 컨트롤 모서리는 6(controlRadius) — 선택 칸 · 입력 칸 · 즐겨찾기 목록 · 탭 쪽 버튼 · 이 창 대화상자 버튼. 높이 32는
+ * 코드가 건다. 위아래 안쪽 여백 0은 고정 높이 안에서 글이 잘리지 않게 한다. 행마다 바뀌는 면은 없다 — 호버 · 초점은 컨트롤 자신이
+ * 낸다(체크박스 상자는 app/theme.py 앱 스타일). 확인 창 · 별칭 입력 창은 이 창의 자식이지만 탭 쪽 · 이 창 버튼 상자
+ * 밖이라 이 절이 닿지 않는다. 창 바탕(@settingsBg)도 이 창 하나에만 건다 — 확인 창 · 별칭 입력 창은 @windowBg 그대로 */
+QDialog#SettingDialog {
+    background-color: @settingsBg;
+}
+
+QStackedWidget#settingsPages QLabel#settingsGroupHeader {
+    background-color: transparent;
+    color: @text;
+    font-size: @fontSizeGroupHeader;
+    font-weight: bold;
+    border: none;
+    padding: 0px;
+}
+
+QStackedWidget#settingsPages QFrame#settingsBand {
+    background-color: @cardBg;
+    border: none;
+    border-top: 1px solid @border;
+    border-bottom: 1px solid @border;
+    border-radius: 0px;
+}
+
+/* 체크박스가 꺼지면 옵션명도 흐리게 — 전역 QWidget 글 색 규칙이 꺼진 라벨에도 text를 칠하므로 따로 되살린다 */
+QStackedWidget#settingsPages QLabel[role="optionName"]:disabled {
+    color: @textDisabled;
+}
+
+QStackedWidget#settingsPages QComboBox,
+QStackedWidget#settingsPages QLineEdit,
+QStackedWidget#settingsPages QFrame#favoriteList {
+    border-radius: @controlRadius;
+}
+
+QStackedWidget#settingsPages QComboBox {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+QStackedWidget#settingsPages QPushButton,
+QDialog#SettingDialog > QDialogButtonBox QPushButton {
+    border-radius: @controlRadius;
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
 /* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
  * 메뉴바 · 헤더바 · 하단바 안의 컨트롤만 — 설정 창 · 편집 창은 설정 메뉴 단계에서 맞춘다.
  * 높이(@barControl)는 코드가 건다(mainWindow._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.
@@ -800,9 +852,23 @@ QComboBox:hover {
     border-color: @fieldEdgeHover;
 }
 
-/* 초점 · 펼친 동안 — 입력 칸과 같다(네 변 강조색 1px) */
+/* 초점 · 펼친 동안 — 네 변 강조색 1px */
 QComboBox:focus,
 QComboBox:on {
+    border-color: @accent;
+}
+
+/* 마우스로 누르거나 고른 뒤에는 평소 테두리다(#673) — `keyFocus`는 app/widgets/focus_ring.py::watch_dialog_buttons가
+ * 창마다 심는다("false" = 마우스 · 그 밖). 입력 칸은 마우스 초점에도 강조색. 펼친 동안은 종류와 상관없이 강조색 */
+QComboBox[keyFocus="false"]:focus {
+    border-color: @fieldEdge;
+}
+
+QComboBox[keyFocus="false"]:focus:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QComboBox[keyFocus="false"]:focus:on {
     border-color: @accent;
 }
 

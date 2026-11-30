@@ -106,6 +106,10 @@ PAIRS = [
     ("accent", "windowBg", 3.0, "대화상자 버튼 focus ring ↔ 창 바탕(#622)"),
     ("accent", "surface", 3.0, "대화상자 버튼 focus ring ↔ 설정 창 그룹 상자 면(#622)"),
     ("focusOnAccent", "windowBg", 3.0, "대화상자 주 동작 focus ring ↔ 창 바탕(#622)"),
+    ("text", "settingsBg", 4.5, "설정 창 묶음 머리글 ↔ 설정 창 바탕(#673)"),
+    ("textMuted", "settingsBg", 4.5, "설정 창 안 고른 탭 글 ↔ 설정 창 바탕(#673)"),
+    ("accent", "settingsBg", 3.0, "설정 창 탭 · 취소 focus ring ↔ 설정 창 바탕 — 그림(#673)"),
+    ("focusOnAccent", "settingsBg", 3.0, "설정 창 저장 focus ring ↔ 설정 창 바탕 — 그림(#673)"),
 ]
 
 # 면 색 — 오너 결정(2026-11-07): 테마 색 이식에서 바꾸지 않는다. 앱의 지금 값 그대로
@@ -115,6 +119,7 @@ SURFACES = {
         "surface": "#24262b",
         "surfaceAlt": "#2f3239",
         "barBg": "#222329",  # 바 면 (A)안 — 오너 결정(2026-11-16, #611 176i)
+        "settingsBg": "#1b1c1f",  # 창 배경과 같은 값 — 오너 결정(2026-11-30, #673)
         "fieldBg": "#2f3239",
         "surfaceHover": "#383c44",
         "surfacePressed": "#282b31",
@@ -132,6 +137,7 @@ SURFACES = {
         "surface": "#ffffff",
         "surfaceAlt": "#eceef1",
         "barBg": "#f2f3f6",  # 바 면 (A)안, 푸른 회색 — 오너 결정(2026-11-16 · 11-17, #611 176i · 176p)
+        "settingsBg": "#f2f3f6",  # 바 면과 같은 값 — 오너 결정(2026-11-30, #673)
         "fieldBg": "#ffffff",  # 회색 바 위 흰 입력 칸 — 오너 결정(2026-11-16, #611 176i)
         "surfaceHover": "#e1e4e9",
         "surfacePressed": "#d5d9df",
