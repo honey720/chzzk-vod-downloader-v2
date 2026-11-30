@@ -7,7 +7,7 @@ QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 �
   ① 필드 성장 — 남는 가로 공간은 칸 열이 전부 흡수하고 라벨 열은 넓어지지 않는다. 행 규칙(#673)부터
      넓은 칸(경로 줄 · 즐겨찾기 · 입력 칸)은 늘어나고 작은 컨트롤(선택 칸 · 버튼 하나)은 칸 열 오른쪽 끝을 따라간다.
      창 폭은 560 + 바깥 여백 12 × 2 = 584에서 멈춘다(그보다 넓게 요청해도 행 칸은 560)
-  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽에 붙는다(머리글 아래 행은 16 들여 씀). 세로는 행 규칙(#673)부터
+  ② 라벨 정렬 — 라벨은 셀을 채우지 않고 자기 sizeHint 폭으로 왼쪽 여백 12(창 바깥 여백)에 붙는다. 세로는 행 규칙(#673)부터
      옵션명 글자 가운데 = 한 줄 컨트롤 가운데다(구 폼의 ×7/4 높이 규칙은 걷었다). 라벨 열의 도움말 버튼도
      가로 규칙은 같다
 
@@ -85,8 +85,6 @@ CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
 OUTER = 12  # 창 바깥 여백(px) — 본 창 바 안쪽 여백과 같다
 WINDOW_CAP = CAP + OUTER * 2  # 창 최대 폭(px) — 오너 결정(#673)
 WIDEN = 240  # 넓히는 폭(px)
-#: 머리글 아래 옵션명 들여쓰기(px) — 머리글이 있는 탭 쪽만(#673)
-INDENT = {"generalPage": 16, "downloadPage": 16}
 
 
 def _seed_config() -> None:
@@ -161,8 +159,8 @@ def _right(w) -> int:
 
 
 def _box_inner_right(box: QWidget) -> int:
-    """탭 쪽 안에서 필드가 닿을 수 있는 오른쪽 끝 — 쪽 폭에서 레이아웃 오른쪽 여백을 뺀 값."""
-    return box.contentsRect().right() + 1 - box.layout().contentsMargins().right()
+    """탭 쪽 안에서 필드가 닿을 수 있는 오른쪽 끝 — 쪽(= 창) 폭에서 창 바깥 여백 12를 뺀 값."""
+    return box.contentsRect().right() + 1 - OUTER
 
 
 # ================================================================ 교체 자체
@@ -179,18 +177,18 @@ def test_no_form_layout_remains(dialog) -> None:
 
 
 def _cap_room(dlg: SettingDialog) -> int:
-    """최소폭에서 탭 쪽 폭이 상한까지 남긴 폭 — 이만큼 넓혀도 상한에 닿을 뿐 넘지 않는다."""
+    """최소폭에서 탭 쪽 폭(= 창 폭)이 상한 584까지 남긴 폭 — 이만큼 넓혀도 상한에 닿을 뿐 넘지 않는다."""
     _at_width(dlg, 0)
     page = _show_page(dlg, "generalPage")
-    room = CAP - page.width()
-    assert room > 0, f"전제 — 최소폭 탭 쪽 {page.width()} < {CAP}"
+    room = WINDOW_CAP - page.width()
+    assert room > 0, f"전제 — 최소폭 탭 쪽 {page.width()} < {WINDOW_CAP}"
     return room
 
 
 def test_fields_reach_the_inner_right_edge(dialog) -> None:
-    """탭 쪽 폭이 560 이하면 필드 오른쪽 끝이 탭 쪽 안쪽 오른쪽 끝이어야 한다.
+    """탭 쪽 폭이 584 이하면 필드 오른쪽 끝이 탭 쪽 오른쪽 끝 - 12여야 한다.
 
-    최소폭 · 최소폭 + (560 - 최소폭 탭 쪽 폭) -> 필드 오른쪽 끝 = 탭 쪽 안쪽 오른쪽 끝
+    최소폭 · 최소폭 + (584 - 최소폭 탭 쪽 폭) -> 필드 오른쪽 끝 = 탭 쪽 오른쪽 끝 - 12
     """
     room = _cap_room(dialog)
     for extra in (0, room):
@@ -205,19 +203,19 @@ def test_fields_reach_the_inner_right_edge(dialog) -> None:
 
 
 def test_fields_end_at_the_cap_when_resized_past_the_window_cap(dialog) -> None:
-    """창을 최대 폭보다 넓게 요청하면 탭 쪽 폭 · 필드 오른쪽 끝이 560이어야 한다.
+    """창을 최대 폭보다 넓게 요청하면 탭 쪽 폭이 584, 필드 오른쪽 끝이 572여야 한다.
 
-    최소폭 + (560 - 최소폭 탭 쪽 폭) + 240 요청 -> 창 폭 584, 탭 쪽 폭 = 필드 오른쪽 끝(탭 쪽 좌표) = 560
+    최소폭 + (584 - 최소폭 탭 쪽 폭) + 240 요청 -> 창 폭 = 탭 쪽 폭 = 584, 필드 오른쪽 끝(탭 쪽 좌표) = 572
     """
     room = _cap_room(dialog)
     _past_cap(dialog, room + WIDEN)
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
-        assert box.width() == CAP, f"{box_name}: 탭 쪽 폭 {box.width()}"
+        assert box.width() == WINDOW_CAP, f"{box_name}: 탭 쪽 폭 {box.width()}"
         for _, field_name in rows:
             field = _widget(dialog, field_name)
             right = field.mapTo(box, field.rect().topRight()).x() + 1
-            assert right == CAP, f"{field_name}: 오른쪽 끝 {right}"
+            assert right == WINDOW_CAP - OUTER, f"{field_name}: 오른쪽 끝 {right}"
 
 
 def _row_geometry(dlg: SettingDialog) -> dict[str, tuple[int, int]]:
@@ -235,7 +233,7 @@ def _row_geometry(dlg: SettingDialog) -> dict[str, tuple[int, int]]:
 def test_extra_width_goes_to_wide_fields_and_moves_small_ones(dialog) -> None:
     """상한 아래로 넓히면 넓은 칸은 늘어난 만큼 넓어지고 작은 컨트롤은 그만큼 오른쪽으로 옮겨져야 한다.
 
-    창 폭 최소 → 최소 + (560 - 최소폭 탭 쪽 폭) = room -> 라벨 x · 폭 그대로, 넓은 칸 x 그대로 · 폭 +room,
+    창 폭 최소 → 최소 + (584 - 최소폭 탭 쪽 폭) = room -> 라벨 x · 폭 그대로, 넓은 칸 x 그대로 · 폭 +room,
     작은 컨트롤 폭 그대로 · x +room
     """
     room = _cap_room(dialog)
@@ -275,12 +273,11 @@ def _assert_shifted(dlg: SettingDialog, narrow: dict[str, tuple[int, int]], shif
 
 
 def test_labels_hug_their_size_hint_on_the_left(dialog) -> None:
-    """라벨은 열 폭이 아니라 자기 sizeHint 폭이고, 상자 안쪽 왼쪽 끝(머리글 아래 행은 + 16)에 붙는다."""
+    """라벨은 열 폭이 아니라 자기 sizeHint 폭이고, 상자 왼쪽 끝 + 12에 붙는다."""
     _at_width(dialog, _cap_extra(dialog))
     for box_name, rows in ROWS.items():
         box = _show_page(dialog, box_name)
-        left = box.contentsRect().left() + box.layout().contentsMargins().left()
-        left += INDENT.get(box_name, 0)
+        left = box.contentsRect().left() + OUTER
         for label_name, _ in rows:
             label = _widget(dialog, label_name)
             assert label.geometry().x() == left, f"{label_name}: 왼쪽 끝이 상자 안쪽 끝과 다르다"
@@ -351,12 +348,14 @@ def test_tab_order_runs_tabs_then_the_page_then_save_cancel(dialog, key: str) ->
     QApplication.processEvents()
     chain = []
     cursor = dialog
-    for _ in range(64):
+    # 초점 차례는 창 안 위젯 전부를 한 번씩 돈다(초점을 받지 않는 것도) — 위젯 수 + 1이면 처음으로 돌아온다
+    for _ in range(len(dialog.findChildren(QWidget)) + 1):
         cursor = cursor.nextInFocusChain()
         if cursor is dialog:
             break
         if cursor.focusPolicy() != Qt.FocusPolicy.NoFocus and cursor.isVisibleTo(dialog):
             chain.append(cursor)
+    assert cursor is dialog, "전제 — 초점 차례를 한 바퀴 돌았다"
     expected = TAB_BUTTONS + TAB_ORDER[key]
     names = [w.objectName() for w in chain[: len(expected)]]
     assert names == expected, f"탭 순서: {names}"
@@ -371,14 +370,15 @@ def test_tab_order_runs_tabs_then_the_page_then_save_cancel(dialog, key: str) ->
 
 
 def test_minimum_width_is_derived_from_the_tab_row_and_the_widest_page(dialog) -> None:
-    """창 최소폭은 상수가 아니라 탭 줄 · 탭 쪽 다섯 중 가장 넓은 것 + 바깥 여백이다.
+    """창 최소폭은 상수가 아니라 탭 줄 · 탭 쪽 다섯 중 가장 넓은 것이다.
 
-    탭 줄 폭 = 탭 sizeHint 폭 합 + 탭 사이 간격(레이아웃 간격 × 4) — 테스트가 따로 더한다
+    탭 줄 폭 = 탭 sizeHint 폭 합 + 탭 사이 간격(레이아웃 간격 × 4) + 좌우 여백 12 × 2 — 테스트가 따로 더한다.
+    탭 쪽은 좌우 여백까지 담고 창 레이아웃 좌우 여백은 0이다(#673)
     """
     outer = dialog.layout().contentsMargins()
     tabs = [_widget(dialog, name) for name in TAB_BUTTONS]
     row = sum(tab.sizeHint().width() for tab in tabs)
-    row += dialog.tabBar.layout().spacing() * (len(tabs) - 1)
+    row += dialog.tabBar.layout().spacing() * (len(tabs) - 1) + 2 * OUTER
     pages = [_widget(dialog, f"{key}Page").minimumSizeHint().width() for key in TAB_KEYS]
     widest = max(row, *pages)
     assert dialog.minimumSizeHint().width() == widest + outer.left() + outer.right()

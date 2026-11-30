@@ -164,10 +164,10 @@ def _gap(colour: QColor, token: str) -> int:
 
 
 def _box_left(dialog: SettingDialog, image: QImage, row: int) -> int:
-    """그 행 세로 가운데 줄에서 옵션명 글자 뒤 처음으로 창 바탕과 다른 pixel의 x(창 좌표) — 상자 왼쪽 끝."""
+    """그 행 세로 가운데 줄에서 옵션명 글자 뒤 처음으로 띠 면과 다른 pixel의 x(창 좌표) — 상자 왼쪽 끝."""
     y = _row_y(dialog, row)
     for x in range(_text_end(dialog, row) + 1, dialog.width()):
-        if _gap(_pixel(image, x, y), "windowBg") > SLACK:
+        if _gap(_pixel(image, x, y), "cardBg") > SLACK:
             return x
     raise AssertionError(f"행 {row}: 상자를 찾지 못했다")
 
@@ -225,12 +225,12 @@ def test_checked_box_is_filled_with_the_accent(
     assert _gap(_pixel(image, left + side // 2, y), "accent") <= SLACK
 
 
-def test_unchecked_box_border_stands_out_from_the_window(
+def test_unchecked_box_border_stands_out_from_the_band(
     scheme: str, opened: Callable[[int], SettingDialog]
 ) -> None:
-    """끈 체크박스 상자 테두리와 창 바탕의 대비가 3.0 이상이어야 한다.
+    """끈 체크박스 상자 테두리와 띠 면의 대비가 3.0 이상이어야 한다.
 
-    다크 · 라이트, 화면 탭 첫 행을 끔, 상자 왼쪽 끝 pixel ↔ windowBg -> 대비 ≥ 3.0
+    다크 · 라이트, 화면 탭 첫 행을 끔, 상자 왼쪽 끝 pixel ↔ cardBg -> 대비 ≥ 3.0
     """
     dialog = opened(0)
     check = _checks(dialog)[0]
@@ -238,8 +238,8 @@ def test_unchecked_box_border_stands_out_from_the_window(
     _pump()
     assert check.isVisible()
     edge = _box_edge(dialog, 0)
-    window = theme.current_tokens()["windowBg"]
-    assert theme.contrast_ratio(edge.name(), window) >= 3.0, f"{edge.name()} ↔ {window}"
+    band = theme.current_tokens()["cardBg"]
+    assert theme.contrast_ratio(edge.name(), band) >= 3.0, f"{edge.name()} ↔ {band}"
 
 
 def test_disabled_row_label_is_drawn_in_the_disabled_text_colour(

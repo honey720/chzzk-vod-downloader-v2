@@ -65,9 +65,8 @@ from PySide6.QtCore import (
 ROW_PAD = 8  # 행 위아래 안쪽 여백(px) — 한 줄 행 높이 48 = 8 + 컨트롤 32 + 8
 COLUMN_GAP = 16  # 라벨 열 ↔ 칸 열(px)
 GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없이 묶음 경계가 보이는 거리
-GROUP_INDENT = 16  # 머리글 아래 옵션명 왼쪽 들여쓰기(px) — 머리글 ↔ 옵션을 왼쪽 선 차이로 가른다
-ROWS_MAX_WIDTH = 560  # 탭 쪽 행 칸 최대 폭(px) — 창 최대 폭 = 이 값 + 창 바깥 여백 × 2(#673)
-# 560 = 가장 넓을 칸 줄(템플릿 칩, en 탭 쪽 542 + 들여쓰기 16 = 558 추정) 위의 16 배수
+ROWS_MAX_WIDTH = 560  # 행 칸 최대 폭(px, 띠 좌우 여백 제외) — 창 최대 폭 = 이 값 + 24(#673)
+# 560 안에 가장 넓을 칸 줄(템플릿 칩, en 542 추정)이 든다
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
 _LABEL_COLUMN = 0  # 행 격자의 옵션명 열
 _FIELD_COLUMN = 1  # 행 격자의 칸 열
@@ -351,13 +350,15 @@ class _RowStack:
     안쪽 여백은 `ROW_PAD`라 한 줄 행은 48이다. 작은 컨트롤(선택 칸 · 체크박스 · 버튼 하나)은 칸 열 **오른쪽 끝**에 자기
     폭으로, 넓은 칸(`wide`)은 칸 열 전체를 쓴다. 옵션명은 행 위쪽(여백 안)에 붙는다 — 두 줄 칸이어도 첫 줄과 같은 높이다.
 
-    행 사이 구분선 · 머리글 아랫줄은 없다(오너 결정, #673). 머리글(`QLabel#settingsGroupHeader`)은 두 열에 걸쳐 왼쪽
-    끝에서 시작하고, 머리글 아래 행은 옵션명을 `GROUP_INDENT`만큼 들여 쓴다 — 머리글 ↔ 옵션을 선 대신 왼쪽 선 차이로
-    가른다. 머리글이 없는 탭은 들여 쓰지 않는다(가리킬 머리글이 없다). 둘째 묶음부터 머리글 위에 `GROUP_TOP`을 둔다.
+    묶음의 행은 띠(`QFrame#settingsBand`, 면 · 위아래 선은 QSS)가 감싼다 — 행 뒤에 깔리고 창 왼쪽 끝부터 오른쪽
+    끝까지다(오너 결정, #673). 머리글(`QLabel#settingsGroupHeader`)은 띠 밖 위에 있고 옵션명과 같은 왼쪽 선(창 바깥
+    여백 `outerMargin`)에서 시작한다 — 머리글 ↔ 옵션은 띠가 가르므로 들여 쓰지 않는다. 머리글이 없는 탭은 행 전체가 띠
+    하나다. 행 사이 구분선은 없다. 둘째 묶음부터 머리글 위에 `GROUP_TOP`을 둔다.
 
-    격자는 상자(`rows`)에 담기고 상자는 탭 쪽 폭 전체다. 행 칸 폭 상한(`ROWS_MAX_WIDTH`)은 상자가 아니라 창 최대
-    폭이 건다(`SettingDialog._fitMaxWidth`) — 상자에 따로 걸면 최소폭이 상한을 넘는 창에서 행만 560에서 멈춰 탭 줄 ·
-    저장 · 취소 오른쪽 끝과 어긋난다.
+    격자는 상자(`rows`)에 담기고 상자는 탭 쪽 폭 전체(= 창 폭)다. 좌우 여백은 띠가 창 끝에 닿도록 격자가 아니라 행 ·
+    머리글 칸마다 둔다. 행 칸 폭 상한(`ROWS_MAX_WIDTH`)은 상자가 아니라 창 최대 폭이 건다
+    (`SettingDialog._fitMaxWidth`) — 상자에 따로 걸면 최소폭이 상한을 넘는 창에서 행만 560에서 멈춰 탭 줄 · 저장 ·
+    취소 오른쪽 끝과 어긋난다.
 
     다 쌓은 뒤 `end()`를 부른다 — 남는 세로 공간을 행 아래 빈 줄 하나에 몰아 행이 위에 붙는다. 격자는 늘어날 수 있는
     줄이 없으면 남는 공간을 줄 앞 · 사이 · 뒤에 나눠 뿌린다(qlayoutengine.cpp `qGeomCalc`).
@@ -380,6 +381,8 @@ class _RowStack:
         self.grid.setColumnStretch(_FIELD_COLUMN, 1)
         self.headers: list[QLabel] = []  # 머리글 — 위에서 아래 차례
         self._next = 0  # 다음에 쓸 격자 줄
+        self._bandTop: int | None = None  # 아직 감싸지 않은 묶음의 첫 격자 줄(행이 없으면 None)
+        self._side = theme.METRICS["outerMargin"]  # 머리글 · 행의 좌우 여백 = 창 바깥 여백
 
     def _take(self) -> int:
         row = self._next
@@ -387,32 +390,37 @@ class _RowStack:
         return row
 
     def header(self, object_name: str) -> QLabel:
-        """묶음 머리글을 놓고 돌려준다 — 글은 부르는 쪽이 번역해 넣는다."""
+        """앞 묶음을 띠로 감싸고 새 묶음 머리글을 놓아 돌려준다 — 글은 부르는 쪽이 번역해 넣는다."""
+        self._closeBand()
         if self.headers:
             spacer = QSpacerItem(0, GROUP_TOP, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             self.grid.addItem(spacer, self._take(), _LABEL_COLUMN, 1, 2)
         head = QLabel(self.rows)
         head.setObjectName("settingsGroupHeader")
         head.setProperty("group", object_name)
-        # 기본 들여쓰기(-1)는 테두리가 생기면 x 반 폭을 띄운다 — 글 왼쪽 끝을 탭 쪽 왼쪽 끝에 묶어 둔다
+        # 기본 들여쓰기(-1)는 테두리가 생기면 x 반 폭을 띄운다 — 글 왼쪽 끝을 옵션명 왼쪽 끝에 맞춘다
         head.setIndent(0)
         head.setFixedHeight(theme.METRICS["barControl"])
         head.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.grid.addWidget(head, self._take(), _LABEL_COLUMN, 1, 2)
+        headCell = QHBoxLayout()
+        headCell.setContentsMargins(self._side, 0, self._side, 0)
+        headCell.addWidget(head)
+        self.grid.addLayout(headCell, self._take(), _LABEL_COLUMN, 1, 2)
         self.headers.append(head)
         return head
 
     def row(self, label: QWidget, control: QWidget | None, *, wide: bool = False) -> int:
         """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼)."""
         row = self._take()
+        if self._bandTop is None:
+            self._bandTop = row
         labelCell = QVBoxLayout()
-        indent = GROUP_INDENT if self.headers else 0
-        labelCell.setContentsMargins(indent, ROW_PAD, 0, ROW_PAD)
+        labelCell.setContentsMargins(self._side, ROW_PAD, 0, ROW_PAD)
         labelCell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         labelCell.addStretch(1)
         self.grid.addLayout(labelCell, row, _LABEL_COLUMN)
         fieldCell = QHBoxLayout()
-        fieldCell.setContentsMargins(0, ROW_PAD, 0, ROW_PAD)
+        fieldCell.setContentsMargins(0, ROW_PAD, self._side, ROW_PAD)
         if control is not None:
             if wide:
                 fieldCell.addWidget(control, 1)
@@ -423,8 +431,21 @@ class _RowStack:
         return row
 
     def end(self) -> None:
-        """남는 세로 공간을 받을 빈 줄을 맨 아래에 둔다 — 행을 다 쌓은 뒤 한 번."""
+        """마지막 묶음을 띠로 감싸고 남는 세로 공간을 받을 빈 줄을 맨 아래에 둔다 — 행을 다 쌓은 뒤 한 번."""
+        self._closeBand()
         self.grid.setRowStretch(self._next, 1)
+
+    def _closeBand(self) -> None:
+        """지금 묶음의 첫 행부터 마지막 행까지 띠를 행 뒤에 깐다 — 행이 없으면 아무것도 하지 않는다."""
+        if self._bandTop is None:
+            return
+        band = QFrame(self.rows)
+        band.setObjectName("settingsBand")
+        # 크기를 요구하지 않는다 — 행 높이 · 열 폭은 행이 정하고 띠는 그 칸을 채우기만 한다
+        band.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.grid.addWidget(band, self._bandTop, _LABEL_COLUMN, self._next - self._bandTop, 2)
+        band.lower()
+        self._bandTop = None
 
 
 class SettingDialog(QDialog):
@@ -477,13 +498,14 @@ class SettingDialog(QDialog):
         self.settingLayout = QVBoxLayout(dialog)
         self.settingLayout.setObjectName("settingLayout")
         margin = theme.METRICS["outerMargin"]  # 창 바깥 여백 — 본 창 바 안쪽 여백과 같다
-        self.settingLayout.setContentsMargins(margin, margin, margin, margin)
+        # 좌우는 0 — 탭 쪽의 묶음 띠가 창 끝에 닿는다(#673). 탭 줄 · 행 · 저장 · 취소가 저마다 좌우 margin을 둔다
+        self.settingLayout.setContentsMargins(0, margin, 0, margin)
 
         # ---- 탭 줄 ----
         self.tabBar = QFrame(dialog)
         self.tabBar.setObjectName("settingsTabs")
         tabLayout = QHBoxLayout(self.tabBar)
-        tabLayout.setContentsMargins(0, 0, 0, 0)
+        tabLayout.setContentsMargins(margin, 0, margin, 0)
         tabLayout.setSpacing(CHIP_GAP)
         self.tabGroup = QButtonGroup(dialog)
         self.tabGroup.setExclusive(True)
@@ -512,7 +534,7 @@ class SettingDialog(QDialog):
             self.pages.addWidget(page)
             self.page[key] = page
 
-        # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 행(옵션명 | 칸), 구분선 없음. 작은 컨트롤은 칸 열 오른쪽 끝 ----
+        # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 띠 안의 행(옵션명 | 칸). 작은 컨트롤은 칸 열 오른쪽 끝 ----
         bar = theme.METRICS["barControl"]
 
         # ---- 일반 — 「앱」 언어 / 「다운로드가 끝나면」 다운로드 후 동작 ----
@@ -683,7 +705,10 @@ class SettingDialog(QDialog):
         # Enter는 저장(옛 OK와 같다). 꺼져 있으면 버튼 상자가 기본 버튼으로 고르지 않으므로 직접 건다 —
         # 꺼진 기본 버튼은 Enter에 눌리지 않는다
         self.saveButton.setDefault(True)
-        self.settingLayout.addWidget(self.dialogButtonBox)
+        buttonLine = QHBoxLayout()
+        buttonLine.setContentsMargins(margin, 0, margin, 0)
+        buttonLine.addWidget(self.dialogButtonBox)
+        self.settingLayout.addLayout(buttonLine)
         # 대화상자 버튼도 컨트롤 높이 32 · 모서리 6(#673) — 이 창 버튼에만 건다(편집 · 구간 · 확인 창은 그대로)
         for button in self.dialogButtonBox.buttons():
             button.setFixedHeight(bar)
@@ -992,14 +1017,13 @@ class SettingDialog(QDialog):
     def _fitMaxWidth(self) -> None:
         """창 최대 폭을 행 칸 상한 + 창 바깥 여백 × 2로 묶는다 — 최소폭이 더 넓으면 최소폭이다(#673).
 
-        넓은 창에서 탭 줄 · 저장 · 취소 오른쪽 끝이 행 칸 오른쪽 끝(560)과 한 선에 서게 한다(오너 결정 — 설정 창을
+        넓은 창에서 탭 줄 · 저장 · 취소 오른쪽 끝이 행 칸 오른쪽 끝(창 폭 − 12)과 한 선에 서게 한다(오너 결정 — 설정 창을
         넓힐 까닭이 없다). 앞으로 넓은 칸이 늘어 최소폭이 상한을 넘으면 최소폭이 이긴다 — 최대 폭이 최소폭보다
         작으면 OS에 넘기는 최소 · 최대 크기가 서로 어긋나고 창이 내용을 자를 수 있다. 높이는 막지 않는다.
 
         최소폭은 레이아웃이 다시 잴 때마다 바뀐다(글꼴 · 번역 · QSS) — 보일 때와 레이아웃 요청마다 다시 부른다.
         """
-        margins = self.settingLayout.contentsMargins()
-        cap = ROWS_MAX_WIDTH + margins.left() + margins.right()
+        cap = ROWS_MAX_WIDTH + 2 * theme.METRICS["outerMargin"]
         least = max(self.minimumWidth(), self.settingLayout.totalMinimumSize().width())
         self.setMaximumWidth(max(cap, least))
 

@@ -393,10 +393,10 @@ QDialog QPushButton[role="subtle"][keyFocus="true"]:focus {
 
 /* ---------- 설정 창 행 규칙 (#673) ----------
  * 탭 쪽 안 배치는 app/views/dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
- * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 · 선 없음), 꺼진 옵션명. 행 사이 구분선 · 머리글 아랫줄은 없다 —
- * 묶음 경계는 머리글 위 여백 24 · 옵션명 들여쓰기 16(코드)이 보인다.
+ * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 · 선 없음), 묶음 띠(창 왼쪽 끝 ~ 오른쪽 끝 · 모서리 없음 · 카드 면 ·
+ * 위아래 1px 선), 꺼진 옵션명. 행 사이 구분선 · 머리글 아랫줄은 없다 — 묶음 경계는 띠와 머리글 위 여백 24(코드)다.
  * 컨트롤 모서리는 6(controlRadius) — 선택 칸 · 입력 칸 · 즐겨찾기 목록 · 탭 쪽 버튼 · 이 창 대화상자 버튼. 높이 32는
- * 코드가 건다. 위아래 안쪽 여백 0은 고정 높이 안에서 글이 잘리지 않게 한다. 행 띠는 없다 — 호버 · 초점은 컨트롤 자신이
+ * 코드가 건다. 위아래 안쪽 여백 0은 고정 높이 안에서 글이 잘리지 않게 한다. 행마다 바뀌는 면은 없다 — 호버 · 초점은 컨트롤 자신이
  * 낸다(체크박스 상자는 app/theme.py 앱 스타일). 확인 창 · 별칭 입력 창은 이 창의 자식이지만 탭 쪽 · 이 창 버튼 상자
  * 밖이라 이 절이 닿지 않는다 */
 QStackedWidget#settingsPages QLabel#settingsGroupHeader {
@@ -406,6 +406,14 @@ QStackedWidget#settingsPages QLabel#settingsGroupHeader {
     font-weight: bold;
     border: none;
     padding: 0px;
+}
+
+QStackedWidget#settingsPages QFrame#settingsBand {
+    background-color: @cardBg;
+    border: none;
+    border-top: 1px solid @border;
+    border-bottom: 1px solid @border;
+    border-radius: 0px;
 }
 
 /* 체크박스가 꺼지면 옵션명도 흐리게 — 전역 QWidget 글 색 규칙이 꺼진 라벨에도 text를 칠하므로 따로 되살린다 */
