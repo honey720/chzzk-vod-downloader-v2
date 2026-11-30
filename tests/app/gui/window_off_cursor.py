@@ -1,4 +1,4 @@
-"""native 실행에서 테스트 창이 실제 커서를 덮지 않게 처음 띄우기 전에 자리를 정하는 도우미 (#667).
+"""native 실행에서 테스트 창이 실제 커서를 덮지 않게 처음 띄우기 전과 키우기 전에 자리를 정하는 도우미 (#667).
 
 실제 커서(OS 커서) 아래에 테스트 창이 뜨면 OS가 그 자리로 Enter를 보내, hover가 합성 이동의 목표가 아니라
 실제 커서 아래 위젯으로 옮겨 간다. Qt는 자리를 정하지 않은 새 창을 화면 가운데에 띄우므로 커서가 가운데에
@@ -16,11 +16,18 @@
 창을 띄운 뒤 테스트가 창을 넓히는 일이 많다(왼쪽 위는 그대로). 그래서 커서 오른쪽 · 아래 자리를 먼저 고른다
 — 창이 오른쪽 · 아래로 자라도 커서에서 멀어진다.
 
+처음 뜰 때는 커서를 덮지 않던 창도 커지면 덮을 수 있다. 그래서 보이는 창을 키우는 호출(`QWidget.resize`) 직전에도
+키운 뒤의 프레임이 커서를 덮는지 보고, 덮으면 먼저 옮긴다. macOS는 화면보다 큰 창을 화면 크기로 줄이므로 키운
+프레임을 작업 영역 크기로 줄여 센다 — 줄이지 않으면 실제로는 들어가는 자리를 없다고 본다. 줄어드는 호출과 C++
+안에서 부르는 `resize`(`adjustSize` 등), `setGeometry`는 보지 않는다.
+
 옮기지 않는 창:
 
-- 테스트나 앱이 자리를 정한 창(`Qt.WA_Moved`) — 창 자리 저장 · 복원을 재는 테스트의 의도를 깨지 않는다
-- 일반 창 · 대화상자가 아닌 것(팝업 · 툴팁 등), 최대화 · 전체 화면 창, 한 번 띄운 적이 있는 창
-- 화면이 좁아 커서를 피하면서 창 전체가 화면에 들어가는 자리가 없는 창 — 그 수는 `no_room`으로 센다
+- 테스트나 앱이 자리를 정한 창(`Qt.WA_Moved`) — 창 자리 저장 · 복원을 재는 테스트의 의도를 깨지 않는다. 이
+  도우미가 옮긴 자리에 그대로 있는 창은 자리를 정한 창으로 치지 않는다(키울 때 다시 옮긴다)
+- 일반 창 · 대화상자가 아닌 것(팝업 · 툴팁 등), 최대화 · 전체 화면 창, 숨겼다 다시 띄우는 창
+- 화면이 좁아 커서를 피하면서 창 전체가 화면에 들어가는 자리가 없는 창 — 그 수는 `no_room`(키울 때는
+  `grow_no_room`)으로 센다
 """
 
 from collections.abc import Callable, Mapping
@@ -40,6 +47,8 @@ CURSOR_GAP = 48
 TITLE_GUESS = 40
 # 한 번 살펴본 창에 다는 동적 속성 이름 — 다시 띄울 때(숨겼다 다시 보임)는 옮기지 않는다
 SEEN_PROPERTY = "_cvdv2WindowOffCursorSeen"
+# 도우미가 옮긴 자리(`QPoint`)를 창에 다는 동적 속성 이름 — 테스트가 정한 자리와 가른다
+SPOT_PROPERTY = "_cvdv2WindowOffCursorSpot"
 # 옮기는 창 종류 — `windowType()`이 정확히 이 값일 때만
 MOVABLE_TYPES = (Qt.WindowType.Window, Qt.WindowType.Dialog)
 
@@ -122,11 +131,44 @@ def expected_frame(window: QWidget) -> QRect:
     return client.adjusted(0, -TITLE_GUESS, 0, 0)
 
 
-class WindowOffCursor:
-    """창을 처음 띄우기 직전에 Qt가 놓을 자리가 실제 커서를 덮으면 덮지 않는 자리로 옮긴다.
+def _client_after(window: QWidget, size: QSize) -> QSize:
+    """`resize(size)` 뒤의 클라이언트 크기 — 요청을 창의 최소 · 최대 크기로 줄인 값."""
+    return size.boundedTo(window.maximumSize()).expandedTo(window.minimumSize())
 
-    native 실행에서만 `QWidget.show` · `QDialog.open`을 감싸 쓴다(`tests/app/gui/conftest.py`). 무엇을 했는지는
-    `take()`로 테스트마다 꺼낸다 — `moved`(옮김) · `no_room`(자리가 없어 그대로 둠).
+
+def grown_frame(window: QWidget, size: QSize) -> QRect:
+    """보이는 `window`에 `resize(size)`를 부르면 될 프레임 사각형.
+
+    왼쪽 위는 그대로다. 클라이언트 크기는 창의 최소 · 최대 크기로, 프레임 크기는 작업 영역 크기로 줄여 센다
+    (macOS는 화면보다 큰 창을 화면 크기로 줄인다).
+    """
+    frame = window.frameGeometry()
+    grown = frame.size() + (_client_after(window, size) - window.size())
+    return QRect(frame.topLeft(), grown.boundedTo(window.screen().availableGeometry().size()))
+
+
+def _placed_by_others(window: QWidget) -> bool:
+    """테스트나 앱이 자리를 정한 창인지 본다 — 도우미가 옮긴 자리에 그대로 있으면 아니다."""
+    if not window.testAttribute(Qt.WidgetAttribute.WA_Moved):
+        return False
+    return window.property(SPOT_PROPERTY) != window.pos()
+
+
+def _movable(window: QWidget) -> bool:
+    """종류 · 자리 · 상태로 보아 옮겨도 되는 창인지 본다."""
+    if window.windowType() not in MOVABLE_TYPES or _placed_by_others(window):
+        return False
+    return not window.windowState() & (
+        Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
+    )
+
+
+class WindowOffCursor:
+    """창을 처음 띄우기 직전과 키우기 직전에 창이 실제 커서를 덮게 되면 덮지 않는 자리로 옮긴다.
+
+    native 실행에서만 `QWidget.show` · `QDialog.open` · `QWidget.resize`를 감싸 쓴다
+    (`tests/app/gui/conftest.py`). 무엇을 했는지는 `take()`로 테스트마다 꺼낸다 — 띄울 때 `moved`(옮김) ·
+    `no_room`(자리가 없어 그대로 둠), 키울 때 `grow_moved` · `grow_no_room`.
     """
 
     def __init__(self) -> None:
@@ -142,6 +184,15 @@ class WindowOffCursor:
 
         return shown_off_cursor
 
+    def wrap_resize(self, resize: Callable[..., Any]) -> Callable[..., Any]:
+        """원래 `resize` 앞에서 `before_resize`를 부르는 함수를 돌려준다."""
+
+        def resized_off_cursor(widget: QWidget, *args: Any) -> Any:
+            self.before_resize(widget, QSize(*args))
+            return resize(widget, *args)
+
+        return resized_off_cursor
+
     def take(self) -> dict[str, int]:
         """지금까지 센 것을 돌려주고 비운다."""
         counts, self._counts = self._counts, {}
@@ -152,24 +203,30 @@ class WindowOffCursor:
         if not window.isWindow() or window.isVisible() or window.property(SEEN_PROPERTY):
             return
         window.setProperty(SEEN_PROPERTY, True)
-        if window.windowType() not in MOVABLE_TYPES or window.testAttribute(
-            Qt.WidgetAttribute.WA_Moved
-        ):
+        if _movable(window):
+            self._keep_off(window, expected_frame(window), "")
+
+    def before_resize(self, window: QWidget, size: QSize) -> None:
+        """`window`에 `resize(size)`를 부르기 직전에 부른다 — 보이는 창이 커지면 옮길지 본다."""
+        if not window.isWindow() or not window.isVisible():
             return
-        if window.windowState() & (
-            Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
-        ):
+        client = _client_after(window, size)
+        if client.boundedTo(window.size()) == client or not _movable(window):
             return
-        frame = expected_frame(window)
+        self._keep_off(window, grown_frame(window, size), "grow_")
+
+    def _keep_off(self, window: QWidget, frame: QRect, prefix: str) -> None:
+        """`frame`이 커서를 덮으면 `window`를 덮지 않는 자리로 옮기고 센다."""
         cursor = QCursor.pos()
         if not covers(frame, cursor):
             return
         spot = spot_off_cursor(frame, cursor, window.screen().availableGeometry())
         if spot is None:
-            self._count("no_room")
+            self._count(f"{prefix}no_room")
             return
         window.move(spot)
-        self._count("moved")
+        window.setProperty(SPOT_PROPERTY, spot)
+        self._count(f"{prefix}moved")
 
     def _count(self, kind: str) -> None:
         self._counts[kind] = self._counts.get(kind, 0) + 1

@@ -14,7 +14,7 @@ from tests.app.gui.window_off_cursor import WindowOffCursor, window_off_cursor_w
 
 # 프로세스 하나에 하나 — 마지막 자리를 테스트 사이에도 기억한다
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
-# native 실행에서 창을 띄우기 전에 자리를 정하는 도우미 — 프로세스에 하나(센 것은 테스트마다 비운다)
+# native 실행에서 창을 띄우기 전과 키우기 전에 자리를 정하는 도우미 — 프로세스에 하나(센 것은 테스트마다 비운다)
 _WINDOW_OFF_CURSOR = WindowOffCursor()
 
 
@@ -57,12 +57,12 @@ def _pointer_moves_hover(monkeypatch: pytest.MonkeyPatch) -> None:
 def _window_off_cursor(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[None]:
-    """native 실행에서 테스트 창을 처음 띄우기 전에 실제 커서를 덮지 않는 자리로 옮긴다(#667).
+    """native 실행에서 테스트 창을 처음 띄우기 전과 키우기 전에 실제 커서를 덮지 않는 자리로 옮긴다(#667).
 
     실제 커서 아래에 창이 뜨면 OS가 보내는 Enter로 hover가 커서 아래 위젯으로 옮겨 간다. 커서는 옮기지
     않는다 — 까닭 · 방법과 옮기지 않는 창은 `tests/app/gui/window_off_cursor.py`. `QWidget.show` ·
-    `QDialog.open`을 감싼다. 그 테스트가 옮긴 창 수 · 자리가 없어 못 옮긴 창 수는 junit 속성
-    `window_off_cursor_<moved|no_room>`으로 남긴다.
+    `QDialog.open` · `QWidget.resize`를 감싼다. 그 테스트가 옮긴 창 수 · 자리가 없어 못 옮긴 창 수는 junit 속성
+    `window_off_cursor_<moved|no_room|grow_moved|grow_no_room>`으로 남긴다.
 
     offscreen · CI에서는 아무것도 하지 않는다 — 감싸지도 않고 다른 픽스처도 청하지 않는다.
     """
@@ -72,6 +72,7 @@ def _window_off_cursor(
     record = request.getfixturevalue("record_property")
     monkeypatch.setattr(QWidget, "show", _WINDOW_OFF_CURSOR.wrap(QWidget.show))
     monkeypatch.setattr(QDialog, "open", _WINDOW_OFF_CURSOR.wrap(QDialog.open))
+    monkeypatch.setattr(QWidget, "resize", _WINDOW_OFF_CURSOR.wrap_resize(QWidget.resize))
     _WINDOW_OFF_CURSOR.take()
     yield
     for kind, count in sorted(_WINDOW_OFF_CURSOR.take().items()):

@@ -4,7 +4,7 @@ import os
 
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
 from tests.app.gui import window_off_cursor
@@ -13,6 +13,7 @@ from tests.app.gui.window_off_cursor import (
     WindowOffCursor,
     covers,
     expected_frame,
+    grown_frame,
     spot_off_cursor,
     window_off_cursor_wanted,
 )
@@ -21,6 +22,7 @@ from tests.qt_platform import NATIVE_SWITCH
 # 감싸기 전 `QWidget.show` — native 실행에서 공용 픽스처가 테스트마다 감싸기 전, 모듈을 읽을 때 잡아 둔다.
 # 테스트의 도우미는 이것을 감싸야 공용 픽스처의 감싸기와 겹치지 않는다
 ORIGINAL_SHOW = QWidget.show
+ORIGINAL_RESIZE = QWidget.resize  # `ORIGINAL_SHOW`와 같은 까닭으로 감싸기 전에 잡아 둔다
 AVAILABLE = QRect(0, 0, 1600, 900)  # 순수 함수 테스트의 작업 영역(가상 값)
 SIZE = (500, 400)  # 순수 함수 테스트의 창 크기(px)
 
@@ -129,6 +131,15 @@ def test_the_gui_fixture_wraps_show_exactly_in_native_runs() -> None:
     offscreen(스위치 없음) -> 원래 함수 그대로, native -> 감싼 함수
     """
     wrapped = {QWidget.show.__name__, QDialog.open.__name__} == {"shown_off_cursor"}
+    assert wrapped is window_off_cursor_wanted(os.environ)
+
+
+def test_the_gui_fixture_wraps_resize_exactly_in_native_runs() -> None:
+    """gui 공용 픽스처가 `QWidget.resize`를 감싼 것은 native 실행일 때와 같아야 한다.
+
+    offscreen(스위치 없음) -> 원래 함수 그대로, native -> 감싼 함수
+    """
+    wrapped = QWidget.resize.__name__ == "resized_off_cursor"
     assert wrapped is window_off_cursor_wanted(os.environ)
 
 
@@ -305,3 +316,309 @@ def test_expected_frame_of_a_sized_window_keeps_its_size(qapp: QApplication) -> 
     win = _window()
     assert expected_frame(win).width() == 300
     win.deleteLater()
+
+
+GROWN_BY = 200  # 키우는 폭(px) — 커서를 창 오른쪽 `CURSOR_AWAY`에 두므로 키우면 커서를 덮는다
+CURSOR_AWAY = (
+    100  # 창 프레임 오른쪽 끝과 커서 사이(px) — `CURSOR_GAP`보다 커서 키우기 전에는 덮지 않는다
+)
+
+
+def _resize(keeper: WindowOffCursor, window: QWidget, width: int, height: int) -> None:
+    """감싼 `QWidget.resize`로 창 크기를 바꾼다."""
+    keeper.wrap_resize(ORIGINAL_RESIZE)(window, width, height)
+    QApplication.processEvents()
+
+
+def _shown_left_of_the_cursor(qapp: QApplication, keeper: WindowOffCursor) -> QWidget:
+    """도우미가 옮기지 않은 200×150 창을 띄우고, 커서를 창 오른쪽 `CURSOR_AWAY`에 둔다."""
+    _FakeCursor.at = qapp.primaryScreen().availableGeometry().topLeft()
+    win = _show(keeper, _window((200, 150)))
+    frame = win.frameGeometry()
+    _FakeCursor.at = QPoint(frame.right() + CURSOR_AWAY, frame.center().y())
+    assert keeper.take() == {}, "전제: 띄울 때는 옮기지 않았다"
+    assert not covers(win.frameGeometry(), _FakeCursor.at), "전제: 키우기 전에는 덮지 않는다"
+    _FakeCursor.read.clear()
+    return win
+
+
+def test_a_window_that_would_grow_over_the_cursor_is_moved_off_it(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """보이는 창이 커지며 커서를 덮게 되면 요청한 크기로 커지되 커서를 덮지 않아야 한다.
+
+    200×150 창 · 커서 = 창 오른쪽 100px · resize(400, 150) -> 400×150 · 프레임이 커서를 덮지 않음 · grow_moved 1
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+    assert win.size().toTuple() == (200 + GROWN_BY, 150)
+    assert not covers(win.frameGeometry(), _FakeCursor.at)
+    assert keeper.take() == {"grow_moved": 1}
+    win.hide()
+
+
+def test_resize_given_a_qsize_is_handled_the_same(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """`resize(QSize)` 꼴로 키워도 커서를 덮지 않아야 한다.
+
+    200×150 창 · 커서 = 창 오른쪽 100px · resize(QSize(400, 150)) -> 프레임이 커서를 덮지 않음 · grow_moved 1
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    keeper.wrap_resize(ORIGINAL_RESIZE)(win, QSize(200 + GROWN_BY, 150))
+    QApplication.processEvents()
+    assert win.size().toTuple() == (200 + GROWN_BY, 150)
+    assert not covers(win.frameGeometry(), _FakeCursor.at)
+    assert keeper.take() == {"grow_moved": 1}
+    win.hide()
+
+
+def test_a_window_asked_to_grow_taller_than_the_screen_still_moves(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """작업 영역보다 높은 크기로 키워도 옆에 자리가 있으면 커서를 덮지 않는 자리로 옮겨야 한다.
+
+    200×150 창 · 커서 = 창 오른쪽 100px · 폭 300, 높이 = 작업 영역 + 200 -> 프레임이 커서를 덮지 않음 · grow_moved 1
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _resize(keeper, win, 300, win.screen().availableGeometry().height() + 200)
+    assert not covers(win.frameGeometry(), _FakeCursor.at)
+    assert keeper.take() == {"grow_moved": 1}
+    win.hide()
+
+
+def test_a_growing_window_with_no_room_is_counted_and_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키운 창이 커서를 피할 자리가 없으면 옮기지 않고 grow_no_room으로 세어야 한다.
+
+    200×150 창 · 커서 = 작업 영역 가운데 · 작업 영역에서 `CURSOR_GAP`씩 뺀 크기로 키움
+    -> 자리를 정하지 않음 · grow_no_room 1
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry()
+    _FakeCursor.at = available.center()
+    _resize(keeper, win, available.width() - CURSOR_GAP, available.height() - CURSOR_GAP)
+    assert not win.testAttribute(Qt.WidgetAttribute.WA_Moved)
+    assert keeper.take() == {"grow_no_room": 1}
+    win.hide()
+
+
+def test_a_window_growing_away_from_the_cursor_stays(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키워도 커서를 덮지 않는 창은 옮기지 않아야 한다.
+
+    200×150 창 · 커서 = 창 오른쪽 100px · resize(210, 200) -> 커서를 한 번 읽음 · 자리를 정하지 않음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _resize(keeper, win, 210, 200)
+    assert len(_FakeCursor.read) == 1
+    assert not win.testAttribute(Qt.WidgetAttribute.WA_Moved)
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_a_shrinking_window_is_left_alone(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """줄어드는 창은 커서를 덮고 있어도 옮기지 않아야 한다.
+
+    200×150 창 · 커서 = 창 가운데 · resize(180, 150) -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 180, 150)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_a_window_kept_at_its_maximum_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """최대 크기 때문에 커지지 않는 요청에는 커서를 덮고 있어도 옮기지 않아야 한다.
+
+    200×150 창 · 최대 200×150 · 커서 = 창 가운데 · resize(400, 150) -> 200×150 · 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.setMaximumSize(200, 150)
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+    assert win.size().toTuple() == (200, 150)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_a_growing_window_placed_by_the_test_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """테스트가 `move()`로 자리를 정한 창은 키우며 커서를 덮어도 옮기지 않아야 한다.
+
+    move(120, 90) · 커서 = 창 가운데 · resize(250, 200) -> pos() == (120, 90) · 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.move(120, 90)
+    QApplication.processEvents()
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 250, 200)
+    assert win.pos().toTuple() == (120, 90)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_a_window_moved_by_the_helper_is_moved_again_when_it_grows(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """도우미가 띄울 때 옮긴 창도 커지며 커서를 덮게 되면 다시 옮겨야 한다.
+
+    200×150 창(띄울 때 옮김) · 커서 = 창 오른쪽 100px · resize(400, 150) -> 커서를 덮지 않음 · grow_moved 1
+    """
+    _FakeCursor.at = _screen_centre(qapp)
+    win = _show(keeper, _window((200, 150)))
+    assert keeper.take() == {"moved": 1}, "전제: 띄울 때 옮겼다"
+    frame = win.frameGeometry()
+    _FakeCursor.at = QPoint(frame.right() + CURSOR_AWAY, frame.center().y())
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+    assert not covers(win.frameGeometry(), _FakeCursor.at)
+    assert keeper.take() == {"grow_moved": 1}
+    win.hide()
+
+
+def test_a_window_moved_by_the_helper_then_placed_by_the_test_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """도우미가 옮긴 뒤 테스트가 다시 자리를 정한 창은 키울 때 옮기지 않아야 한다.
+
+    200×150 창(띄울 때 옮김) · move(120, 90) · 커서 = 창 가운데 · resize(250, 200)
+    -> pos() == (120, 90) · 센 것 없음
+    """
+    _FakeCursor.at = _screen_centre(qapp)
+    win = _show(keeper, _window((200, 150)))
+    assert keeper.take() == {"moved": 1}, "전제: 띄울 때 옮겼다"
+    win.move(120, 90)
+    QApplication.processEvents()
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 250, 200)
+    assert win.pos().toTuple() == (120, 90)
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_growing_a_popup_is_left_alone(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """팝업은 커지며 커서를 덮어도 옮기지 않아야 한다.
+
+    보이는 Qt.Popup 창 · 커서 = 창 가운데 · resize(400, 300) -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _window()
+    win.setWindowFlag(Qt.WindowType.Popup)
+    _show(keeper, win)
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 400, 300)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_growing_a_child_is_left_alone(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """창이 아닌 자식 위젯은 커져도 옮기지 않아야 한다.
+
+    보이는 창의 자식 · 커서 = 자식 가운데 · 자식 resize(150, 120) -> 자식 자리 그대로 · 커서를 읽지 않음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    child = QWidget(win)
+    ORIGINAL_RESIZE(child, 50, 40)
+    ORIGINAL_SHOW(child)
+    _FakeCursor.at = child.mapToGlobal(child.rect().center())
+    before = child.pos()
+    _resize(keeper, child, 150, 120)
+    assert child.pos() == before
+    assert _FakeCursor.read == []
+    win.hide()
+
+
+def test_growing_a_hidden_window_is_left_alone(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """보이지 않는 창은 키울 때 살피지 않아야 한다.
+
+    띄우지 않은 창 · 커서 = 작업 영역 가운데 · resize(400, 300) -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _window()
+    _FakeCursor.at = _screen_centre(qapp)
+    _resize(keeper, win, 400, 300)
+    assert win.size().toTuple() == (400, 300)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.deleteLater()
+
+
+def test_grown_frame_keeps_the_top_left_and_adds_the_growth(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키운 프레임은 왼쪽 위가 그대로이고 늘어난 만큼 커야 한다.
+
+    200×150 창 · 요청 (250, 200) -> 프레임 왼쪽 위 그대로 · 폭 +50 · 높이 +50
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    frame = win.frameGeometry()
+    grown = grown_frame(win, QSize(250, 200))
+    assert grown == QRect(frame.topLeft(), frame.size() + QSize(50, 50))
+    win.hide()
+
+
+def test_grown_frame_stays_within_the_window_maximum(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """최대 크기가 있는 창의 키운 프레임은 최대 크기를 넘지 않아야 한다.
+
+    200×150 창 · 최대 220×160 · 요청 (400, 300) -> 프레임 폭 +20 · 높이 +10
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.setMaximumSize(220, 160)
+    frame = win.frameGeometry()
+    assert grown_frame(win, QSize(400, 300)).size() == frame.size() + QSize(20, 10)
+    win.hide()
+
+
+def test_grown_frame_stays_within_the_screen(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """작업 영역보다 큰 요청의 키운 프레임은 작업 영역 크기여야 한다.
+
+    200×150 창 · 요청 = 작업 영역 + (200, 200) -> 프레임 크기 = 작업 영역 크기
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry().size()
+    assert grown_frame(win, available + QSize(200, 200)).size() == available
+    win.hide()
+
+
+def test_grown_frame_stays_above_the_window_minimum(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """최소 크기가 있는 창의 키운 프레임은 최소 크기보다 작아지지 않아야 한다.
+
+    200×150 창 · 최소 200×150 · 요청 (100, 200) -> 프레임 폭 그대로 · 높이 +50
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.setMinimumSize(200, 150)
+    frame = win.frameGeometry()
+    assert grown_frame(win, QSize(100, 200)).size() == frame.size() + QSize(0, 50)
+    win.hide()
+
+
+@pytest.mark.parametrize("state", [Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen])
+def test_growing_a_maximized_or_full_screen_window_is_left_alone(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    state: Qt.WindowState,
+) -> None:
+    """최대화 · 전체 화면 창은 키울 때 커서를 덮어도 옮기지 않아야 한다.
+
+    200×150 창(상태만 흉내 냄) · 커서 = 창 가운데 · before_resize(400×150) -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _FakeCursor.at = win.frameGeometry().center()
+    monkeypatch.setattr(win, "windowState", lambda: state)
+    keeper.before_resize(win, QSize(200 + GROWN_BY, 150))
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
