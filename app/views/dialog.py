@@ -527,11 +527,15 @@ class _PageScroll(QScrollArea):
         return moved
 
     def reveal(self, widget: QWidget) -> None:
-        """그 위젯이 뷰포트 안에 다 들어오게 굴린다 — 즐겨찾기 목록은 고른 줄이 보이게 한다."""
-        if isinstance(widget, FavoriteList) and widget.selected() != NO_SELECTION:
-            self.ensureWidgetVisible(widget.row(widget.selected()), 0, FOCUS_MARGIN)
-            return
-        self.ensureWidgetVisible(widget, 0, FOCUS_MARGIN)
+        """그 위젯이 뷰포트 안에 다 들어오게 굴린다.
+
+        즐겨찾기 목록은 뷰포트보다 높을 수 있어 고른 줄(빈 목록이면 안내 글)을 보인다.
+        """
+        target = widget
+        if isinstance(widget, FavoriteList):
+            chosen = widget.selected()
+            target = widget.emptyLabel if chosen == NO_SELECTION else widget.row(chosen)
+        self.ensureWidgetVisible(target, 0, FOCUS_MARGIN)
 
 
 class SettingDialog(QDialog):
@@ -1160,8 +1164,12 @@ class SettingDialog(QDialog):
         frame = margins.top() + margins.bottom()
         if not frame:
             frame = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
-        room = self.screen().availableGeometry().height() - frame
+        room = self._availableHeight() - frame
         self.resize(self.width(), min(self.settingLayout.totalSizeHint().height(), room))
+
+    def _availableHeight(self) -> int:
+        """화면 작업 영역(작업 표시줄 · 독 제외) 높이 — 테스트가 화면을 주입하는 이음새다."""
+        return self.screen().availableGeometry().height()
 
     def showEvent(self, event: QShowEvent) -> None:
         """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다. 처음이면 여는 높이도 정한다."""
