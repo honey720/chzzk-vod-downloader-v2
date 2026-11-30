@@ -748,14 +748,39 @@ class TestWaitingHint:
         assert not dialog.waitHintLabel.isVisible()
 
 
-LONG_TITLE = "긴 제목 견본 " * 20  # 창 최소폭에서 잘리는 지어낸 제목
+TITLE_PIECE = "긴 제목 견본 "  # 되풀이해 긴 제목을 만드는 지어낸 글
 LONG_CHANNEL = "긴 채널 이름 견본 " * 12  # 창 최소폭에서 정보 줄을 자르는 지어낸 채널 이름
 HEADER_LABELS = ("titleLabel", "metaLabel")  # 편집 창 머리 두 줄 — 제목 · 정보 줄
 
 
+def _clipped_title(tmp_path) -> str:
+    """창 최소폭의 제목 줄에서 잘리는 가장 짧은 되풀이에 한 조각을 더한 제목을 돌려준다.
+
+    되풀이 수를 고정하면 글 전체 폭이 좁은 화면의 폭을 넘어, 잘림이 풀리는 폭까지 창을 넓힐 수 없다.
+    띄우지 않은 편집 창을 최소폭으로 놓고 그려 제목 줄의 폭과 글꼴을 잰다.
+    """
+    probe = CardEditDialog(
+        _make_item(str(tmp_path)),
+        str(tmp_path),
+        lambda item: None,
+        lambda item: None,
+        lambda item: True,
+    )
+    probe.grab()  # 글꼴 · 여백(QSS)과 레이아웃을 입힌다
+    _pump()
+    probe.resize(probe.minimumWidth(), probe.height())
+    probe.grab()
+    label = probe.titleLabel
+    room, piece = label.width(), label.fontMetrics().horizontalAdvance(TITLE_PIECE)
+    assert room >= piece > 0, f"전제: 제목 줄 폭 {room}을 조각 폭 {piece}으로 잴 수 있다"
+    probe.deleteLater()
+    return TITLE_PIECE * (room // piece + 2)
+
+
 def _header_item(tmp_path, name: str, long: bool) -> ContentItem:
     """머리 줄 `name`의 글이 긴(또는 짧은) 대기 카드 — 제목 줄은 제목, 정보 줄은 채널 이름으로 늘린다."""
-    item = _make_item(str(tmp_path), title=LONG_TITLE if long and name == "titleLabel" else "제목")
+    title = _clipped_title(tmp_path) if long and name == "titleLabel" else "제목"
+    item = _make_item(str(tmp_path), title=title)
     if long and name == "metaLabel":
         item.channel_name = LONG_CHANNEL
     return item
