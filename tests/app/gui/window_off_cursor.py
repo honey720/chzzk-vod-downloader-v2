@@ -131,6 +131,11 @@ def expected_frame(window: QWidget) -> QRect:
     return client.adjusted(0, -TITLE_GUESS, 0, 0)
 
 
+def _client_after(window: QWidget, size: QSize) -> QSize:
+    """`resize(size)` 뒤의 클라이언트 크기 — 요청을 창의 최소 · 최대 크기로 줄인 값."""
+    return size.boundedTo(window.maximumSize()).expandedTo(window.minimumSize())
+
+
 def grown_frame(window: QWidget, size: QSize) -> QRect:
     """보이는 `window`에 `resize(size)`를 부르면 될 프레임 사각형.
 
@@ -138,8 +143,7 @@ def grown_frame(window: QWidget, size: QSize) -> QRect:
     (macOS는 화면보다 큰 창을 화면 크기로 줄인다).
     """
     frame = window.frameGeometry()
-    client = size.boundedTo(window.maximumSize()).expandedTo(window.minimumSize())
-    grown = frame.size() + (client - window.size())
+    grown = frame.size() + (_client_after(window, size) - window.size())
     return QRect(frame.topLeft(), grown.boundedTo(window.screen().availableGeometry().size()))
 
 
@@ -206,7 +210,8 @@ class WindowOffCursor:
         """`window`에 `resize(size)`를 부르기 직전에 부른다 — 보이는 창이 커지면 옮길지 본다."""
         if not window.isWindow() or not window.isVisible():
             return
-        if size.boundedTo(window.size()) == size or not _movable(window):
+        client = _client_after(window, size)
+        if client.boundedTo(window.size()) == client or not _movable(window):
             return
         self._keep_off(window, grown_frame(window, size), "grow_")
 

@@ -432,6 +432,23 @@ def test_a_shrinking_window_is_left_alone(qapp: QApplication, keeper: WindowOffC
     win.hide()
 
 
+def test_a_window_kept_at_its_maximum_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """최대 크기 때문에 커지지 않는 요청에는 커서를 덮고 있어도 옮기지 않아야 한다.
+
+    200×150 창 · 최대 200×150 · 커서 = 창 가운데 · resize(400, 150) -> 200×150 · 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.setMaximumSize(200, 150)
+    _FakeCursor.at = win.frameGeometry().center()
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+    assert win.size().toTuple() == (200, 150)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
 def test_a_growing_window_placed_by_the_test_is_left_alone(
     qapp: QApplication, keeper: WindowOffCursor
 ) -> None:
