@@ -9,15 +9,17 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QPoint, QRect, QTranslator
+from PySide6.QtCore import QPoint, QRect, Qt, QTranslator
 from PySide6.QtGui import QColor, QFont, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QStyle,
     QStyleOptionComboBox,
@@ -43,6 +45,9 @@ WINDOW_CAP = CAP + OUTER * 2  # 창 최대 폭(px) — 오너 결정(#673)
 INK_SLACK = 2  # 글자 시작 x 차 허용(px) — 굵은 머리글이 대조 라벨보다 1 ~ 2 왼쪽(offscreen 실측)
 TALLER = 40  # 최소 높이에 더해 요청하는 높이(px) — 작은 화면(높이 720)의 창 안에 드는 값
 WIDE = 480  # 창 최대 폭을 넘겨 요청하는 폭 — 창 최소폭에 더하는 값(px)
+#: 설정 창 바탕 — 라이트는 메인 창 바 면, 다크는 창 배경과 같은 값 — 오너 결정(#673)
+GROUND = {"dark": "#1b1c1f", "light": "#f2f3f6"}
+WINDOW_GROUND = {"dark": "#1b1c1f", "light": "#f9fafd"}  # 메인 창 · 다른 대화상자 바탕
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 CODES = ("ko_KR", "en_US")  # 재는 언어
 RULE_TABS = ("general", "download", "display")  # 작은 컨트롤이 있는 탭
@@ -688,10 +693,10 @@ def test_group_headers_sit_outside_the_bands(
 def test_band_face_and_lines_use_the_card_face_and_border(
     opened: Callable[[str, int], SettingDialog], schemed: Callable[[str], None], scheme: str
 ) -> None:
-    """띠 면이 cardBg, 맨 위 · 맨 아래 1px 줄이 border, 띠 바로 밖이 windowBg여야 한다.
+    """띠 면이 cardBg, 맨 위 · 맨 아래 1px 줄이 border, 띠 바로 밖이 settingsBg여야 한다.
 
     다크 · 라이트, ko, 다섯 탭, 왼쪽 끝(x = 0) · 행 좌우 여백 안(x = 6) · 오른쪽 끝 열
-    -> 맨 위 · 맨 아래 줄 = border, 그 안쪽 줄 = cardBg, 위 1px 밖 · 아래 1px 밖 = windowBg(정확히 같은 색)
+    -> 맨 위 · 맨 아래 줄 = border, 그 안쪽 줄 = cardBg, 위 1px 밖 · 아래 1px 밖 = settingsBg(정확히 같은 색)
     """
     schemed(scheme)
     dialog = opened("ko_KR")
@@ -714,8 +719,96 @@ def test_band_face_and_lines_use_the_card_face_and_border(
                         rect.bottom() + 1,
                     )
                 ]
-                names = ("windowBg", "border", "cardBg", "cardBg", "cardBg", "border", "windowBg")
+                face = ("border", "cardBg", "cardBg", "cardBg", "border")
+                names = ("settingsBg", *face, "settingsBg")
                 assert seen == [tokens[name].name() for name in names], f"{key} x={x}: {seen}"
+
+
+# ================================================================ 창 바탕
+
+
+def _grounds(dialog: SettingDialog) -> dict[str, set[str]]:
+    """탭마다 바탕이 보이는 자리의 색 — 왼쪽 위 귀퉁이 · 탭 줄 왼쪽 여백 · 마지막 띠 아래 · 왼쪽 아래 귀퉁이."""
+    seen: dict[str, set[str]] = {}
+    for key in TAB_KEYS:
+        page = _page(dialog, key)
+        image = dialog.grab().toImage()
+        x = OUTER // 2
+        spots = (
+            (1, 1),
+            (x, _rect(dialog.tabBar, dialog).center().y()),
+            (x, _rect(_bands(page)[-1], dialog).bottom() + 2),
+            (1, dialog.height() - 2),
+        )
+        seen[key] = {_pixel(image, *spot).name() for spot in spots}
+    return seen
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_dialog_ground_is_the_bar_face_only_in_light(
+    opened: Callable[[str, int], SettingDialog], schemed: Callable[[str], None], scheme: str
+) -> None:
+    """설정 창 바탕이 라이트면 메인 창 바 면, 다크면 창 배경과 같은 색이어야 한다.
+
+    ko, 다섯 탭, 귀퉁이 둘 · 탭 줄 왼쪽 여백 · 마지막 띠 아래 -> 다크 #1b1c1f, 라이트 #f2f3f6(정확히 같은 색)
+    """
+    schemed(scheme)
+    assert _grounds(opened("ko_KR")) == dict.fromkeys(TAB_KEYS, {GROUND[scheme]})
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_dialogs_over_the_settings_keep_the_window_ground(
+    qtbot: QtBot,
+    opened: Callable[[str, int], SettingDialog],
+    schemed: Callable[[str], None],
+    scheme: str,
+) -> None:
+    """설정 창의 자식 대화상자 바탕이 설정 창 바탕을 따르지 않고 창 배경이어야 한다.
+
+    설정 창을 부모로 둔 QMessageBox · QInputDialog, (2, 2) pixel -> 다크 #1b1c1f, 라이트 #f9fafd
+    """
+    schemed(scheme)
+    dialog = opened("ko_KR")
+    for child in (QMessageBox(dialog), QInputDialog(dialog)):
+        child.show()
+        qtbot.waitExposed(child)
+        _pump()
+        assert child.isVisible(), "전제 — 보인다"
+        seen = _pixel(child.grab().toImage(), 2, 2).name()
+        child.hide()
+        assert seen == WINDOW_GROUND[scheme], type(child).__name__
+
+
+@pytest.mark.parametrize(("first", "then"), [("dark", "light"), ("light", "dark")])
+def test_dialog_ground_follows_a_theme_switch_while_open(
+    qapp: QApplication,
+    opened: Callable[[str, int], SettingDialog],
+    schemed: Callable[[str], None],
+    first: str,
+    then: str,
+) -> None:
+    """설정 창을 연 채 OS 테마가 바뀌면 바탕이 새 테마의 값이어야 한다.
+
+    다크 → 라이트 · 라이트 → 다크, 같은 창, OS 신호(colorSchemeChanged) -> 바탕 = 새 테마 값,
+    띠 맨 위 줄 · 면 = 새 테마의 border · cardBg
+    """
+    schemed(first)
+    dialog = opened("ko_KR")
+    assert _grounds(dialog) == dict.fromkeys(TAB_KEYS, {GROUND[first]}), "전제 — 전환 전 바탕"
+    path = main_module.resource_path(theme.QSS_RELATIVE_PATH)
+    slot = theme.follow_os_color_scheme(qapp, path)
+    try:
+        scheme = Qt.ColorScheme.Light if then == "light" else Qt.ColorScheme.Dark
+        qapp.styleHints().colorSchemeChanged.emit(scheme)
+        _pump()
+        assert _grounds(dialog) == dict.fromkeys(TAB_KEYS, {GROUND[then]})
+        tokens = {"dark": theme.DARK, "light": theme.LIGHT}[then]
+        band = _rect(_bands(_page(dialog, "general"))[0], dialog)
+        image = dialog.grab().toImage()
+        seen = [_pixel(image, OUTER // 2, y).name() for y in (band.top(), band.top() + 1)]
+        assert seen == [QColor(tokens[name]).name() for name in ("border", "cardBg")]
+    finally:
+        theme.unfollow_os_color_scheme(qapp, slot)
 
 
 # ================================================================ 창 최대 폭

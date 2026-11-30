@@ -238,6 +238,29 @@ class TestBarLines:
         assert _rect(win, _card(win, 0)).top() == header.bottom() + 1
 
 
+class TestWindowGround:
+    """메인 창 바탕은 설정 창 바탕과 따로다 — 카드 아래 빈 목록은 창 배경 그대로(#673)."""
+
+    @pytest.mark.parametrize(("scheme", "ground"), [("dark", "#1b1c1f"), ("light", "#f9fafd")])
+    def test_empty_list_area_is_the_window_ground(
+        self, qapp: QApplication, window: Callable[..., VodDownloader], scheme: str, ground: str
+    ) -> None:
+        """메인 창의 카드 아래 빈 목록이 창 배경이어야 한다.
+
+        대기 카드 하나, 창 900 × 600, 목록 가운데 · 아래 끝에서 10 위 -> 다크 #1b1c1f, 라이트 #f9fafd(정확히 같은 색)
+        """
+        path = main_module.resource_path(theme.QSS_RELATIVE_PATH)
+        theme.apply_color_scheme(qapp, scheme, path)
+        try:
+            win = window(DownloadState.WAITING)
+            area = _rect(win, win.listView)
+            spot = (area.center().x(), area.bottom() - 10)
+            assert spot[1] > _rect(win, _card(win, 0)).bottom(), "전제 — 카드 아래 빈 자리"
+            assert _pixel(win.grab().toImage(), *spot).name() == ground
+        finally:
+            theme.apply_color_scheme(qapp, "dark", path)
+
+
 BAR_BUTTONS = ["settingsButton", "fetchButton", "selectButton", "stopButton"]  # 동작 버튼(설계 §13)
 DROP_FIELDS = ["saveLocationButton", "sortButton"]  # 넓은 폭의 값 고르는 칸(#611)
 FIELD_PAD = (
