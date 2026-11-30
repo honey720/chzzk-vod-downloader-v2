@@ -4,6 +4,7 @@
 어느 위치에서 pytest를 실행하든 import할 수 있게 한다.
 """
 
+import ctypes
 import faulthandler
 import gc
 import os
@@ -311,6 +312,50 @@ def _destroy_top_level_widgets(request, _isolate_real_config) -> Iterator[None]:
         f"{type(w).__name__}({w.objectName() or '-'})" for w in QApplication.topLevelWidgets()
     ]
     assert not leftover, f"테스트 뒤 파괴되지 않은 최상위 위젯 {len(leftover)}개: {leftover}"
+
+
+# ============ macOS autorelease pool 비우기 (#674) ============
+# pytest는 테스트 본문과 정리 픽스처를 Cocoa 이벤트 처리 밖(메인 스레드)에서 부른다. 그 자리에서 Qt가
+# 창을 파괴할 때 생기는 autorelease는 메인 스레드의 암묵 autorelease pool에 쌓이고, 이 pool은 프로세스가
+# 끝날 때까지 비워지지 않는다 — 파괴한 창의 NSWindow가 해제되지 않고 테스트마다 쌓인다.
+# processEvents · qWait로는 줄지 않는다(Qt 이벤트 디스패처의 pool은 이벤트 처리 한 바퀴 안의 것만 비운다).
+# 테스트 하나(setup · call · teardown)를 pool 하나로 감싸 정리 픽스처까지 끝난 뒤 비운다.
+# macOS가 아니면 아무것도 하지 않는다 — libobjc도 열지 않는다
+LIBOBJC_PATH = "/usr/lib/libobjc.A.dylib"  # macOS Objective-C 런타임
+_OBJC: ctypes.CDLL | None = None  # 연 libobjc — macOS에서 처음 쓸 때 연다
+
+
+def _autorelease_pool() -> tuple[Callable[[], int], Callable[[int], None]] | None:
+    """autorelease pool을 여는 함수와 비우는 함수를 돌려준다. macOS가 아니면 None이다."""
+    global _OBJC
+    if sys.platform != "darwin":
+        return None
+    if _OBJC is None:
+        objc = ctypes.CDLL(LIBOBJC_PATH)
+        objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPush.argtypes = []
+        objc.objc_autoreleasePoolPop.restype = None
+        objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+        _OBJC = objc
+    return _OBJC.objc_autoreleasePoolPush, _OBJC.objc_autoreleasePoolPop
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Generator:
+    """macOS에서 테스트 하나(setup · call · teardown)를 autorelease pool 하나로 감싼다(#674).
+
+    pool은 정리 픽스처(`_destroy_top_level_widgets`)까지 끝난 뒤 비운다. 그래야 정리 픽스처가
+    파괴한 창의 NSWindow가 그 테스트 안에서 해제된다. macOS가 아니면 그대로 넘긴다.
+    """
+    pool_functions = _autorelease_pool()
+    if pool_functions is None:
+        return (yield)
+    push, pop = pool_functions
+    pool = push()
+    try:
+        return (yield)
+    finally:
+        pop(pool)
 
 
 # ============ 실패 GUI 테스트 스크린샷 (#154) ============
