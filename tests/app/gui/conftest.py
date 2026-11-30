@@ -61,7 +61,8 @@ def _window_off_cursor(
 
     실제 커서 아래에 창이 뜨면 OS가 보내는 Enter로 hover가 커서 아래 위젯으로 옮겨 간다. 커서는 옮기지
     않는다 — 까닭 · 방법과 옮기지 않는 창은 `tests/app/gui/window_off_cursor.py`. `QWidget.show` ·
-    `QDialog.open` · `QWidget.resize`를 감싼다. 그 테스트가 옮긴 창 수 · 자리가 없어 못 옮긴 창 수는 junit 속성
+    `QDialog.open` · `QWidget.resize`를 감싼다. 키울 때 자리가 없던 창은 OS Enter · Leave를 버린다(#681). 테스트가
+    정한 자리를 가르려고 `QWidget.move` · `QWidget.setGeometry`도 감싼다. 그 테스트가 옮긴 창 수 · 자리가 없어 못 옮긴 창 수는 junit 속성
     `window_off_cursor_<moved|no_room|grow_moved|grow_no_room>`으로 남긴다.
 
     offscreen · CI에서는 아무것도 하지 않는다 — 감싸지도 않고 다른 픽스처도 청하지 않는다.
@@ -73,6 +74,8 @@ def _window_off_cursor(
     monkeypatch.setattr(QWidget, "show", _WINDOW_OFF_CURSOR.wrap(QWidget.show))
     monkeypatch.setattr(QDialog, "open", _WINDOW_OFF_CURSOR.wrap(QDialog.open))
     monkeypatch.setattr(QWidget, "resize", _WINDOW_OFF_CURSOR.wrap_resize(QWidget.resize))
+    monkeypatch.setattr(QWidget, "move", _WINDOW_OFF_CURSOR.wrap_place(QWidget.move))
+    monkeypatch.setattr(QWidget, "setGeometry", _WINDOW_OFF_CURSOR.wrap_place(QWidget.setGeometry))
     _WINDOW_OFF_CURSOR.take()
     yield
     for kind, count in sorted(_WINDOW_OFF_CURSOR.take().items()):
