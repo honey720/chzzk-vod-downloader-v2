@@ -960,7 +960,7 @@ class _DropDownComboBoxStyle(QProxyStyle):
         if enabled and key_focus and state & QStyle.StateFlag.State_HasFocus:
             names = dict(names, border="focusOnAccent" if checked else "accent")
             if names["fill"] == "accentHover":
-                # 초점 테두리 ↔ 호버 채움은 다크에서 2.79로 3.0에 못 미친다 — 초점 중에는 호버 채움을 쓰지 않는다
+                # focus ring ↔ 호버 채움은 다크에서 2.79로 3.0에 못 미친다 — 초점 중에는 호버 채움을 쓰지 않는다
                 names["fill"] = "accent"
         side = METRICS["selectCheckBox"]
         rect = option.rect
