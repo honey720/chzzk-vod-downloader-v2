@@ -569,7 +569,8 @@ def _card_under_handle(win: VodDownloader) -> QWidget:
     """손잡이 세로 가운데 바로 아래(겹쳐 그려진 자리)에 놓인 카드."""
     bar = _overlay(win)
     viewport = win.listView.viewport()
-    point = bar.mapTo(viewport, bar.handleRect().center().toPoint())
+    center = bar.handleRect().center().toPoint()
+    point = viewport.mapFrom(win, bar.mapTo(win, center))  # 막대는 뷰포트의 자손이 아니다
     card = next(
         (
             c
