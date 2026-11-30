@@ -16,8 +16,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QProxyStyle,
     QPushButton,
     QStyle,
+    QStyleHintReturn,
+    QStyleOption,
     QStyleOptionComboBox,
     QVBoxLayout,
     QWidget,
@@ -802,6 +805,81 @@ def _hold(combo: ChoiceCombo, key: Qt.Key) -> None:
         repeat = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, "", True)
         QApplication.sendEvent(target, repeat)
         _pump()
+
+
+class _AltHintStyle(QProxyStyle):
+    """`SH_MenuBar_AltKeyNavigation`만 정한 값으로 답하는 메뉴 스타일 — macOS는 0, 그 밖은 1이다."""
+
+    def __init__(self, hint: int) -> None:
+        super().__init__(theme.build_style())
+        self._hint = hint
+
+    def styleHint(
+        self,
+        hint: QStyle.StyleHint,
+        option: QStyleOption | None = None,
+        widget: QWidget | None = None,
+        returnData: QStyleHintReturn | None = None,
+    ) -> int:
+        if hint == QStyle.StyleHint.SH_MenuBar_AltKeyNavigation:
+            return self._hint
+        return super().styleHint(hint, option, widget, returnData)
+
+
+# macOS 화살표 키가 실제로 내는 보조 키 — 화살표에는 늘 KeypadModifier가 붙는다
+MAC_ALT = Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.KeypadModifier
+ARROWS = pytest.mark.parametrize("key", [Qt.Key.Key_Up, Qt.Key.Key_Down], ids=["up", "down"])
+
+
+def _hint_host(qtbot: QtBot, hint: int) -> tuple[QDialog, ChoiceCombo]:
+    """메뉴 스타일의 힌트를 정한 값으로 바꾼 대화상자와 칸 — 메뉴는 앱 스타일이 아니라 자기 스타일을 쓴다."""
+    dialog, combo = _host(qtbot)
+    menu = combo.menuWidget
+    menu.setStyle(hold_style(_AltHintStyle(hint)))
+    found = menu.style().styleHint(QStyle.StyleHint.SH_MenuBar_AltKeyNavigation, None, menu)
+    assert found == hint, "전제: 메뉴가 이 힌트를 쓴다"
+    return dialog, combo
+
+
+def _send_alt_arrow(
+    target: QWidget, key: Qt.Key, modifiers: Qt.KeyboardModifier, repeat: bool = False
+) -> None:
+    """Alt 누름 없이 Alt+화살표 누름만 보낸다."""
+    QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyPress, key, modifiers, "", repeat))
+    _pump()
+
+
+class TestAltArrowWithoutAltNavigation:
+    """Alt 누름만으로 메뉴가 닫히지 않는 스타일(macOS)의 Alt+↑ · Alt+↓."""
+
+    @ARROWS
+    def test_mac_arrow_closes_and_held_key_keeps_the_value(self, qtbot: QtBot, key: Qt.Key) -> None:
+        """힌트 0에서 펼친 메뉴가 Alt+Keypad+화살표를 받으면 닫히고, 반복이 와도 값 · 닫힘이 그대로여야 한다.
+
+        힌트 0, 값 2 → 펼침 → Alt+화살표 → 반복 3번(칸이 받음) -> 메뉴 닫힘, 값 2, 시그널 없음
+        """
+        _dialog, combo = _hint_host(qtbot, 0)
+        seen = _record(combo)
+        menu = _open(qtbot, combo)
+        _send_alt_arrow(menu, key, MAC_ALT)
+        qtbot.waitUntil(lambda: not menu.isVisible())
+        for _ in range(REPEATS):
+            _send_alt_arrow(combo, key, MAC_ALT, repeat=True)
+        assert not menu.isVisible()
+        assert combo.currentIndex() == START
+        assert seen == []
+
+    @ARROWS
+    def test_other_styles_keep_the_menu_open(self, qtbot: QtBot, key: Qt.Key) -> None:
+        """힌트 1에서 Alt 누름 없이 Alt+화살표만 오면 메뉴가 열린 채이고 값은 그대로여야 한다.
+
+        힌트 1, 값 2 → 펼침 → Alt+화살표 -> 메뉴 보임, 값 2
+        """
+        _dialog, combo = _hint_host(qtbot, 1)
+        menu = _open(qtbot, combo)
+        _send_alt_arrow(menu, key, Qt.KeyboardModifier.AltModifier)
+        assert menu.isVisible()
+        assert combo.currentIndex() == START
 
 
 class TestMenuKeys:

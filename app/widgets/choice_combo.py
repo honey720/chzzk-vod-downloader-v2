@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QStyle, QStyleOptionComboBox, QWidget
 
 import app.theme as theme
+from app.widgets.focus_ring import drop_key_focus
 from app.widgets.header_controls import CARET_WIDTH, MENU_SEP, ChoiceMenu
 from app.widgets.icons import action_pixmap
 from app.widgets.tip_bubble import close_floats_if_left
@@ -22,6 +23,11 @@ MENU_TEXT_ROLE = Qt.ItemDataRole.UserRole + 1
 _OPEN_KEYS = (
     (Qt.Key.Key_F4, Qt.KeyboardModifier.NoModifier),
     (Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier),
+    (Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier),
+    (Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier),
+)
+# 펼친 메뉴를 닫는 Alt+화살표 (키, 보조 키) — Alt 누름만으로 닫히지 않는 스타일에서 쓴다
+_ALT_ARROWS = (
     (Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier),
     (Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier),
 )
@@ -54,6 +60,9 @@ class ChoiceCombo(QComboBox):
 
     휠은 초점이 있을 때만 값을 바꾼다 — 초점 없는 칸 위의 휠은 부모(스크롤)에게 넘긴다(설계 §4). 초점은
     누르기 · Tab으로만 받는다(`StrongFocus`) — Qt 기본(`WheelFocus`)이면 휠이 초점을 주면서 값을 바꾼다.
+
+    강조색 테두리는 키보드로 받은 초점과 펼친 동안만이다 — 마우스로 누르거나 고른 뒤에는 평소 테두리다(#673). 이미
+    키보드 초점이 있던 칸도 마우스로 누르거나 메뉴에서 마우스로 고르면 꺼진다(`drop_key_focus`).
 
     메뉴는 열 때마다 모델에서 다시 채운다. 열린 동안 항목 글이 바뀌면(해상도 크기 조회 도착) 메뉴 글도
     따라 고친다. 메뉴 줄을 이름 · 오른쪽 흐린 글 두 칸으로 그리려면 항목에 `MENU_TEXT_ROLE`을 준다
@@ -118,15 +127,20 @@ class ChoiceCombo(QComboBox):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """메뉴 밖 누르기 · 펼친 메뉴의 F4 · Space를 칸의 규칙대로 받는다 (#624).
 
+        - 메뉴가 받은 마우스 누르기 · 놓기는 키보드 초점 표시를 끈다(#673)
         - 메뉴 밖을 누른 자리가 이 칸 위면 그 누르기의 시각 · 자리를 적어 둔다(`mousePressEvent`)
         - F4는 메뉴를 닫는다(값 그대로 — Esc와 같다). Windows 콤보박스처럼 F4가 열기 · 닫기를 번갈아 한다
         - Space는 Enter와 같은 길로 강조된 항목을 고르고 닫는다. `QMenu`는 스타일이 허락할 때만
           Space로 고르는데(`SH_Menu_SpaceActivatesItem`) 이 앱 스타일은 허락하지 않아 Space가 아무것도 안 했다
-        - 두 키 모두 누른 채 반복되는 것은 삼킨다 — 닫은 뒤 반복이 칸에 가 다시 열지 않게(`keyPressEvent`)
+        - Alt+↑ · Alt+↓는 메뉴를 닫는다(값 그대로) — Alt 누름만으로 `QMenu`가 닫히지 않는 스타일(macOS)에서만
+          여기서 닫는다(`_altClosesMenu`)
+        - 세 경우 모두 누른 채 반복되는 것은 삼킨다 — 닫은 뒤 반복이 칸에 가 다시 열지 않게(`keyPressEvent`)
 
         헤더 드롭다운(`DropButton`)도 `ChoiceMenu`를 쓰지만 F4로 열지 않는 버튼이라 이 규칙을 걸지 않는다.
         """
         if watched is self.menuWidget:
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+                drop_key_focus(self)
             if event.type() == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
                 spot = event.globalPosition().toPoint()
                 if self.rect().contains(self.mapFromGlobal(spot)):
@@ -137,7 +151,11 @@ class ChoiceCombo(QComboBox):
         return super().eventFilter(watched, event)
 
     def _menuKey(self, event: QKeyEvent) -> bool:
-        """펼친 메뉴에 온 F4 · Space를 처리하고 처리했으면 참을 돌려준다."""
+        """펼친 메뉴에 온 F4 · Space · Alt+↑ · Alt+↓를 처리하고 처리했으면 참을 돌려준다."""
+        if not self._altClosesMenu() and self._openKey(event) in _ALT_ARROWS:
+            if not event.isAutoRepeat():
+                self.hidePopup()
+            return True
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
         if event.key() == Qt.Key.Key_F4:
@@ -153,9 +171,22 @@ class ChoiceCombo(QComboBox):
             return True
         return False
 
+    def _altClosesMenu(self) -> bool:
+        """Alt 누름만으로 `QMenu`가 닫히는 스타일인지 — macOS는 거짓이다."""
+        hint = QStyle.StyleHint.SH_MenuBar_AltKeyNavigation
+        menu = self.menuWidget
+        return bool(menu.style().styleHint(hint, None, menu))
+
+    def _openKey(self, event: QKeyEvent) -> tuple[int, Qt.KeyboardModifier]:
+        """`_OPEN_KEYS`와 비교할 (키, 보조 키) — macOS가 화살표에 늘 붙이는 `KeypadModifier`는 뺀다."""
+        modifiers = event.modifiers()
+        if not self._altClosesMenu():
+            modifiers &= ~Qt.KeyboardModifier.KeypadModifier
+        return event.key(), modifiers
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """여는 키가 누른 채 반복된 것은 삼킨다 — 메뉴를 닫은 키의 반복이 다시 열지 않게 (#624)."""
-        if event.isAutoRepeat() and (event.key(), event.modifiers()) in _OPEN_KEYS:
+        if event.isAutoRepeat() and self._openKey(event) in _OPEN_KEYS:
             event.accept()
             return
         super().keyPressEvent(event)
@@ -168,7 +199,10 @@ class ChoiceCombo(QComboBox):
         (Windows 실제 화면). 메뉴에 `WA_NoMouseReplay`를 세우는 길(Qt 콤보박스 목록)은 앞서 Esc · 코드로 메뉴를
         닫은 뒤에는 다시 보내기를 막지 못했다(측정). 다시 온 누르기는 닫은 누르기와 시각 · 자리가 같으므로 둘을
         비교한다 — 새 누르기는 시각이 달라 그대로 연다.
+
+        누름은 키보드 초점 표시를 끈다(#673) — 누른 채 Esc로 닫으면 메뉴가 놓기를 받지 못한다.
         """
+        drop_key_focus(self)
         closing, self._closingPress = self._closingPress, None
         if closing == (event.timestamp(), event.globalPosition().toPoint()):
             event.accept()

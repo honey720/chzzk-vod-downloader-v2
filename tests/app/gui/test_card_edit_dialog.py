@@ -12,7 +12,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QStyle
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QStyle
 
 import app.views.card_edit_dialog as dialog_mod
 from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
@@ -186,6 +186,57 @@ class TestOpening:
         _open(win, item)
         win.onCardSectionEdit(item)
         assert win._sectionDialog is None
+
+
+def _open_card_edit(win: VodDownloader, item: ContentItem) -> QDialog | None:
+    """✎로 카드 편집 창을 연다."""
+    return _open(win, item)
+
+
+def _open_section_from_card(win: VodDownloader, item: ContentItem) -> QDialog | None:
+    """카드의 ✂로 구간 창을 바로 연다."""
+    card = win.listView.widgetFor(item)
+    _hover(card)
+    assert card.sectionButton.isVisible(), "전제: 호버한 대기 카드에 ✂가 보인다"
+    QTest.mouseClick(card.sectionButton, Qt.MouseButton.LeftButton)
+    _pump()
+    return win._sectionDialog
+
+
+def _open_section_from_edit(win: VodDownloader, item: ContentItem) -> QDialog | None:
+    """카드 편집 창의 구간 버튼으로 구간 창을 연다."""
+    edit = _open(win, item)
+    edit.sectionButton.click()
+    _pump()
+    return edit.sectionDialog
+
+
+OPENERS = (_open_card_edit, _open_section_from_card, _open_section_from_edit)
+OPENER_IDS = ["card-edit", "section-from-card", "section-from-edit"]
+
+
+class TestModality:
+    """편집 창 · 구간 창은 앱 모달 창으로 뜬다 — macOS sheet로 띄우지 않는다 (#672)."""
+
+    @pytest.mark.parametrize("opener", OPENERS, ids=OPENER_IDS)
+    def test_dialog_is_application_modal_and_not_a_sheet(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+        opener: Callable[[VodDownloader, ContentItem], QDialog | None],
+    ) -> None:
+        """편집 창 · 구간 창이 열리면 앱 모달이고 창 종류가 Sheet가 아니어야 한다.
+
+        ✎ · ✂ · 편집 창의 구간 버튼으로 열기
+        -> 보임, windowModality() = ApplicationModal, windowType() != Sheet
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = opener(win, item)
+        assert dialog is not None and dialog.isVisible(), "전제: 창이 열렸다"
+        assert dialog.windowModality() == Qt.WindowModality.ApplicationModal
+        assert dialog.windowType() != Qt.WindowType.Sheet
 
 
 # ---- 저장 · 취소 ----

@@ -695,6 +695,22 @@ Check your connection and cookies, then open this window again.</source>
         <translation>기본 해상도</translation>
     </message>
     <message>
+        <source>App</source>
+        <translation>앱</translation>
+    </message>
+    <message>
+        <source>When downloads finish</source>
+        <translation>다운로드가 끝나면</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>저장 위치</translation>
+    </message>
+    <message>
+        <source>Defaults for new cards</source>
+        <translation>새 카드 기본값</translation>
+    </message>
+    <message>
         <source>General</source>
         <translation>일반</translation>
     </message>
