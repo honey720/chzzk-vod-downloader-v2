@@ -36,6 +36,7 @@ from tests.app.gui.card_helpers import (
     drop_new_top_levels,
     hold_style,
     resize_to,
+    room_on_screen,
     snapshot_top_levels,
 )
 from tests.support.settings_db import read_settings, write_settings
@@ -144,9 +145,13 @@ class TestRoundTrip:
         """실제 배선: 창을 옮기고 줄인 뒤 닫으면 기록되고, 다음 창이 같은 값으로 뜬다."""
         first = _open()
         resize_to(first, _record_width())  # 초기 규칙과 다른 값이어야 복원을 가를 수 있다
-        first.resize(first.width(), 650)
+        # 옮길 y(90)까지 더해도 실제 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
+        height = min(650, room_on_screen(first).height() - 90)
+        assert height != first.height(), "전제: 높이가 실제로 바뀐다"
+        first.resize(first.width(), height)
         first.move(QPoint(120, 90))
         QApplication.processEvents()
+        assert first.height() == height, f"요청 높이 {height} · 실제 {first.height()}"
         expected = (first.pos().toTuple(), first.size().toTuple())
         assert first.close(), "closeEvent가 닫기를 거부했다"
         QApplication.processEvents()
@@ -156,7 +161,7 @@ class TestRoundTrip:
             "x": 120,
             "y": 90,
             "width": expected[1][0],
-            "height": 650,
+            "height": height,
             "maximized": False,
         }, saved
 
