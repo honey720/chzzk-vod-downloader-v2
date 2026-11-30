@@ -26,7 +26,12 @@ import config.config as config
 from app.views.mainWindow import VodDownloader, window_title
 from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import (
+    drop_new_top_levels,
+    hold_style,
+    room_on_screen,
+    snapshot_top_levels,
+)
 from typing import Never
 
 
@@ -140,7 +145,10 @@ class TestFourZones:
     def test_menu_header_list_footer_run_top_to_bottom_without_overlap(self, extra) -> None:
         """창 최소 크기와 그보다 넓고 높은 크기에서 네 칸은 보이고 메뉴바 · 헤더바 · 목록 · 하단바 차례로 겹침 없이 놓여야 한다."""
         win = _window()
-        _at_size(win, win.minimumWidth() + extra, win.minimumHeight() + extra)
+        room = room_on_screen(win) - win.minimumSize()
+        wide, high = min(extra, room.width()), min(extra, room.height())
+        assert extra == 0 or (wide > 0 and high > 0), "전제: 최소보다 큰 창이 화면에 들어간다"
+        _at_size(win, win.minimumWidth() + wide, win.minimumHeight() + high)
         rects = [_in_window(win, z) for z in _zones(win)]
         assert all(z.isVisible() for z in _zones(win))
         for upper, lower in zip(rects, rects[1:]):

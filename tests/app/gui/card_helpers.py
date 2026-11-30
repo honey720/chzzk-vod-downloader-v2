@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
 from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
 
@@ -43,6 +43,21 @@ def resize_to(widget: QWidget, width: int) -> None:
         f"요청 폭 {width}px인데 실제 {widget.width()}px — 최소폭({widget.minimumSizeHint().width()}px)에 "
         "클램프됐다. 이 폭에서는 게이트가 아무것도 재지 않는다 — 폭을 카드 기하로 유도할 것"
     )
+
+
+# 작업 영역 높이는 실행 중에도 몇 px 바뀐다(macOS) — 화면에서 크기를 유도할 때 남기는 여유(px)
+SCREEN_SLACK = 10
+
+
+def room_on_screen(window: QWidget) -> QSize:
+    """보이는 최상위 창이 프레임까지 작업 영역에 들어가는 가장 큰 클라이언트 크기를 돌려준다.
+
+    macOS는 화면보다 큰 창을 줄인다 — 고정 크기를 요청하면 낮은 화면에서 요청과 실제가 다르다.
+    """
+    assert window.isWindow() and window.isVisible(), "보이는 최상위 창이라야 프레임을 잴 수 있다"
+    frame = window.frameGeometry().size() - window.size()
+    slack = QSize(SCREEN_SLACK, SCREEN_SLACK)
+    return window.screen().availableGeometry().size() - frame - slack
 
 
 ROOMY_WIDTH = 2400  # 폭을 유도하기 전에 놓는 폭(px) — 대체 글꼴에서도 3줄이 안 접힌다
