@@ -852,9 +852,23 @@ QComboBox:hover {
     border-color: @fieldEdgeHover;
 }
 
-/* 초점 · 펼친 동안 — 입력 칸과 같다(네 변 강조색 1px) */
+/* 초점 · 펼친 동안 — 네 변 강조색 1px */
 QComboBox:focus,
 QComboBox:on {
+    border-color: @accent;
+}
+
+/* 마우스로 누르거나 고른 뒤에는 평소 테두리다(#673) — `keyFocus`는 app/widgets/focus_ring.py::watch_dialog_buttons가
+ * 창마다 심는다("false" = 마우스 · 그 밖). 입력 칸은 마우스 초점에도 강조색. 펼친 동안은 종류와 상관없이 강조색 */
+QComboBox[keyFocus="false"]:focus {
+    border-color: @fieldEdge;
+}
+
+QComboBox[keyFocus="false"]:focus:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QComboBox[keyFocus="false"]:focus:on {
     border-color: @accent;
 }
 

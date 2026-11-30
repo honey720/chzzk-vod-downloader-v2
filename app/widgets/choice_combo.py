@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QStyle, QStyleOptionComboBox, QWidget
 
 import app.theme as theme
+from app.widgets.focus_ring import drop_key_focus
 from app.widgets.header_controls import CARET_WIDTH, MENU_SEP, ChoiceMenu
 from app.widgets.icons import action_pixmap
 from app.widgets.tip_bubble import close_floats_if_left
@@ -54,6 +55,9 @@ class ChoiceCombo(QComboBox):
 
     휠은 초점이 있을 때만 값을 바꾼다 — 초점 없는 칸 위의 휠은 부모(스크롤)에게 넘긴다(설계 §4). 초점은
     누르기 · Tab으로만 받는다(`StrongFocus`) — Qt 기본(`WheelFocus`)이면 휠이 초점을 주면서 값을 바꾼다.
+
+    강조색 테두리는 키보드로 받은 초점과 펼친 동안만이다 — 마우스로 누르거나 고른 뒤에는 평소 테두리다(#673). 이미
+    키보드 초점이 있던 칸도 마우스로 누르거나 메뉴에서 마우스로 고르면 꺼진다(`drop_key_focus`).
 
     메뉴는 열 때마다 모델에서 다시 채운다. 열린 동안 항목 글이 바뀌면(해상도 크기 조회 도착) 메뉴 글도
     따라 고친다. 메뉴 줄을 이름 · 오른쪽 흐린 글 두 칸으로 그리려면 항목에 `MENU_TEXT_ROLE`을 준다
@@ -118,6 +122,7 @@ class ChoiceCombo(QComboBox):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """메뉴 밖 누르기 · 펼친 메뉴의 F4 · Space를 칸의 규칙대로 받는다 (#624).
 
+        - 메뉴가 받은 마우스 누르기 · 놓기는 키보드 초점 표시를 끈다(#673)
         - 메뉴 밖을 누른 자리가 이 칸 위면 그 누르기의 시각 · 자리를 적어 둔다(`mousePressEvent`)
         - F4는 메뉴를 닫는다(값 그대로 — Esc와 같다). Windows 콤보박스처럼 F4가 열기 · 닫기를 번갈아 한다
         - Space는 Enter와 같은 길로 강조된 항목을 고르고 닫는다. `QMenu`는 스타일이 허락할 때만
@@ -127,6 +132,8 @@ class ChoiceCombo(QComboBox):
         헤더 드롭다운(`DropButton`)도 `ChoiceMenu`를 쓰지만 F4로 열지 않는 버튼이라 이 규칙을 걸지 않는다.
         """
         if watched is self.menuWidget:
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+                drop_key_focus(self)
             if event.type() == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
                 spot = event.globalPosition().toPoint()
                 if self.rect().contains(self.mapFromGlobal(spot)):
@@ -169,6 +176,7 @@ class ChoiceCombo(QComboBox):
         닫은 뒤에는 다시 보내기를 막지 못했다(측정). 다시 온 누르기는 닫은 누르기와 시각 · 자리가 같으므로 둘을
         비교한다 — 새 누르기는 시각이 달라 그대로 연다.
         """
+        drop_key_focus(self)
         closing, self._closingPress = self._closingPress, None
         if closing == (event.timestamp(), event.globalPosition().toPoint()):
             event.accept()
