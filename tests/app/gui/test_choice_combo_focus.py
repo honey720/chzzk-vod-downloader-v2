@@ -175,6 +175,13 @@ def _pick_by_mouse(qtbot: QtBot, combo: ChoiceCombo, row: int) -> None:
     QTest.mouseRelease(window, Qt.MouseButton.LeftButton, pos=at)
     qtbot.waitUntil(lambda: not menu.isVisible(), timeout=ACTIVE_WAIT_MS)
     _pump()
+    assert combo.currentIndex() == row, "전제: 누른 줄이 골라졌다"
+
+
+def _other_row(combo: ChoiceCombo) -> int:
+    """지금 고른 줄이 아닌 줄."""
+    assert combo.count() > 1, "전제: 줄이 둘 이상"
+    return 1 if combo.currentIndex() == 0 else 0
 
 
 def _tab_to(qtbot: QtBot, dialog: QWidget, target: QWidget) -> None:
@@ -197,11 +204,11 @@ def test_mouse_pick_leaves_the_plain_border(
 ) -> None:
     """선택 칸을 마우스로 열고 마우스로 고르면 초점이 있어도 테두리가 fieldEdge여야 한다.
 
-    설정 창 · 편집 창, 다크 · 라이트, 칸 누름 → 메뉴 줄 0 누름 → 포인터를 귀퉁이로 -> 왼쪽 변 = fieldEdge
+    설정 창 · 편집 창, 다크 · 라이트, 칸 누름 → 다른 메뉴 줄 누름 → 포인터를 귀퉁이로 -> 왼쪽 변 = fieldEdge
     """
     dialog, combo = field
     _open_by_mouse(qtbot, dialog, combo)
-    _pick_by_mouse(qtbot, combo, 0)
+    _pick_by_mouse(qtbot, combo, _other_row(combo))
     _leave(qtbot, dialog, combo)
     assert combo.hasFocus(), "전제: 칸에 초점이 있다"
     assert _edge(combo) == "fieldEdge"
@@ -274,7 +281,7 @@ def test_mouse_pick_after_tab_focus_drops_the_accent_border(
 ) -> None:
     """Tab으로 온 선택 칸도 마우스로 고른 뒤에는 테두리가 fieldEdge여야 한다.
 
-    설정 창 · 편집 창, 다크 · 라이트, Tab → 마우스 누름 · Space로 열기 → 메뉴 줄 0 누름 → 포인터를 귀퉁이로
+    설정 창 · 편집 창, 다크 · 라이트, Tab → 마우스 누름 · Space로 열기 → 다른 메뉴 줄 누름 → 포인터를 귀퉁이로
     -> 왼쪽 변 = fieldEdge
     """
     dialog, combo = field
@@ -286,7 +293,7 @@ def test_mouse_pick_after_tab_focus_drops_the_accent_border(
         QTest.keyClick(combo, Qt.Key.Key_Space)
         qtbot.waitUntil(combo.menuWidget.isVisible, timeout=ACTIVE_WAIT_MS)
         _pump()
-    _pick_by_mouse(qtbot, combo, 0)
+    _pick_by_mouse(qtbot, combo, _other_row(combo))
     _leave(qtbot, dialog, combo)
     assert combo.hasFocus(), "전제: 칸에 초점이 있다"
     assert _edge(combo) == "fieldEdge"
@@ -308,16 +315,35 @@ def test_mouse_press_after_tab_focus_drops_the_accent_border(
     assert _edge(combo) == "fieldEdge"
 
 
+def test_holding_the_press_and_escaping_after_tab_focus_drops_the_accent_border(
+    qtbot: QtBot, field: tuple[QWidget, ChoiceCombo]
+) -> None:
+    """Tab으로 온 선택 칸을 누른 채 Esc로 메뉴를 닫고 놓아도 테두리가 fieldEdge여야 한다.
+
+    설정 창 · 편집 창, 다크 · 라이트, Tab → 칸 누름(놓지 않음) → Esc → 놓음 → 포인터를 귀퉁이로 -> 왼쪽 변 = fieldEdge
+    """
+    dialog, combo = field
+    _tab_to(qtbot, dialog, combo)
+    window, at = dialog.windowHandle(), combo.mapTo(dialog, combo.rect().center())
+    QTest.mousePress(window, Qt.MouseButton.LeftButton, pos=at)
+    qtbot.waitUntil(combo.menuWidget.isVisible, timeout=ACTIVE_WAIT_MS)
+    QTest.keyClick(combo.menuWidget.windowHandle(), Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not combo.menuWidget.isVisible(), timeout=ACTIVE_WAIT_MS)
+    QTest.mouseRelease(window, Qt.MouseButton.LeftButton, pos=at)
+    _leave(qtbot, dialog, combo)
+    assert _edge(combo) == "fieldEdge"
+
+
 def test_mouse_focused_choice_field_still_hovers(
     qtbot: QtBot, field: tuple[QWidget, ChoiceCombo]
 ) -> None:
     """마우스로 고른 선택 칸에 포인터가 오면 테두리가 fieldEdgeHover여야 한다.
 
-    설정 창 · 편집 창, 다크 · 라이트, 칸 누름 → 줄 0 누름 → 귀퉁이 → 칸 가운데로 합성 이동 -> fieldEdgeHover
+    설정 창 · 편집 창, 다크 · 라이트, 칸 누름 → 다른 줄 누름 → 귀퉁이 → 칸 가운데로 합성 이동 -> fieldEdgeHover
     """
     dialog, combo = field
     _open_by_mouse(qtbot, dialog, combo)
-    _pick_by_mouse(qtbot, combo, 0)
+    _pick_by_mouse(qtbot, combo, _other_row(combo))
     _leave(qtbot, dialog, combo)
     QTest.mouseMove(dialog.windowHandle(), combo.mapTo(dialog, combo.rect().center()))
     _pump()

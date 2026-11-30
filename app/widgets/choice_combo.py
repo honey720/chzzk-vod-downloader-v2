@@ -122,7 +122,7 @@ class ChoiceCombo(QComboBox):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """메뉴 밖 누르기 · 펼친 메뉴의 F4 · Space를 칸의 규칙대로 받는다 (#624).
 
-        - 메뉴가 받은 마우스 누르기 · 놓기는 키보드 초점 표시를 끈다(#673) — 칸을 눌러 연 누름의 놓기도 메뉴가 받는다
+        - 메뉴가 받은 마우스 누르기 · 놓기는 키보드 초점 표시를 끈다(#673)
         - 메뉴 밖을 누른 자리가 이 칸 위면 그 누르기의 시각 · 자리를 적어 둔다(`mousePressEvent`)
         - F4는 메뉴를 닫는다(값 그대로 — Esc와 같다). Windows 콤보박스처럼 F4가 열기 · 닫기를 번갈아 한다
         - Space는 Enter와 같은 길로 강조된 항목을 고르고 닫는다. `QMenu`는 스타일이 허락할 때만
@@ -175,7 +175,10 @@ class ChoiceCombo(QComboBox):
         (Windows 실제 화면). 메뉴에 `WA_NoMouseReplay`를 세우는 길(Qt 콤보박스 목록)은 앞서 Esc · 코드로 메뉴를
         닫은 뒤에는 다시 보내기를 막지 못했다(측정). 다시 온 누르기는 닫은 누르기와 시각 · 자리가 같으므로 둘을
         비교한다 — 새 누르기는 시각이 달라 그대로 연다.
+
+        누름은 키보드 초점 표시를 끈다(#673) — 누른 채 Esc로 닫으면 메뉴가 놓기를 받지 못한다.
         """
+        drop_key_focus(self)
         closing, self._closingPress = self._closingPress, None
         if closing == (event.timestamp(), event.globalPosition().toPoint()):
             event.accept()
