@@ -46,7 +46,17 @@ def window(qapp: QApplication) -> VodDownloader:
     win.resize(win.minimumWidth() + 300, 600)
     win.show()
     _pump()
+    _raise_into_screen(win)
     return win
+
+
+def _raise_into_screen(win: VodDownloader) -> None:
+    """창 아래쪽이 작업 영역 밖이면 들어오게 위로 옮긴다 — 화면 밖 버튼의 말풍선은 다른 쪽에 뜬다."""
+    available, frame = win.screen().availableGeometry(), win.frameGeometry()
+    over = frame.bottom() - available.bottom()
+    if over > 0:
+        win.move(frame.x(), max(available.top(), frame.y() - over))
+        _pump()
 
 
 def _pump() -> None:
