@@ -25,6 +25,11 @@ _OPEN_KEYS = (
     (Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier),
     (Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier),
 )
+# 펼친 메뉴를 닫는 Alt+화살표 (키, 보조 키) — Alt 누름만으로 닫히지 않는 스타일에서 쓴다
+_ALT_ARROWS = (
+    (Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier),
+    (Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier),
+)
 
 
 class _WindowLeaveWatch(QObject):
@@ -122,7 +127,9 @@ class ChoiceCombo(QComboBox):
         - F4는 메뉴를 닫는다(값 그대로 — Esc와 같다). Windows 콤보박스처럼 F4가 열기 · 닫기를 번갈아 한다
         - Space는 Enter와 같은 길로 강조된 항목을 고르고 닫는다. `QMenu`는 스타일이 허락할 때만
           Space로 고르는데(`SH_Menu_SpaceActivatesItem`) 이 앱 스타일은 허락하지 않아 Space가 아무것도 안 했다
-        - 두 키 모두 누른 채 반복되는 것은 삼킨다 — 닫은 뒤 반복이 칸에 가 다시 열지 않게(`keyPressEvent`)
+        - Alt+↑ · Alt+↓는 메뉴를 닫는다(값 그대로) — Alt 누름만으로 `QMenu`가 닫히지 않는 스타일(macOS)에서만
+          여기서 닫는다(`_altClosesMenu`)
+        - 세 경우 모두 누른 채 반복되는 것은 삼킨다 — 닫은 뒤 반복이 칸에 가 다시 열지 않게(`keyPressEvent`)
 
         헤더 드롭다운(`DropButton`)도 `ChoiceMenu`를 쓰지만 F4로 열지 않는 버튼이라 이 규칙을 걸지 않는다.
         """
@@ -137,7 +144,11 @@ class ChoiceCombo(QComboBox):
         return super().eventFilter(watched, event)
 
     def _menuKey(self, event: QKeyEvent) -> bool:
-        """펼친 메뉴에 온 F4 · Space를 처리하고 처리했으면 참을 돌려준다."""
+        """펼친 메뉴에 온 F4 · Space · Alt+↑ · Alt+↓를 처리하고 처리했으면 참을 돌려준다."""
+        if not self._altClosesMenu() and self._openKey(event) in _ALT_ARROWS:
+            if not event.isAutoRepeat():
+                self.hidePopup()
+            return True
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
         if event.key() == Qt.Key.Key_F4:
@@ -153,9 +164,22 @@ class ChoiceCombo(QComboBox):
             return True
         return False
 
+    def _altClosesMenu(self) -> bool:
+        """Alt 누름만으로 `QMenu`가 닫히는 스타일인지 — macOS는 거짓이다."""
+        hint = QStyle.StyleHint.SH_MenuBar_AltKeyNavigation
+        menu = self.menuWidget
+        return bool(menu.style().styleHint(hint, None, menu))
+
+    def _openKey(self, event: QKeyEvent) -> tuple[int, Qt.KeyboardModifier]:
+        """`_OPEN_KEYS`와 비교할 (키, 보조 키) — macOS가 화살표에 늘 붙이는 `KeypadModifier`는 뺀다."""
+        modifiers = event.modifiers()
+        if not self._altClosesMenu():
+            modifiers &= ~Qt.KeyboardModifier.KeypadModifier
+        return event.key(), modifiers
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """여는 키가 누른 채 반복된 것은 삼킨다 — 메뉴를 닫은 키의 반복이 다시 열지 않게 (#624)."""
-        if event.isAutoRepeat() and (event.key(), event.modifiers()) in _OPEN_KEYS:
+        if event.isAutoRepeat() and self._openKey(event) in _OPEN_KEYS:
             event.accept()
             return
         super().keyPressEvent(event)
