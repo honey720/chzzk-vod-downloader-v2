@@ -39,9 +39,9 @@ import math
 import re
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QProxyStyle, QStyleFactory
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QCheckBox, QProxyStyle, QStyle, QStyleFactory, QStyleOption, QWidget
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,9 @@ METRICS = {
     # ---- 선택 줄(#561 — 설계 §12.1 「선택 모드」, 프로토 shell.py SELECT_*) ----
     "selectBarGap": 4,  # 헤더바 아래끝 ↔ 선택 줄 위끝 — 말풍선 ↔ 대상(tipGap)과 같은 떠 있는 것 간격
     "selectBarPad": 8,  # 선택 줄 왼쪽 안쪽 여백 — 「N개 선택」 앞(§11.2 8)
-    "selectCheckBox": 16,  # 세 상태 체크박스 네모 한 변 — 아이콘 도형(16)과 같은 크기
+    # 체크박스 네모 한 변 — 아이콘 도형(16)과 같은 크기. 선택 줄 세 상태 체크박스와 앱의 모든 QCheckBox(#673)
+    "selectCheckBox": 16,
+    "checkLabelGap": 8,  # 글 있는 체크박스의 상자 ↔ 글 간격(PM_CheckBoxLabelSpacing, #673)
     "selectCheckWidth": 24,  # 세 상태 체크박스 위젯 폭 — 네모 16 + 좌우 4(누르는 자리)
     "selectSepHeight": 16,  # 선택 줄의 글 ↔ 버튼 묶음 구분선 높이 — 버튼 안 도형(16)과 같은 높이
     "thumbRadius": 8,  # 썸네일 모서리 — 카드보다 작아야 안쪽이 자연스럽다
@@ -184,6 +186,7 @@ FONTS = {
     "fontSizeTitle": "14px",  # 카드 제목 — 굵게(설계 §11.4 「크기 둘 14 · 12」, #550)
     "fontSizeBase": "14px",  # 앱 기본(입력창·버튼 등)
     "fontSizeMeta": "12px",  # 카드의 제목 밖 글(채널명 · 날짜 · 상태 · 저장 위치 · 정보) — #550
+    "fontSizeGroupHeader": "16px",  # 설정 창 묶음 머리글만 — 굵게, 옵션명(14)보다 먼저 읽힌다(#673)
 }
 
 #: 다크 테마 토큰 — 이 저장소의 모든 색·모서리·간격 값의 유일한 정의 지점.
@@ -195,6 +198,9 @@ DARK = {
     # 내린 뒤 거리는 1.65다. 헤더가 목록 첫 행처럼 읽히지 않게 바를 목록과 다른 면으로 둔다(#611 176i — 176h 바 면
     # (A)안)
     "barBg": "#222329",
+    # 설정 창 바탕 — windowBg와 같은 값. 다크의 바 면(barBg)은 창 바탕보다 밝아서 바탕에 깔면 띠 면(cardBg)과
+    # ΔE00 1.65로 가까워진다(창 바탕이면 4.19) — 다크에서는 쓰지 않는다(#673)
+    "settingsBg": "#1b1c1f",
     "surfaceAlt": "#2f3239",  # 기본 버튼 · 꺼진 ▶ · 고른 메뉴 바탕
     # 입력 칸(URL 칸 · 펼침 칸 · QComboBox) · 고른 칩 · 켠 선택 버튼 면 — 다크는 surfaceAlt와 같다(#611 176i · 176j)
     "fieldBg": "#2f3239",
@@ -282,12 +288,15 @@ LIGHT = {
     # ---- 바탕 ----
     # 창 배경 — 바 면(barBg)에서 OKLab 밝기만 반 단계(ΔE00 약 1.43) 밝힌 푸른 회색, 그 위 흰 카드가 떠 있다(Windows 11
     # 설정 앱 방식, #611 176m). 바와 같은 값이면 상하단 바와 빈 목록이 한 면으로 읽혔다(오너 칩 실기 2026-11-17,
-    # 176v). 대화상자 바탕도 같다.
+    # 176v). 대화상자 바탕도 같다 — 설정 창만 다르다(settingsBg).
     # 라이트 바탕 넷(windowBg · barBg · cardSelectedBg · rowHoverBg)은 border의 OKLCH 색상각에 border 채도의 절반을
     # 준 푸른 회색이다(#611 176o). 바 면 밝기는 Windows 11 바탕 #f3f3f3에 맞춘 안(오너 2026-11-17, 176p)
     "windowBg": "#f9fafd",
     "surface": "#ffffff",
     "barBg": "#f2f3f6",  # 바 면 — 흰 카드 면에서 어둡게(ΔE00 약 2.9, #611 176i · 176o · 176p)
+    # 설정 창 바탕 — barBg와 같은 값. 바탕 ↔ 띠 면(cardBg)이 메인 창 바 면 ↔ 카드와 같은 색 쌍(ΔE00 2.87)이다.
+    # windowBg면 1.82라 흰 띠가 바탕과 덜 갈린다(#673)
+    "settingsBg": "#f2f3f6",
     "surfaceAlt": "#eceef1",
     # 입력 칸 · 고른 칩 · 켠 선택 버튼 면 — 회색 바 위 흰 면(Fluent 2 · Windows 11). surfaceAlt로 두면 바 면과
     # 1.02라 면이 안 보인다(#611 176i · 176j)
@@ -825,20 +834,156 @@ def build_palette(tokens: dict | None = None) -> QPalette:
     return p
 
 
+def check_off_border(face: str) -> str:
+    """꺼진 체크박스 테두리 토큰 — 바탕 면과 비텍스트 대비 3.0을 넘는 첫 토큰(borderStrong → textMuted → text).
+
+    borderStrong은 떠 있는 면 · 창 바탕 위에서 대비가 낮아 네모가 보이지 않았다(프로토 inbox 49, #673).
+    """
+    tokens = current_tokens()
+    for name in ("borderStrong", "textMuted", "text"):
+        if contrast_ratio(tokens[name], tokens[face]) >= 3.0:
+            return name
+    return "text"
+
+
+def check_box_colors(
+    checked: bool, *, hover: bool, pressed: bool, enabled: bool = True, face: str = "windowBg"
+) -> dict[str, str]:
+    """체크박스 네모의 채움 · 테두리 · 기호 토큰을 고른다 — 채움 · 기호가 없으면 빈 글.
+
+    선택 줄 세 상태 체크박스(`SelectCheck`)와 앱의 `QCheckBox`(앱 스타일 `PE_IndicatorCheckBox`)가 이 함수
+    하나를 쓴다 — 두 체크박스 색이 갈라지지 않게(#673). 켬은 강조색 채움과 그 안 기호(onAccent), 꺼짐은 테두리만이다.
+    켬의 호버 · 눌림은 강조색 단계(accentHover · accentPressed)다. 꺼짐 호버는 테두리 한 단계(평소 테두리 → text),
+    꺼짐 눌림은 테두리 accent와 면 surfacePressed다 — 꺼짐 호버를 강조색으로 두면 설정 창 행 규칙(꺼진 상자 호버
+    = text)과 갈라진다(#677). 꺼짐(비활성)은 테두리 border, 켬이면 textDisabled 채움이다.
+
+    Args:
+        checked: 켜짐(세 상태 체크박스는 일부 · 모두)
+        face: 네모가 놓인 바탕 면 토큰 — 꺼진 테두리 대비를 이 면과 잰다
+    """
+    if not enabled:
+        if checked:
+            return {"fill": "textDisabled", "border": "textDisabled", "mark": "windowBg"}
+        return {"fill": "", "border": "border", "mark": ""}
+    if checked:
+        fill = "accentPressed" if pressed else ("accentHover" if hover else "accent")
+        return {"fill": fill, "border": fill, "mark": "onAccent"}
+    border = "accent" if pressed else ("text" if hover else check_off_border(face))
+    return {"fill": "surfacePressed" if pressed else "", "border": border, "mark": ""}
+
+
+def paint_check_box(painter: QPainter, box: QRectF, names: dict[str, str], mark: str) -> None:
+    """체크박스 네모(모서리 3)와 기호를 그린다 — `check_box_colors`가 고른 토큰으로.
+
+    선을 픽셀 가운데에 두려고 네모를 0.5 들여 한 변 − 1로 그린다. 기호는 2px 둥근 끝 선이다.
+
+    Args:
+        box: 네모 자리(한 변 METRICS["selectCheckBox"])
+        mark: "check"(✓) · "dash"(━ — 세 상태 체크박스의 일부) · ""(기호 없음)
+    """
+    tokens = current_tokens()
+    side = box.width()
+    inner = box.adjusted(0.5, 0.5, -0.5, -0.5)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(tokens[names["border"]]), 1))
+    painter.setBrush(QColor(tokens[names["fill"]]) if names["fill"] else Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(inner, 3, 3)
+    if mark and names["mark"]:
+        pen = QPen(QColor(tokens[names["mark"]]), 2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        x, y = inner.left(), inner.top()
+        if mark == "dash":
+            painter.drawLine(
+                QPointF(x + 4, y + side / 2 - 0.5), QPointF(x + side - 5, y + side / 2 - 0.5)
+            )
+        else:
+            painter.drawPolyline(
+                [QPointF(x + 3.5, y + 8), QPointF(x + 6.5, y + 11), QPointF(x + 11.5, y + 5)]
+            )
+    painter.restore()
+
+
 class _DropDownComboBoxStyle(QProxyStyle):
     """앱 전체 스타일 — Fusion을 감싼 `QProxyStyle`이다 (`build_style`).
 
     예전에는 Qt 콤보 목록의 두 동작(`SH_ComboBox_Popup` 0 — 목록을 칸 아래로 · macOS
     `SH_Menu_FlashTriggeredItem` — 목록 닫기 지연)을 바꿨다(#241 · #246). 콤보박스가 모두
     `ChoiceCombo`(펼치면 Qt 목록 대신 메뉴)로 바뀌어 두 동작이 걸릴 Qt 목록이 앱에 없으므로 걷어냈다(#620 · #622).
-    지금은 오버라이드가 없다 — 앱 스타일을 한 곳에서 만드는 자리로 남긴다.
+
+    체크박스 네모는 여기서 그린다(#673) — 앱의 모든 `QCheckBox`에 한 곳에서 적용되고 색은 토큰만 쓴다. QSS
+    `::indicator`로 그리면 ✓에 그림 파일이 필요하고 색이 theme.py 밖으로 나간다.
+
+    상태는 상자 자신이 낸다(설정 창 행 규칙 — 행 띠 없음, #673): 호버 색(꺼진 상자 테두리 text · 켠 상자 accentHover)은
+    `check_box_colors`가 고른다 — 선택 줄 체크박스와 같은 값이다(#677). 키보드로 받은 초점(`keyFocus` — app/widgets/focus_ring.py)이면 테두리를 강조색으로, 켠
+    상자는 채움과 대비가 나는 focusOnAccent로 그리고 호버 채움을 쓰지 않는다. 선택 줄 체크박스(`SelectCheck`)는 이 스타일을 거치지 않는다.
     """
+
+    def pixelMetric(
+        self,
+        metric: QStyle.PixelMetric,
+        option: QStyleOption | None = None,
+        widget: QWidget | None = None,
+    ) -> int:
+        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight):
+            return METRICS["selectCheckBox"]
+        if metric == QStyle.PixelMetric.PM_CheckBoxLabelSpacing:
+            return METRICS["checkLabelGap"]
+        return super().pixelMetric(metric, option, widget)
+
+    def drawPrimitive(
+        self,
+        element: QStyle.PrimitiveElement,
+        option: QStyleOption,
+        painter: QPainter,
+        widget: QWidget | None = None,
+    ) -> None:
+        if element == QStyle.PrimitiveElement.PE_FrameFocusRect and isinstance(widget, QCheckBox):
+            # Fusion 초점 사각형(강조색 반투명 면 + 테두리)을 그리지 않는다 — 글 없는 체크박스에서는 상자를 덮는다.
+            # QSS `outline: none`은 체크박스에 닿지 않는다(스타일시트가 CE_CheckBox를 Fusion에 넘겨 Fusion이 그린다)
+            return
+        if element != QStyle.PrimitiveElement.PE_IndicatorCheckBox:
+            super().drawPrimitive(element, option, painter, widget)
+            return
+        state = option.state
+        checked = bool(state & (QStyle.StateFlag.State_On | QStyle.StateFlag.State_NoChange))
+        # 옵션명 글자 위 포인터도 상자 호버다(설정 창 `optionHover`). `WA_UnderMouse`를 대신 세우면 체크박스가 마지막으로
+        # 받은 호버 위치(상자 밖이면 꺼짐)를 따라 `State_MouseOver`가 빠진다
+        option_hover = widget is not None and widget.property("optionHover") is True
+        hover = bool(state & QStyle.StateFlag.State_MouseOver) or option_hover
+        pressed = bool(state & QStyle.StateFlag.State_Sunken)
+        enabled = bool(state & QStyle.StateFlag.State_Enabled)
+        names = check_box_colors(checked, hover=hover, pressed=pressed, enabled=enabled)
+        key_focus = widget is not None and widget.property("keyFocus") is True
+        if enabled and key_focus and state & QStyle.StateFlag.State_HasFocus:
+            names = dict(names, border="focusOnAccent" if checked else "accent")
+            if names["fill"] == "accentHover":
+                # focus ring ↔ 호버 채움은 다크에서 2.79로 3.0에 못 미친다 — 초점 중에는 호버 채움을 쓰지 않는다
+                names["fill"] = "accent"
+        side = METRICS["selectCheckBox"]
+        rect = option.rect
+        box = QRectF(
+            rect.x() + (rect.width() - side) // 2,
+            rect.y() + (rect.height() - side) // 2,
+            side,
+            side,
+        )
+        if state & QStyle.StateFlag.State_NoChange:
+            mark = "dash"
+        elif state & QStyle.StateFlag.State_On:
+            mark = "check"
+        else:
+            mark = ""
+        paint_check_box(painter, box, names, mark)
 
 
 def build_style() -> QProxyStyle:
     """Fusion을 감싼 앱 전체 스타일 객체를 만든다.
 
-    `QProxyStyle`은 오버라이드 안 한 모든 호출을 감싼 베이스 스타일로 넘긴다 — 그리기는 전부 Fusion 그대로다.
+    `QProxyStyle`은 오버라이드 안 한 모든 호출을 감싼 베이스 스타일로 넘긴다 — 체크박스 네모(#673) 밖의 그리기는
+    전부 Fusion 그대로다.
     """
     return _DropDownComboBoxStyle(QStyleFactory.create("Fusion"))
 

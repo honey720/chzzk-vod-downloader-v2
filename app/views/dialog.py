@@ -1,6 +1,7 @@
 """설정 창 — 다섯 탭(일반 · 다운로드 · 화면 · 계정 · 고급) · 바뀐 값 저장 · 취소 · 닫기 확인 (#644)."""
 
 import sys
+from collections.abc import Callable
 
 import app.theme as theme
 from app.system import settings
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -32,34 +34,44 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpacerItem,
     QStackedWidget,
+    QStyle,
+    QStyleOptionComboBox,
     QVBoxLayout,
     QWidget,
 )
 from PySide6.QtGui import (
     QCloseEvent,
+    QEnterEvent,
     QDesktopServices,
     QGuiApplication,
     QKeySequence,
+    QMouseEvent,
     QShortcut,
+    QShowEvent,
 )
 from PySide6.QtCore import (
     QEvent,
     QKeyCombination,
     QMetaObject,
+    QObject,
+    QPoint,
     QSize,
     Qt,
+    QTimer,
     QUrl,
 )
 
 
-# 라벨 열 / 필드 열 — 구 QFormLayout의 LabelRole / FieldRole 자리
-_LABEL_COLUMN = 0
-_FIELD_COLUMN = 1
-# 구 QFormLayout이 라벨에 적용하던 정렬 — 가로는 왼쪽(Fusion의 SH_FormLayoutLabelAlignment),
-# 세로는 **행 상단**. 정렬을 주면 라벨 위젯은 셀을 채우지 않고 자기 sizeHint 크기로 줄어
-# 왼쪽 위에 붙는다. 세로 위치가 구 폼과 같아지려면 sizeHint **높이**도 구 폼 규칙이어야
-# 한다 — 그것은 `_FormLabel`이 낸다.
-_LABEL_ALIGNMENT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+# 행 규칙(설계 §11.2 값, #673) — 탭 쪽 안의 배치 간격이라 QSS 토큰이 아니다
+ROW_PAD = 8  # 행 위아래 안쪽 여백(px) — 한 줄 행 높이 48 = 8 + 컨트롤 32 + 8
+COLUMN_GAP = 16  # 라벨 열 ↔ 칸 열(px)
+GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없이 묶음 경계가 보이는 거리
+ROWS_MAX_WIDTH = 560  # 행 칸 최대 폭(px, 띠 좌우 여백 제외) — 창 최대 폭 = 이 값 + 24(#673)
+# 560 안에 가장 넓을 칸 줄(템플릿 칩, en 542 추정)이 든다
+ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
+_LABEL_COLUMN = 0  # 행 격자의 옵션명 열
+_FIELD_COLUMN = 1  # 행 격자의 칸 열
+_UNLIMITED = 16777215  # 위젯 최대 크기의 기본값(Qt QWIDGETSIZE_MAX — PySide6에 이름이 없다)
 
 TAB_KEYS = (
     "general",
@@ -139,121 +151,302 @@ def _first_tab_stop(page: QWidget) -> QWidget | None:
     return None
 
 
-class _FormLabel(QLabel):
-    """구 QFormLayout이 라벨에 주던 높이를 sizeHint로 내는 라벨 (v2.9.7 S2 후속).
+def _hint_width(widget: QWidget) -> int:
+    """위젯이 바라는 폭 — sizeHint 폭."""
+    return widget.sizeHint().width()
 
-    QFormLayout은 라벨을 행 상단에 놓되 높이를 `min(행 높이, 라벨 sizeHint 높이 × 7/4)`로
-    준다(qformlayout.cpp `arrangeWidgets` — 세로로 안 늘어나는 라벨의 `qMin(height,
-    qMin(label->sizeHint.height() * 7 / 4, label->maxSize.height()))`). 글자는 그 높이
-    안에서 가운데 그려지므로, 격자에서 라벨을 sizeHint 그대로(15px) 상단에 붙이면
-    글자가 5px 위로, AlignVCenter로 두면 2px 아래로 어긋난다(실측·오너 실기 확인).
-    sizeHint 높이를 같은 규칙(×7/4)으로 내면 `_LABEL_ALIGNMENT`(왼쪽·상단)와 합쳐
-    구 폼과 같은 자리에 같은 높이로 놓인다. 행 높이 상한은 두지 않는다 — 이 화면의
-    필드(29px)는 전부 그보다 높아 상한이 걸리지 않고, 폰트가 바뀌어도 비율이라 같이 간다.
+
+def _combo_width(combo: QComboBox) -> int:
+    """가장 긴 선택지가 잘리지 않는 선택 칸 폭 — sizeHint와 「선택지 글 폭 + 글 칸 밖 폭」 가운데 큰 값 (#673).
+
+    전역 QSS가 꺾쇠 칸(`::drop-down`)을 안쪽 여백 안(content)에 두어 QComboBox sizeHint가 꺾쇠 칸 폭을 빼먹는다 —
+    sizeHint 폭이면 글 칸이 가장 긴 선택지보다 좁다(offscreen 실측). 글 칸 밖 폭(테두리 · 여백 · 꺾쇠 칸)은 폭과
+    상관없는 값이라 지금 폭에서 잰다.
     """
+    option = QStyleOptionComboBox()
+    combo.initStyleOption(option)
+    field = combo.style().subControlRect(
+        QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, combo
+    )
+    metrics = combo.fontMetrics()
+    widest = max(
+        (metrics.horizontalAdvance(combo.itemText(row)) for row in range(combo.count())), default=0
+    )
+    return max(combo.sizeHint().width(), widest + option.rect.width() - field.width())
 
-    def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        return QSize(hint.width(), hint.height() * 7 // 4)
+
+def _option_label(parent: QWidget) -> QLabel:
+    """옵션명 라벨 — 컨트롤 높이(32) 안 세로 가운데, 왼쪽 정렬(#673)."""
+    label = QLabel(parent)
+    label.setProperty("role", "optionName")
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    label.setFixedHeight(theme.METRICS["barControl"])
+    return label
 
 
-class _ListFormLabel(_FormLabel):
-    """글자 가운데를 목록 첫 줄 글자 가운데에 맞추는 폼 라벨 — 즐겨찾기 행 (#646).
+class _ListOptionLabel(QLabel):
+    """글자 가운데를 목록 첫 줄 글자 가운데에 맞추는 옵션명 — 즐겨찾기 행 (#646 · #673).
 
-    목록은 테두리 · 안쪽 여백 · 줄 위 여백만큼 첫 줄 글자가 칸 위쪽 끝보다 아래에 온다. 다른 행처럼
-    칸 위쪽 끝에 붙이면 라벨 글자가 첫 줄 글자보다 위에 뜬다(오너 실기). 모자란 만큼을 위 여백으로 둔다 —
-    여백은 글자가 그려지는 자리(contentsRect) 밖이라 폼 규칙(×7/4) 높이 안의 가운데 정렬은 그대로다.
-    여백은 레이아웃이 sizeHint를 물을 때마다 목록에 다시 묻는다 — 글꼴 · QSS가 바뀌어도 따라간다.
+    다른 행의 옵션명은 컨트롤 높이(32) 안 가운데다. 목록은 테두리 · 안쪽 여백 · 줄 위 여백만큼 첫 줄 글자가 그보다
+    아래에 와서, 그대로 두면 옵션명이 첫 줄 글자보다 위에 뜬다(오너 실기, #646). 모자란 만큼을 위 여백으로 둔다 —
+    여백은 글자가 그려지는 자리(contentsRect) 밖이라 높이 32 안 가운데 정렬은 그대로다. 레이아웃이 크기를 물을 때마다
+    목록에 다시 묻는다 — 글꼴 · QSS가 바뀌어도 따라간다.
     """
 
     def __init__(self, parent: QWidget, anchor: FavoriteList) -> None:
         super().__init__(parent)
         self._anchor = anchor
+        self.setProperty("role", "optionName")
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
     def _topInset(self) -> int:
-        """목록 첫 줄 글자 가운데까지 모자란 높이 — 지금 위 여백과 상관없이 같은 값이다.
-
-        `QLabel.sizeHint`의 높이에는 지금 위 여백이 들어 있다. 그 여백을 빼고 글자 높이로 가운데를 내야
-        부를 때마다 여백이 바뀌지 않는다 — 빼지 않으면 여백이 레이아웃이 크기를 묻는 횟수에 따라 오간다.
-        """
-        text_height = QLabel.sizeHint(self).height() - self.contentsMargins().top()
-        own_center = text_height * 7 // 8  # 폼 규칙 높이(×7/4)의 가운데
-        return max(self._anchor.firstLineCenter() - own_center, 0)
+        """목록 첫 줄 글자 가운데까지 모자란 높이 — 컨트롤 높이 반을 뺀 값, 음수면 0."""
+        return max(self._anchor.firstLineCenter() - theme.METRICS["barControl"] // 2, 0)
 
     def sizeHint(self) -> QSize:
         inset = self._topInset()
         if self.contentsMargins().top() != inset:
             self.setContentsMargins(0, inset, 0, 0)
-        hint = QLabel.sizeHint(self)
-        text_height = hint.height() - inset
-        return QSize(hint.width(), text_height * 7 // 4 + inset)
-
-
-class _RowHeightPathLabel(PathLabel):
-    """높이를 같은 행 폼 라벨의 높이와 같게 내는 경로 라벨 — 기본 저장 위치 줄 (#646).
-
-    경로는 두 줄(경로 · 버튼)의 위 줄이다. 글자 높이 그대로면 경로 글자가 행 위쪽에 붙고, 폼 라벨 글자는
-    ×7/4 높이의 가운데에 와서 둘의 글자 줄이 어긋난다(오너 실기). 높이를 라벨과 같게 두면 둘 다 행 위쪽
-    끝에서 같은 높이 안의 가운데에 그려져 기준선이 같다.
-    """
-
-    def __init__(self, parent: QWidget, match: QLabel) -> None:
-        super().__init__(parent)
-        self._match = match
-
-    def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        return QSize(hint.width(), max(hint.height(), self._match.sizeHint().height()))
+        return QSize(QLabel.sizeHint(self).width(), theme.METRICS["barControl"] + inset)
 
     def minimumSizeHint(self) -> QSize:
-        hint = super().minimumSizeHint()
-        return QSize(hint.width(), max(hint.height(), self._match.sizeHint().height()))
+        return self.sizeHint()
 
 
-def _label_field_grid(page: QWidget, object_name: str) -> QGridLayout:
-    """탭 쪽 안의 「라벨 열 + 필드 열」 격자를 만든다 (v2.9.7 S2 — QFormLayout 대체).
+class _CheckText(QLabel):
+    """체크박스 옵션명 — 글자 위 누름 · 호버를 상자로 옮긴다 (#673).
 
-    QFormLayout이 암묵적으로 해주던 것 가운데 이 화면이 실제로 쓰고 있던 둘을
-    명시적으로 재현한다(1단계 실측 — 그 밖의 buddy·니모닉·행 줄바꿈은 쓰이지
-    않았다):
-
-    - **필드 성장**(FieldGrowthPolicy.AllNonFixedFieldsGrow): 남는 가로 공간은
-      필드 열이 전부 흡수하고 라벨 열은 가장 넓은 라벨의 sizeHint 폭에 머문다
-      → 열 stretch 0/1.
-    - **라벨 정렬**(가로 왼쪽 + 세로 상단): 각 addWidget에 `_LABEL_ALIGNMENT`를
-      준다 — 격자는 정렬을 주지 않으면 라벨을 셀 폭으로 늘리고, 세로 정렬을
-      가운데로 주면 구 폼보다 라벨이 내려앉는다.
-
-    간격은 주지 않는다 — QFormLayout과 QGridLayout 모두 스타일의 PM_Layout* 기본값을 쓰므로
-    그대로 두어야 같은 값(Fusion 6/9)이 나온다. 여백은 0이다 — 탭 쪽의 바깥 여백은 창 레이아웃이
-    맡는다(#644 — 탭 줄 왼쪽 끝과 칸 왼쪽 끝이 같은 선).
-
-    행을 다 넣은 뒤 `_pin_rows_to_top()`을 불러야 한다 — 세 번째로 살려야 했던
-    암묵 동작(남는 세로 공간의 행선지)은 그쪽이 맡는다.
+    누르는 곳은 옵션명 글자와 상자뿐이다(오너 결정) — 이 라벨은 행 격자에서 왼쪽 정렬이라 폭이 글자 폭이고, 글자 오른쪽
+    빈 곳 · 행 빈 곳은 위젯이 없어 누름 · 호버를 받지 않는다. 글자에 포인터가 오면 상자가 호버 모양(체크박스 속성 `optionHover`),
+    누르면 상자가 눌린 모양(`setDown`)이고 글자 안에서 놓으면 `click()`한다 — 상자를 직접 누른 것과 같은 길이다.
+    글자 밖에서 놓으면 눌림만 푼다 — 앞선 이동 이벤트가 없어도 놓은 자리로 정한다(QAbstractButton과 같음, #673).
+    상자가 꺼지면 이 라벨도 꺼져 글자가 textDisabled다. buddy는 상자다.
     """
-    grid = QGridLayout(page)
-    grid.setObjectName(object_name)
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setColumnStretch(_LABEL_COLUMN, 0)
-    grid.setColumnStretch(_FIELD_COLUMN, 1)
-    return grid
+
+    def __init__(self, parent: QWidget, check: QCheckBox) -> None:
+        super().__init__(parent)
+        self.setProperty("role", "optionName")
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setFixedHeight(theme.METRICS["barControl"])
+        self._check = check
+        self.setBuddy(check)
+        check.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._check and event.type() == QEvent.Type.EnabledChange:
+            self.setEnabled(self._check.isEnabled())
+            self._hover(self.underMouse())
+        return False
+
+    def _hover(self, on: bool) -> None:
+        on = on and self._check.isEnabled()
+        if (self._check.property("optionHover") is True) is not on:
+            self._check.setProperty("optionHover", on)
+            self._check.update()
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self._hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self._hover(False)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self._check.isEnabled():
+            event.ignore()
+            return
+        self._check.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._check.setDown(True)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton and self._check.isEnabled():
+            self._check.setDown(self.rect().contains(event.position().toPoint()))
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self._check.isDown():
+            event.ignore()
+            return
+        self._check.setDown(False)
+        if self.rect().contains(event.position().toPoint()):
+            self._check.click()
+        else:
+            event.ignore()
 
 
-def _pin_rows_to_top(grid: QGridLayout) -> None:
-    """남는 세로 공간을 행 아래 빈 행 하나에 몰아, 행들이 구 QFormLayout처럼 상단에 붙게 한다.
+class _CheckRow:
+    """설정 창 체크박스 한 행의 짝 — 옵션명 글자(`_CheckText`)와 글 없는 체크박스(상자 16 · 높이 32) (#673)."""
 
-    창을 최소 높이보다 키우면 탭 쪽이 세로로 늘어나는데, QGridLayout은 늘어날 수 있는 행이
-    없으면 남는 공간을 **행 앞·사이·뒤에 나눠 뿌린다**(qlayoutengine.cpp `qGeomCalc` — 모든
-    항목이 최대 크기에 닿으면 남는 공간을 `count + 2` 등분해 첫 행 앞에 한 몫, 행 사이마다 한
-    몫, 끝에 두 몫). 행 하나짜리 쪽은 행이 가운데로 내려오고, 행 둘은 벌어진다. 구 QFormLayout은
-    남는 공간을 전부 마지막 행 뒤에 두어 행들이 상단에 머물렀다(실측·오너 실기 확인).
+    def __init__(self, page: QWidget, key: str) -> None:
+        self.check = QCheckBox(page)
+        self.check.setObjectName(key)
+        self.check.setFixedSize(theme.METRICS["selectCheckBox"], theme.METRICS["barControl"])
+        self.label = _CheckText(page, self.check)
+        self.label.setObjectName(f"{key}Label")
 
-    빈 꼬리 행에 stretch 1을 주면 남는 공간은 그 행이 전부 가져가고 실제 행들은
-    자기 sizeHint 높이로 위에서부터 쌓인다. 빈 행은 sizeHint·최소 크기에 아무것도
-    보태지 않으므로(빈 행에는 행 간격도 붙지 않는다) 창 최소 크기와 최소 높이에서의
-    배치는 이 호출 전과 같다.
+    def setText(self, text: str) -> None:
+        """옵션명 — 라벨 글과 체크박스 accessibleName(글 없는 체크박스의 이름)."""
+        self.label.setText(text)
+        self.check.setAccessibleName(text)
+
+
+class _SameWidth(QObject):
+    """위젯 여럿의 폭을 그 가운데 가장 큰 바라는 폭(`measure`, 기본 sizeHint 폭)으로 맞춘다 (#673).
+
+    `fixed`면 폭을 고정하고(탭 안 선택 칸 — 칸 열 오른쪽 끝에 같은 폭으로 선다), 아니면 최소폭만 맞춘다(경로 버튼
+    둘 — 늘어나는 폭은 레이아웃이 반씩 나눈다). 글 · 선택지를 바꾼 뒤 `fit()`을 부른다. 위젯의 polish · 스타일 · 글꼴이
+    바뀌면 저절로 다시 맞춘다 — QSS를 받아 sizeHint가 바뀌어도 따라간다. 글꼴 변경만 이벤트 처리 뒤에 잰다.
     """
-    grid.setRowStretch(grid.rowCount(), 1)
+
+    _EVENTS = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.FontChange)
+
+    def __init__(
+        self,
+        parent: QObject,
+        widgets: list[QWidget],
+        *,
+        fixed: bool,
+        measure: Callable[[QWidget], int] = _hint_width,
+    ) -> None:
+        super().__init__(parent)
+        self._widgets = widgets
+        self._fixed = fixed
+        self._measure = measure  # 위젯 하나가 바라는 폭
+        self._fitting = False
+        for widget in widgets:
+            widget.installEventFilter(self)
+
+    def fit(self) -> None:
+        """폭 제한을 풀고 sizeHint를 다시 물어 가장 큰 값으로 맞춘다."""
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            for widget in self._widgets:
+                widget.setMinimumWidth(0)
+                widget.setMaximumWidth(_UNLIMITED)
+            width = max(self._measure(widget) for widget in self._widgets)
+            for widget in self._widgets:
+                if self._fixed:
+                    widget.setFixedWidth(width)
+                else:
+                    widget.setMinimumWidth(width)
+        finally:
+            self._fitting = False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FontChange:
+            # 필터가 받을 때는 글꼴만 바뀌고 sizeHint 캐시는 옛 글꼴 폭이다 — 위젯이 처리한 뒤로 미룬다(#673)
+            QTimer.singleShot(0, self, self.fit)
+        elif event.type() in self._EVENTS:
+            self.fit()
+        return False
+
+
+class _RowStack:
+    """설정 창 탭 쪽 하나의 행 규칙 배치 — 묶음 머리글 · 행을 위에서 아래로 쌓는다 (#673).
+
+    행은 격자 한 줄이다 — 라벨 열(옵션명, 가장 긴 옵션명 폭) | 칸 열(남는 폭 전부), 열 사이 `COLUMN_GAP`. 행 위아래
+    안쪽 여백은 `ROW_PAD`라 한 줄 행은 48이다. 작은 컨트롤(선택 칸 · 체크박스 · 버튼 하나)은 칸 열 **오른쪽 끝**에 자기
+    폭으로, 넓은 칸(`wide`)은 칸 열 전체를 쓴다. 옵션명은 행 위쪽(여백 안)에 붙는다 — 두 줄 칸이어도 첫 줄과 같은 높이다.
+
+    묶음의 행은 띠(`QFrame#settingsBand`, 면 · 위아래 선은 QSS)가 감싼다 — 행 뒤에 깔리고 창 왼쪽 끝부터 오른쪽
+    끝까지다(오너 결정, #673). 머리글(`QLabel#settingsGroupHeader`)은 띠 밖 위에 있고 옵션명과 같은 왼쪽 선(창 바깥
+    여백 `outerMargin`)에서 시작한다 — 머리글 ↔ 옵션은 띠가 가르므로 들여 쓰지 않는다. 머리글이 없는 탭은 행 전체가 띠
+    하나다. 행 사이 구분선은 없다. 둘째 묶음부터 머리글 위에 `GROUP_TOP`을 둔다.
+
+    격자는 상자(`rows`)에 담기고 상자는 탭 쪽 폭 전체(= 창 폭)다. 좌우 여백은 띠가 창 끝에 닿도록 격자가 아니라 행 ·
+    머리글 칸마다 둔다. 행 칸 폭 상한(`ROWS_MAX_WIDTH`)은 상자가 아니라 창 최대 폭이 건다
+    (`SettingDialog._fitMaxWidth`) — 상자에 따로 걸면 최소폭이 상한을 넘는 창에서 행만 560에서 멈춰 탭 줄 · 저장 ·
+    취소 오른쪽 끝과 어긋난다.
+
+    다 쌓은 뒤 `end()`를 부른다 — 남는 세로 공간을 행 아래 빈 줄 하나에 몰아 행이 위에 붙는다. 격자는 늘어날 수 있는
+    줄이 없으면 남는 공간을 줄 앞 · 사이 · 뒤에 나눠 뿌린다(qlayoutengine.cpp `qGeomCalc`).
+    """
+
+    def __init__(self, page: QWidget, object_name: str) -> None:
+        self.page = page
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.rows = QWidget(page)
+        self.rows.setObjectName(object_name.removesuffix("GridLayout") + "Rows")
+        outer.addWidget(self.rows, 1)
+        self.grid = QGridLayout(self.rows)
+        self.grid.setObjectName(object_name)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(COLUMN_GAP)
+        self.grid.setVerticalSpacing(0)
+        self.grid.setColumnStretch(_LABEL_COLUMN, 0)
+        self.grid.setColumnStretch(_FIELD_COLUMN, 1)
+        self.headers: list[QLabel] = []  # 머리글 — 위에서 아래 차례
+        self._next = 0  # 다음에 쓸 격자 줄
+        self._bandTop: int | None = None  # 아직 감싸지 않은 묶음의 첫 격자 줄(행이 없으면 None)
+        self._side = theme.METRICS["outerMargin"]  # 머리글 · 행의 좌우 여백 = 창 바깥 여백
+
+    def _take(self) -> int:
+        row = self._next
+        self._next += 1
+        return row
+
+    def header(self, object_name: str) -> QLabel:
+        """앞 묶음을 띠로 감싸고 새 묶음 머리글을 놓아 돌려준다 — 글은 부르는 쪽이 번역해 넣는다."""
+        self._closeBand()
+        if self.headers:
+            spacer = QSpacerItem(0, GROUP_TOP, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            self.grid.addItem(spacer, self._take(), _LABEL_COLUMN, 1, 2)
+        head = QLabel(self.rows)
+        head.setObjectName("settingsGroupHeader")
+        head.setProperty("group", object_name)
+        # 기본 들여쓰기(-1)는 테두리가 생기면 x 반 폭을 띄운다 — 글 왼쪽 끝을 옵션명 왼쪽 끝에 맞춘다
+        head.setIndent(0)
+        head.setFixedHeight(theme.METRICS["barControl"])
+        head.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        headCell = QHBoxLayout()
+        headCell.setContentsMargins(self._side, 0, self._side, 0)
+        headCell.addWidget(head)
+        self.grid.addLayout(headCell, self._take(), _LABEL_COLUMN, 1, 2)
+        self.headers.append(head)
+        return head
+
+    def row(self, label: QWidget, control: QWidget | None, *, wide: bool = False) -> int:
+        """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼)."""
+        row = self._take()
+        if self._bandTop is None:
+            self._bandTop = row
+        labelCell = QVBoxLayout()
+        labelCell.setContentsMargins(self._side, ROW_PAD, 0, ROW_PAD)
+        labelCell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        labelCell.addStretch(1)
+        self.grid.addLayout(labelCell, row, _LABEL_COLUMN)
+        fieldCell = QHBoxLayout()
+        fieldCell.setContentsMargins(0, ROW_PAD, self._side, ROW_PAD)
+        if control is not None:
+            if wide:
+                fieldCell.addWidget(control, 1)
+            else:
+                fieldCell.addStretch(1)
+                fieldCell.addWidget(control, 0, Qt.AlignmentFlag.AlignTop)
+        self.grid.addLayout(fieldCell, row, _FIELD_COLUMN)
+        return row
+
+    def end(self) -> None:
+        """마지막 묶음을 띠로 감싸고 남는 세로 공간을 받을 빈 줄을 맨 아래에 둔다 — 행을 다 쌓은 뒤 한 번."""
+        self._closeBand()
+        self.grid.setRowStretch(self._next, 1)
+
+    def _closeBand(self) -> None:
+        """지금 묶음의 첫 행부터 마지막 행까지 띠를 행 뒤에 깐다 — 행이 없으면 아무것도 하지 않는다."""
+        if self._bandTop is None:
+            return
+        band = QFrame(self.rows)
+        band.setObjectName("settingsBand")
+        # 크기를 요구하지 않는다 — 행 높이 · 열 폭은 행이 정하고 띠는 그 칸을 채우기만 한다
+        band.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.grid.addWidget(band, self._bandTop, _LABEL_COLUMN, self._next - self._bandTop, 2)
+        band.lower()
+        self._bandTop = None
 
 
 class SettingDialog(QDialog):
@@ -289,12 +482,14 @@ class SettingDialog(QDialog):
 
         self.setupUi(self)
         self.setupDynamicUi()
+        self._fitWidths()  # 선택지를 채운 뒤 — 선택 칸 폭은 가장 넓은 선택지다
         self._initial = self.values()  # 창을 열 때의 칸 값 — 바뀐 키는 이것과 비교한다
         self._connectChanges()
         self._refreshButtons()
         self._keyFocus = watch_dialog_buttons(self)  # 키보드 초점에만 버튼 테두리(#622)
         # 툴팁은 모두 말풍선으로 뜬다 — 카드 편집 창과 같다(#629). 지금은 버튼 툴팁만 있어 바로 뜬다
         install_tips(self)
+        self._fitMaxWidth()  # 창 최대 폭 — 보일 때 · 레이아웃 요청마다 다시 맞춘다
 
     def setupUi(self, dialog: QDialog) -> None:
         """위젯·레이아웃 조립 — 탭 줄 · 탭 쪽 다섯 · 버튼 상자 차례(키보드 초점 차례도 같다)."""
@@ -304,13 +499,14 @@ class SettingDialog(QDialog):
         self.settingLayout = QVBoxLayout(dialog)
         self.settingLayout.setObjectName("settingLayout")
         margin = theme.METRICS["outerMargin"]  # 창 바깥 여백 — 본 창 바 안쪽 여백과 같다
-        self.settingLayout.setContentsMargins(margin, margin, margin, margin)
+        # 좌우는 0 — 탭 쪽의 묶음 띠가 창 끝에 닿는다(#673). 탭 줄 · 행 · 저장 · 취소가 저마다 좌우 margin을 둔다
+        self.settingLayout.setContentsMargins(0, margin, 0, margin)
 
         # ---- 탭 줄 ----
         self.tabBar = QFrame(dialog)
         self.tabBar.setObjectName("settingsTabs")
         tabLayout = QHBoxLayout(self.tabBar)
-        tabLayout.setContentsMargins(0, 0, 0, 0)
+        tabLayout.setContentsMargins(margin, 0, margin, 0)
         tabLayout.setSpacing(CHIP_GAP)
         self.tabGroup = QButtonGroup(dialog)
         self.tabGroup.setExclusive(True)
@@ -339,65 +535,68 @@ class SettingDialog(QDialog):
             self.pages.addWidget(page)
             self.page[key] = page
 
-        # ---- 일반 ----
+        # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 띠 안의 행(옵션명 | 칸). 작은 컨트롤은 칸 열 오른쪽 끝 ----
+        bar = theme.METRICS["barControl"]
+
+        # ---- 일반 — 「앱」 언어 / 「다운로드가 끝나면」 다운로드 후 동작 ----
         general = self.page["general"]
-        self.generalGridLayout = _label_field_grid(general, "generalGridLayout")
-        self.languageLabel = _FormLabel(general)
+        self.generalRows = _RowStack(general, "generalGridLayout")
+        self.appHeader = self.generalRows.header("app")
+        self.languageLabel = _option_label(general)
         self.languageLabel.setObjectName("languageLabel")
-        self.generalGridLayout.addWidget(self.languageLabel, 0, _LABEL_COLUMN, _LABEL_ALIGNMENT)
         self.language = ChoiceCombo(general)
         self.language.setObjectName("language")
-        self.generalGridLayout.addWidget(self.language, 0, _FIELD_COLUMN)
-        self.afterDownloadLabel = _FormLabel(general)
+        self.generalRows.row(self.languageLabel, self.language)
+        self.finishHeader = self.generalRows.header("finish")
+        self.afterDownloadLabel = _option_label(general)
         self.afterDownloadLabel.setObjectName("afterDownloadLabel")
-        self.generalGridLayout.addWidget(
-            self.afterDownloadLabel, 1, _LABEL_COLUMN, _LABEL_ALIGNMENT
-        )
         self.afterDownload = ChoiceCombo(general)
         self.afterDownload.setObjectName("afterDownload")
-        self.generalGridLayout.addWidget(self.afterDownload, 1, _FIELD_COLUMN)
-        _pin_rows_to_top(self.generalGridLayout)
+        self.generalRows.row(self.afterDownloadLabel, self.afterDownload)
+        self.generalRows.end()
 
-        # ---- 다운로드 — 기본 저장 위치 · 즐겨찾기 · 기본 해상도(#646, 설계 §14.3) ----
+        # ---- 다운로드 — 「저장 위치」 기본 저장 위치 · 즐겨찾기 / 「새 카드 기본값」 기본 해상도(#646, 설계 §14.3) ----
         download = self.page["download"]
-        self.downloadGridLayout = _label_field_grid(download, "downloadGridLayout")
-        self.downloadPathLabel = _FormLabel(download)
+        self.downloadRows = _RowStack(download, "downloadGridLayout")
+        self.saveHeader = self.downloadRows.header("save")
+        self.downloadPathLabel = _option_label(download)
         self.downloadPathLabel.setObjectName("downloadPathLabel")
-        self.downloadGridLayout.addWidget(
-            self.downloadPathLabel, 0, _LABEL_COLUMN, _LABEL_ALIGNMENT
-        )
-        # 경로 줄 — 카드 편집 창의 저장 위치 줄과 같은 부품(경로 · 찾기… · 기본 위치). 경로가 위 줄 전체를
-        # 쓰고 버튼은 아래 줄이다 — 한 줄이면 창 최소폭에서 경로가 「/…」만 남는다(offscreen 스크린샷).
-        # 경로 줄은 라벨과 같은 높이라 글자 기준선이 라벨과 같고, 버튼 줄 왼쪽 끝은 경로 글자 왼쪽 끝이다.
-        # 두 줄 사이 간격은 레이아웃 기본 세로 간격 — 격자의 행 사이 간격과 같은 스타일 값이다
+        # 경로 줄 — 카드 편집 창의 저장 위치 줄과 같은 부품(경로 · 찾기… · 기본 위치). 경로가 위 줄 전체를 쓰고 버튼은
+        # 아래 줄이다 — 한 줄이면 창 최소폭에서 경로가 「/…」만 남는다. 버튼 줄은 두 끝이 경로 칸과 같고 둘이 반씩
+        # 나눈다(오너 결정, #673). 경로 줄 ↔ 버튼 줄 · 버튼 사이는 ATTACHED_GAP — 한 덩어리로 읽힌다
         self.downloadPathRow = QWidget(download)
         self.downloadPathRow.setObjectName("downloadPathRow")
         pathRow = QVBoxLayout(self.downloadPathRow)
         pathRow.setContentsMargins(0, 0, 0, 0)
-        self.downloadPath = _RowHeightPathLabel(self.downloadPathRow, self.downloadPathLabel)
+        pathRow.setSpacing(ATTACHED_GAP)
+        self.downloadPath = PathLabel(self.downloadPathRow)
         self.downloadPath.setObjectName("downloadPath")
+        self.downloadPath.setFixedHeight(bar)
         self.downloadPathBrowse = QPushButton(self.downloadPathRow)
         self.downloadPathBrowse.setObjectName("downloadPathBrowse")
         self.downloadPathDefault = QPushButton(self.downloadPathRow)
         self.downloadPathDefault.setObjectName("downloadPathDefault")
         pathButtons = QHBoxLayout()
         pathButtons.setContentsMargins(0, 0, 0, 0)
-        pathButtons.addWidget(self.downloadPathBrowse)
-        pathButtons.addWidget(self.downloadPathDefault)
-        pathButtons.addStretch(1)
+        pathButtons.setSpacing(ATTACHED_GAP)
+        for button in (self.downloadPathBrowse, self.downloadPathDefault):
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            pathButtons.addWidget(button, 1)
+        self._pathButtonWidth = _SameWidth(
+            dialog, [self.downloadPathBrowse, self.downloadPathDefault], fixed=False
+        )
         pathRow.addWidget(self.downloadPath)
         pathRow.addLayout(pathButtons)
-        self.downloadGridLayout.addWidget(self.downloadPathRow, 0, _FIELD_COLUMN)
+        self.downloadRows.row(self.downloadPathLabel, self.downloadPathRow, wide=True)
         # 즐겨찾기 — 목록 | 버튼 다섯(더하기 · 별칭 · 위 · 아래 · 지우기). 끌기 없음(설계 §14.6)
         self.favoritesBox = QWidget(download)
         self.favoritesBox.setObjectName("favoritesBox")
         favoritesRow = QHBoxLayout(self.favoritesBox)
         favoritesRow.setContentsMargins(0, 0, 0, 0)
         self.favoriteList = FavoriteList(self.favoritesBox)
-        # 라벨 글자는 목록 첫 줄 글자 높이에 맞춘다
-        self.favoritesLabel = _ListFormLabel(download, self.favoriteList)
+        # 옵션명 글자는 목록 첫 줄 글자 높이에 맞춘다
+        self.favoritesLabel = _ListOptionLabel(download, self.favoriteList)
         self.favoritesLabel.setObjectName("favoritesLabel")
-        self.downloadGridLayout.addWidget(self.favoritesLabel, 1, _LABEL_COLUMN, _LABEL_ALIGNMENT)
         favoritesRow.addWidget(self.favoriteList, 1)
         favoriteButtons = QVBoxLayout()
         favoriteButtons.setContentsMargins(0, 0, 0, 0)
@@ -415,65 +614,80 @@ class SettingDialog(QDialog):
             self.favoriteButtons[name] = button
         favoriteButtons.addStretch(1)
         favoritesRow.addLayout(favoriteButtons)
-        self.downloadGridLayout.addWidget(self.favoritesBox, 1, _FIELD_COLUMN)
-        self.defaultResolutionLabel = _FormLabel(download)
+        self.downloadRows.row(self.favoritesLabel, self.favoritesBox, wide=True)
+        self.newCardHeader = self.downloadRows.header("newCard")
+        self.defaultResolutionLabel = _option_label(download)
         self.defaultResolutionLabel.setObjectName("defaultResolutionLabel")
-        self.downloadGridLayout.addWidget(
-            self.defaultResolutionLabel, 2, _LABEL_COLUMN, _LABEL_ALIGNMENT
-        )
         self.defaultResolution = ChoiceCombo(download)
         self.defaultResolution.setObjectName("defaultResolution")
-        self.downloadGridLayout.addWidget(self.defaultResolution, 2, _FIELD_COLUMN)
-        _pin_rows_to_top(self.downloadGridLayout)
+        self.downloadRows.row(self.defaultResolutionLabel, self.defaultResolution)
+        self.downloadRows.end()
 
-        # ---- 화면 — 체크박스 셋(#645, 설계 §14.3). 체크박스 글이 라벨이라 두 열에 걸친다 ----
+        # ---- 화면 — 체크박스 셋(#645, 설계 §14.3), 묶음 하나라 머리글 없음. 누르는 곳은 옵션명 글자 + 상자(#673) ----
         display = self.page["display"]
-        self.displayGridLayout = _label_field_grid(display, "displayGridLayout")
+        self.displayRowStack = _RowStack(display, "displayGridLayout")
+        self.displayRows: dict[str, _CheckRow] = {}
         self.displayChecks: dict[str, QCheckBox] = {}
-        for row, key in enumerate(DISPLAY_KEYS):
-            check = QCheckBox(display)
-            check.setObjectName(key)
-            self.displayGridLayout.addWidget(check, row, _LABEL_COLUMN, 1, 2)
-            self.displayChecks[key] = check
-        _pin_rows_to_top(self.displayGridLayout)
+        for key in DISPLAY_KEYS:
+            check_row = _CheckRow(display, key)
+            self.displayRowStack.row(check_row.label, check_row.check)
+            self.displayRows[key] = check_row
+            self.displayChecks[key] = check_row.check
+        self.displayRowStack.end()
 
-        # ---- 계정 ----
+        # ---- 계정 — 머리글 없음 ----
         account = self.page["account"]
-        self.accountGridLayout = _label_field_grid(account, "accountGridLayout")
-        self.nidautLabel = _FormLabel(account)
+        self.accountRows = _RowStack(account, "accountGridLayout")
+        self.nidautLabel = _option_label(account)
         self.nidautLabel.setObjectName("nidautLabel")
-        self.accountGridLayout.addWidget(self.nidautLabel, 0, _LABEL_COLUMN, _LABEL_ALIGNMENT)
         self.nidaut = QLineEdit(account)
         self.nidaut.setObjectName("nidaut")
         self.nidaut.setClearButtonEnabled(True)
-        self.accountGridLayout.addWidget(self.nidaut, 0, _FIELD_COLUMN)
-        self.nidsesLabel = _FormLabel(account)
+        self.accountRows.row(self.nidautLabel, self.nidaut, wide=True)
+        self.nidsesLabel = _option_label(account)
         self.nidsesLabel.setObjectName("nidsesLabel")
-        self.accountGridLayout.addWidget(self.nidsesLabel, 1, _LABEL_COLUMN, _LABEL_ALIGNMENT)
         self.nidses = QLineEdit(account)
         self.nidses.setObjectName("nidses")
         self.nidses.setClearButtonEnabled(True)
-        self.accountGridLayout.addWidget(self.nidses, 1, _FIELD_COLUMN)
+        self.accountRows.row(self.nidsesLabel, self.nidses, wide=True)
         self.helpButton = QPushButton(account)
         self.helpButton.setObjectName("helpButton")
-        # 도움말 버튼은 구 폼의 라벨 자리(라벨 열)에 있었다 — 자리와 정렬을 그대로 둔다
-        self.accountGridLayout.addWidget(self.helpButton, 2, _LABEL_COLUMN, _LABEL_ALIGNMENT)
-        self.cookieSpacer = QSpacerItem(
-            0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
-        )
-        self.accountGridLayout.addItem(self.cookieSpacer, 2, _FIELD_COLUMN)
-        _pin_rows_to_top(self.accountGridLayout)
+        # 도움말 버튼은 구 폼의 라벨 자리(라벨 열)에 있었다 — 자리를 그대로 둔다
+        self.accountRows.row(self.helpButton, None)
+        self.accountRows.end()
 
-        # ---- 고급 ----
+        # ---- 고급 — 머리글 없음 ----
         advanced = self.page["advanced"]
-        self.advancedGridLayout = _label_field_grid(advanced, "advancedGridLayout")
-        self.logsFolderLabel = _FormLabel(advanced)
+        self.advancedRows = _RowStack(advanced, "advancedGridLayout")
+        self.logsFolderLabel = _option_label(advanced)
         self.logsFolderLabel.setObjectName("logsFolderLabel")
-        self.advancedGridLayout.addWidget(self.logsFolderLabel, 0, _LABEL_COLUMN, _LABEL_ALIGNMENT)
         self.logsFolder = QPushButton(advanced)
         self.logsFolder.setObjectName("logsFolder")
-        self.advancedGridLayout.addWidget(self.logsFolder, 0, _FIELD_COLUMN)
-        _pin_rows_to_top(self.advancedGridLayout)
+        self.advancedRows.row(self.logsFolderLabel, self.logsFolder)
+        self.advancedRows.end()
+
+        # 탭 안 선택 칸은 같은 폭 — 가장 넓은 선택지에 맞춘다(선택지를 채운 뒤 · 번역 뒤 다시 맞춘다). 기본 크기 규칙
+        # (AdjustToContentsOnFirstShow)은 선택지를 채우기 전에 물은 sizeHint를 들고 있어 긴 선택지가 잘린다 — 선택지가
+        # 바뀔 때마다 다시 재게 한다
+        for combo in (self.language, self.afterDownload, self.defaultResolution):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._comboWidths = [
+            _SameWidth(
+                dialog, [self.language, self.afterDownload], fixed=True, measure=_combo_width
+            ),
+            _SameWidth(dialog, [self.defaultResolution], fixed=True, measure=_combo_width),
+        ]
+        # 컨트롤 높이 32 — 선택 칸 · 입력 칸 · 경로 · 즐겨찾기 · 도움말 · 로그 폴더 버튼(대화상자 버튼은 아래)
+        for widget in (
+            self.language,
+            self.afterDownload,
+            self.defaultResolution,
+            self.nidaut,
+            self.nidses,
+        ):
+            widget.setFixedHeight(bar)
+        for button in self.pages.findChildren(QPushButton):
+            button.setFixedHeight(bar)
 
         self.settingLayout.addWidget(self.pages, 1)
 
@@ -492,7 +706,13 @@ class SettingDialog(QDialog):
         # Enter는 저장(옛 OK와 같다). 꺼져 있으면 버튼 상자가 기본 버튼으로 고르지 않으므로 직접 건다 —
         # 꺼진 기본 버튼은 Enter에 눌리지 않는다
         self.saveButton.setDefault(True)
-        self.settingLayout.addWidget(self.dialogButtonBox)
+        buttonLine = QHBoxLayout()
+        buttonLine.setContentsMargins(margin, 0, margin, 0)
+        buttonLine.addWidget(self.dialogButtonBox)
+        self.settingLayout.addLayout(buttonLine)
+        # 대화상자 버튼도 컨트롤 높이 32 · 모서리 6(#673) — 이 창 버튼에만 건다(편집 · 구간 · 확인 창은 그대로)
+        for button in self.dialogButtonBox.buttons():
+            button.setFixedHeight(bar)
 
         self.retranslateUi(dialog)
         self.dialogButtonBox.accepted.connect(dialog.accept)
@@ -548,9 +768,19 @@ class SettingDialog(QDialog):
             card_display.COMPACT_THUMBNAIL_KEY: self.tr("Smaller thumbnails"),
             card_display.ANIMATIONS_KEY: self.tr("Smooth animations"),
         }
-        for key, check in self.displayChecks.items():
-            check.setText(display_texts[key])
+        for key, check_row in self.displayRows.items():
+            check_row.setText(display_texts[key])
         self.logsFolder.setText(self.tr("Open"))
+        self.appHeader.setText(self.tr("App"))
+        self.finishHeader.setText(self.tr("When downloads finish"))
+        self.saveHeader.setText(self.tr("Save location"))
+        self.newCardHeader.setText(self.tr("Defaults for new cards"))
+        self._fitWidths()
+
+    def _fitWidths(self) -> None:
+        """탭 안 선택 칸 같은 폭 · 경로 버튼 반씩의 최소폭을 지금 글 · 선택지로 다시 맞춘다(#673)."""
+        for same in (*self._comboWidths, self._pathButtonWidth):
+            same.fit()
 
     def tabNames(self) -> dict[str, str]:
         """탭 키 → 보이는 탭 이름(번역). 영어 이름은 짧은 쪽(Download · Display)이다(#644)."""
@@ -784,6 +1014,56 @@ class SettingDialog(QDialog):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange):
             close_floats_if_left(self)
+
+    def _fitMaxWidth(self) -> None:
+        """창 최대 폭을 행 칸 상한 + 창 바깥 여백 × 2로 묶는다 — 최소폭이 더 넓으면 최소폭이다(#673).
+
+        넓은 창에서 탭 줄 · 저장 · 취소 오른쪽 끝이 행 칸 오른쪽 끝(창 폭 − 12)과 한 선에 서게 한다(오너 결정 — 설정 창을
+        넓힐 까닭이 없다). 앞으로 넓은 칸이 늘어 최소폭이 상한을 넘으면 최소폭이 이긴다 — 최대 폭이 최소폭보다
+        작으면 OS에 넘기는 최소 · 최대 크기가 서로 어긋나고 창이 내용을 자를 수 있다. 높이는 막지 않는다.
+
+        최소폭은 레이아웃이 다시 잴 때마다 바뀐다(글꼴 · 번역 · QSS) — 보일 때와 레이아웃 요청마다 다시 부른다.
+        """
+        cap = ROWS_MAX_WIDTH + 2 * theme.METRICS["outerMargin"]
+        least = max(self.minimumWidth(), self.settingLayout.totalMinimumSize().width())
+        self.setMaximumWidth(max(cap, least))
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """창 바탕 · 띠의 빈 곳을 왼쪽으로 누르면 초점을 비운다 — 입력 칸 초점도 (#673).
+
+        컨트롤이 받지 않고 넘긴 누름(꺼진 버튼 · 체크박스)도 여기로 온다 — 누른 자리가 컨트롤이면 그대로 둔다. 초점을
+        비운 뒤 Tab은 창의 첫 컨트롤에서 시작하고 Enter · Esc는 창이 그대로 받는다.
+        """
+        super().mousePressEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        focused = self.focusWidget()
+        if focused is not None and self._blankAt(event.position().toPoint()):
+            focused.clearFocus()
+
+    def _blankAt(self, spot: QPoint) -> bool:
+        """창 좌표 한 점이 빈 곳인지 — 초점을 받는 컨트롤도, 체크박스를 누르는 옵션명도 아니다.
+
+        머리글 · 옵션명 · 경로 글은 누름에 아무 일도 하지 않으므로 빈 곳이다.
+        """
+        widget = self.childAt(spot)
+        while widget is not None and widget is not self:
+            if isinstance(widget, _CheckText) or widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+                return False
+            widget = widget.parentWidget()
+        return True
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다."""
+        self._fitMaxWidth()
+        super().showEvent(event)
+
+    def event(self, event: QEvent) -> bool:
+        """레이아웃 요청을 처리한 뒤 창 최대 폭을 다시 맞춘다 — 그때 최소폭이 바뀌었을 수 있다."""
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fitMaxWidth()
+        return handled
 
     # ---- 다운로드 탭 (#646) ----
 
