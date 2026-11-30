@@ -1283,8 +1283,10 @@ class VodDownloader(QMainWindow):
         대상이 된다. 편집 중임을 카드의 상태(DownloadState)로 만들지 않는다 — 엔진의 실행
         루프는 WAITING만 종료 신호로 본다.
 
-        ``exec()``가 아니라 ``open()``으로 연다 — 창은 모달이지만 이 함수는 바로 돌아가고,
-        닫힘은 ``finished`` 시그널로 받는다.
+        ``exec()``가 아니라 application-modal로 ``show()``한다 — 창은 모달이지만 이 함수는 바로
+        돌아가고, 닫힘은 ``finished`` 시그널로 받는다. ``open()``은 쓰지 않는다 — macOS에서
+        부모 있는 window-modal 창은 sheet가 되어 열고 닫을 때마다 애니메이션이 끝날 때까지
+        호출이 돌아오지 않고, 창 폭이 요청만큼 넓어지지 않는다(#672).
         """
         if item.downloadState != DownloadState.WAITING or self._dialogOpen():
             return
@@ -1297,7 +1299,8 @@ class VodDownloader(QMainWindow):
         self.contentManager.beginSectionEdit(item)
         self.contentManager.editWaitChanged.connect(dialog.setWaitingHint)
         dialog.finished.connect(self._onSectionDialogFinished)
-        dialog.open()
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)  # sheet로 띄우지 않는다(#672)
+        dialog.show()
         viewmodel.start()
 
     def _onSectionDialogFinished(self, _result: int) -> None:
@@ -1345,7 +1348,8 @@ class VodDownloader(QMainWindow):
         self.contentManager.beginSectionEdit(item)
         self.contentManager.editWaitChanged.connect(dialog.setWaitingHint)
         dialog.finished.connect(self._onEditDialogFinished)
-        dialog.open()
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)  # sheet로 띄우지 않는다(#672)
+        dialog.show()
 
     def _onEditDialogFinished(self, _result: int) -> None:
         """카드 편집 창이 닫혔다 — 카드를 다시 다운로드 대상으로 돌리고 창을 버린다."""

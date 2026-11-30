@@ -14,6 +14,7 @@ from app.views.section_dialog import MESSAGE_ERROR, SectionEditDialog
 from app.widgets import tip_bubble
 from tests.app.gui.card_helpers import bubble_text_for, enter, leave, send_enter
 from tests.app.gui.test_card_edit_dialog import _open
+from tests.app.gui.window_switch import activate_other_window
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _apply_production_qss,
     _destroy_windows,
@@ -194,10 +195,7 @@ class TestTextTipDelay:
         qtbot.waitUntil(dialog.isActiveWindow, timeout=3000)
         send_enter(widget)
         assert tip_bubble.tip_filter().pending() is widget, "전제: 글 위젯을 기다린다"
-        other = QWidget()
-        other.resize(120, 80)
-        other.show()
-        other.activateWindow()
+        other = activate_other_window(dialog)
         try:
             qtbot.waitUntil(lambda: QApplication.activeWindow() is other, timeout=3000)
             assert tip_bubble.tip_filter().pending() is None

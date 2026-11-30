@@ -49,6 +49,7 @@ from tests.app.gui.section_reorder import (
     press_at,
     send_mouse,
 )
+from tests.app.gui.window_switch import activate_other_window
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _apply_production_qss,
     _destroy_windows,
@@ -687,10 +688,7 @@ def test_alt_moves_work_while_the_window_is_inactive(qtbot, tmp_path, basis) -> 
     dialog = _editor(qtbot, tmp_path, basis, [A, B, C])
     dialog._rows[2].startEdit.clockEdit.setFocus()
     _pump()
-    other = QWidget()
-    other.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
-    other.show()
-    other.activateWindow()
+    other = activate_other_window(dialog)
     QTest.qWaitForWindowActive(other)
     try:
         qtbot.waitUntil(lambda: not dialog.isActiveWindow(), timeout=3000)
