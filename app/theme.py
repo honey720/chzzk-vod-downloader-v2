@@ -918,7 +918,7 @@ class _DropDownComboBoxStyle(QProxyStyle):
 
     상태는 상자 자신이 낸다(설정 창 행 규칙 — 행 띠 없음, #673): 호버 색(꺼진 상자 테두리 text · 켠 상자 accentHover)은
     `check_box_colors`가 고른다 — 선택 줄 체크박스와 같은 값이다(#677). 키보드로 받은 초점(`keyFocus` — app/widgets/focus_ring.py)이면 테두리를 강조색으로, 켠
-    상자는 채움과 대비가 나는 focusOnAccent로 그린다. 선택 줄 체크박스(`SelectCheck`)는 이 스타일을 거치지 않는다.
+    상자는 채움과 대비가 나는 focusOnAccent로 그리고 호버 채움을 쓰지 않는다. 선택 줄 체크박스(`SelectCheck`)는 이 스타일을 거치지 않는다.
     """
 
     def pixelMetric(
@@ -959,6 +959,9 @@ class _DropDownComboBoxStyle(QProxyStyle):
         key_focus = widget is not None and widget.property("keyFocus") is True
         if enabled and key_focus and state & QStyle.StateFlag.State_HasFocus:
             names = dict(names, border="focusOnAccent" if checked else "accent")
+            if names["fill"] == "accentHover":
+                # 초점 테두리 ↔ 호버 채움은 다크에서 2.79로 3.0에 못 미친다 — 초점 중에는 호버 채움을 쓰지 않는다
+                names["fill"] = "accent"
         side = METRICS["selectCheckBox"]
         rect = option.rect
         box = QRectF(

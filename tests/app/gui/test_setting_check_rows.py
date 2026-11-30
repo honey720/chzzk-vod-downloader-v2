@@ -567,3 +567,52 @@ def test_tab_key_focus_leaves_the_box_inside_unchanged(
         if _pixel(after, x, yy) != _pixel(image, x, yy)
     ]
     assert changed == []
+
+
+@pytest.mark.parametrize("spot", ["text", "box"])
+def test_key_focus_border_stands_out_from_the_hovered_checked_box(
+    scheme: str, qtbot: QtBot, opened: Callable[[int], SettingDialog], spot: str
+) -> None:
+    """켠 체크박스에 키보드 초점이 있고 포인터가 오면 채움이 accent이고 테두리와 대비가 3.0 이상이어야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 켬, 실제 Tab 키로 초점, 옵션명 · 상자 가운데로 합성 이동
+    -> 안쪽 pixel = accent, 상자 왼쪽 테두리 pixel ↔ 안쪽 pixel 대비 ≥ 3.0
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    check.setChecked(True)
+    _pump()
+    with tab_reaches_all_controls():
+        _tab_to(qtbot, dialog, check)
+    target = _label(dialog, 1) if spot == "text" else check
+    QTest.mouseMove(dialog.windowHandle(), target.mapTo(dialog, target.rect().center()))
+    _pump()
+    hovered = check.underMouse() if spot == "box" else check.property("optionHover") is True
+    assert hovered, "전제: 호버"
+    image = dialog.grab().toImage()
+    left = _box_left(dialog, image, 1)
+    side = theme.METRICS["selectCheckBox"]
+    fill = _pixel(image, left + side // 2, _row_y(dialog, 1) - FILL_DROP)
+    edge = _pixel(image, left, _row_y(dialog, 1))
+    assert fill.name() == theme.current_tokens()["accent"]
+    assert theme.contrast_ratio(edge.name(), fill.name()) >= 3.0, f"{edge.name()} ↔ {fill.name()}"
+
+
+def test_hovering_a_checked_box_without_key_focus_fills_with_the_hover_accent(
+    scheme: str, opened: Callable[[int], SettingDialog]
+) -> None:
+    """키보드 초점이 없는 켠 체크박스에 포인터가 오면 채움이 accentHover여야 한다.
+
+    다크 · 라이트, 화면 탭 둘째 행 켬, 초점은 탭 칩, 상자 가운데로 합성 이동 -> 안쪽 pixel = accentHover
+    """
+    dialog = opened(0)
+    check = _checks(dialog)[1]
+    check.setChecked(True)
+    QTest.mouseMove(dialog.windowHandle(), check.mapTo(dialog, check.rect().center()))
+    _pump()
+    assert check.underMouse() and not check.hasFocus(), "전제: 호버 · 초점 없음"
+    image = dialog.grab().toImage()
+    left = _box_left(dialog, image, 1)
+    side = theme.METRICS["selectCheckBox"]
+    fill = _pixel(image, left + side // 2, _row_y(dialog, 1) - FILL_DROP)
+    assert fill.name() == theme.current_tokens()["accentHover"]
