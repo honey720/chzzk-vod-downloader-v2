@@ -54,6 +54,7 @@ from PySide6.QtCore import (
     QKeyCombination,
     QMetaObject,
     QObject,
+    QPoint,
     QSize,
     Qt,
     QTimer,
@@ -1026,6 +1027,31 @@ class SettingDialog(QDialog):
         cap = ROWS_MAX_WIDTH + 2 * theme.METRICS["outerMargin"]
         least = max(self.minimumWidth(), self.settingLayout.totalMinimumSize().width())
         self.setMaximumWidth(max(cap, least))
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """창 바탕 · 띠의 빈 곳을 왼쪽으로 누르면 초점을 비운다 — 입력 칸 초점도 (#673).
+
+        컨트롤이 받지 않고 넘긴 누름(꺼진 버튼 · 체크박스)도 여기로 온다 — 누른 자리가 컨트롤이면 그대로 둔다. 초점을
+        비운 뒤 Tab은 창의 첫 컨트롤에서 시작하고 Enter · Esc는 창이 그대로 받는다.
+        """
+        super().mousePressEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        focused = self.focusWidget()
+        if focused is not None and self._blankAt(event.position().toPoint()):
+            focused.clearFocus()
+
+    def _blankAt(self, spot: QPoint) -> bool:
+        """창 좌표 한 점이 빈 곳인지 — 초점을 받는 컨트롤도, 체크박스를 누르는 옵션명도 아니다.
+
+        머리글 · 옵션명 · 경로 글은 누름에 아무 일도 하지 않으므로 빈 곳이다.
+        """
+        widget = self.childAt(spot)
+        while widget is not None and widget is not self:
+            if isinstance(widget, _CheckText) or widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+                return False
+            widget = widget.parentWidget()
+        return True
 
     def showEvent(self, event: QShowEvent) -> None:
         """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다."""
