@@ -571,3 +571,37 @@ def test_grown_frame_stays_within_the_screen(qapp: QApplication, keeper: WindowO
     available = win.screen().availableGeometry().size()
     assert grown_frame(win, available + QSize(200, 200)).size() == available
     win.hide()
+
+
+def test_grown_frame_stays_above_the_window_minimum(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """최소 크기가 있는 창의 키운 프레임은 최소 크기보다 작아지지 않아야 한다.
+
+    200×150 창 · 최소 200×150 · 요청 (100, 200) -> 프레임 폭 그대로 · 높이 +50
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    win.setMinimumSize(200, 150)
+    frame = win.frameGeometry()
+    assert grown_frame(win, QSize(100, 200)).size() == frame.size() + QSize(0, 50)
+    win.hide()
+
+
+@pytest.mark.parametrize("state", [Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen])
+def test_growing_a_maximized_or_full_screen_window_is_left_alone(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    state: Qt.WindowState,
+) -> None:
+    """최대화 · 전체 화면 창은 키울 때 커서를 덮어도 옮기지 않아야 한다.
+
+    200×150 창(상태만 흉내 냄) · 커서 = 창 가운데 · before_resize(400×150) -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    _FakeCursor.at = win.frameGeometry().center()
+    monkeypatch.setattr(win, "windowState", lambda: state)
+    keeper.before_resize(win, QSize(200 + GROWN_BY, 150))
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
