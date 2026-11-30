@@ -201,13 +201,17 @@ def _pixel(image: QImage, x: int, y: int) -> QColor:
     return image.pixelColor(int(x * ratio), int(y * ratio))
 
 
-def _gap(colour: QColor, token: str) -> int:
-    want = QColor(theme.current_tokens()[token])
+def _apart(one: QColor, other: QColor) -> int:
+    """두 색의 세 채널 차의 합."""
     return (
-        abs(colour.red() - want.red())
-        + abs(colour.green() - want.green())
-        + abs(colour.blue() - want.blue())
+        abs(one.red() - other.red())
+        + abs(one.green() - other.green())
+        + abs(one.blue() - other.blue())
     )
+
+
+def _gap(colour: QColor, token: str) -> int:
+    return _apart(colour, QColor(theme.current_tokens()[token]))
 
 
 # ================================================================ 작은 컨트롤 · 행
@@ -336,9 +340,10 @@ def test_no_rule_lines_between_rows(opened: Callable[[str, int], SettingDialog],
 def test_group_headers_have_no_bottom_line(
     opened: Callable[[str, int], SettingDialog],
 ) -> None:
-    """묶음 머리글의 글자 없는 열이 맨 위부터 맨 아래까지 창 바탕색이어야 한다 — 위아래 어디에도 선이 없다.
+    """묶음 머리글의 네 변과 글자 없는 열이 모두 창 바탕색이어야 한다 — 어느 변에도 선이 없다.
 
-    ko, 다크, 일반 · 다운로드 머리글 넷, 오른쪽 끝 − 2 열의 모든 줄 -> #1b1c1f(정확히 같은 색)
+    ko, 다크, 일반 · 다운로드 머리글 넷, 맨 위 · 맨 아래 줄 전체와 오른쪽 끝 두 열의 모든 줄
+    -> #1b1c1f(정확히 같은 색. 왼쪽 선은 맨 위 · 맨 아래 줄의 왼쪽 끝에 걸린다)
     """
     dialog = opened("ko_KR")
     for key in HEADED_TABS:
@@ -348,9 +353,18 @@ def test_group_headers_have_no_bottom_line(
         assert headers, f"{key}: 전제 — 머리글이 있다"
         for header in headers:
             rect = _rect(header, dialog)
-            x = rect.right() - 1
-            column = {_pixel(image, x, y).name() for y in range(rect.top(), rect.bottom() + 1)}
-            assert column == {GROUND["dark"]}, f"{header.text()}: {column}"
+            rows = [
+                (x, y)
+                for y in (rect.top(), rect.bottom())
+                for x in range(rect.left(), rect.right() + 1)
+            ]
+            columns = [
+                (x, y)
+                for x in (rect.right() - 1, rect.right())
+                for y in range(rect.top(), rect.bottom() + 1)
+            ]
+            seen = {_pixel(image, x, y).name() for x, y in rows + columns}
+            assert seen == {GROUND["dark"]}, f"{header.text()}: {seen}"
 
 
 # ================================================================ 같은 폭 · 넓은 칸
@@ -478,12 +492,19 @@ def test_group_headers_are_16_px_bold(
 
 
 def _ink_left(widget: QLabel) -> int:
-    """위젯 그림에서 text 색 글자가 처음 나오는 x(위젯 좌표)."""
+    """위젯 그림에서 글자가 처음 나오는 x(위젯 좌표) — 왼쪽 위 pixel과 가장 먼 색의 반 이상 다른 첫 열.
+
+    획이 얇거나 서브픽셀로 그리면 text 색 그대로인 pixel이 없을 수 있어 색 자체를 찾지 않는다.
+    """
     image = widget.grab().toImage()
-    for x in range(widget.width()):
-        if any(_gap(_pixel(image, x, y), "text") <= SLACK for y in range(widget.height())):
-            return x
-    raise AssertionError(f"{widget.text()}: 글자가 없다")
+    ground = _pixel(image, 0, 0)
+    columns = [
+        max(_apart(_pixel(image, x, y), ground) for y in range(widget.height()))
+        for x in range(widget.width())
+    ]
+    ink = max(columns)
+    assert ink > SLACK, f"{widget.text()}: 글자가 없다"
+    return next(x for x, gap in enumerate(columns) if gap * 2 >= ink)
 
 
 def _text_origin(label: QLabel, page: QWidget) -> int:
