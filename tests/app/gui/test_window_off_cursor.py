@@ -2,9 +2,10 @@
 
 import os
 
-
 import pytest
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QEnterEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
 from tests.app.gui import window_off_cursor
@@ -14,6 +15,7 @@ from tests.app.gui.window_off_cursor import (
     covers,
     expected_frame,
     grown_frame,
+    os_hover_filter,
     spot_off_cursor,
     window_off_cursor_wanted,
 )
@@ -23,6 +25,8 @@ from tests.qt_platform import NATIVE_SWITCH
 # 테스트의 도우미는 이것을 감싸야 공용 픽스처의 감싸기와 겹치지 않는다
 ORIGINAL_SHOW = QWidget.show
 ORIGINAL_RESIZE = QWidget.resize  # `ORIGINAL_SHOW`와 같은 까닭으로 감싸기 전에 잡아 둔다
+ORIGINAL_MOVE = QWidget.move  # 위와 같다
+ORIGINAL_SET_GEOMETRY = QWidget.setGeometry  # 위와 같다
 AVAILABLE = QRect(0, 0, 1600, 900)  # 순수 함수 테스트의 작업 영역(가상 값)
 SIZE = (500, 400)  # 순수 함수 테스트의 창 크기(px)
 
@@ -621,4 +625,369 @@ def test_growing_a_maximized_or_full_screen_window_is_left_alone(
     keeper.before_resize(win, QSize(200 + GROWN_BY, 150))
     assert _FakeCursor.read == []
     assert keeper.take() == {}
+    win.hide()
+
+
+@pytest.mark.parametrize("name", ["move", "setGeometry"])
+def test_native_run_wraps_the_calls_that_place_a_window(name: str) -> None:
+    """native 실행에서만 자리를 정하는 호출이 감싸져 있어야 한다.
+
+    offscreen(스위치 없음) -> 원래 함수 그대로, native -> 감싼 함수
+    """
+    wrapped = getattr(QWidget, name).__name__ == "placed_by_caller"
+    assert wrapped is window_off_cursor_wanted(os.environ)
+
+
+def _moved_at_show(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> QWidget:
+    """도우미가 띄울 때 옮긴 200×150 창 — 자리를 정하는 호출은 이 도우미가 감싼다."""
+    monkeypatch.setattr(QWidget, "move", keeper.wrap_place(ORIGINAL_MOVE))
+    monkeypatch.setattr(QWidget, "setGeometry", keeper.wrap_place(ORIGINAL_SET_GEOMETRY))
+    _FakeCursor.at = _screen_centre(qapp)
+    win = _show(keeper, _window((200, 150)))
+    assert keeper.take() == {"moved": 1}, "전제: 띄울 때 옮겼다"
+    return win
+
+
+def _grow_over_the_cursor(keeper: WindowOffCursor, win: QWidget) -> None:
+    """커서를 창 오른쪽 `CURSOR_AWAY`에 두고 커서를 덮게 되는 크기로 키운다."""
+    frame = win.frameGeometry()
+    _FakeCursor.at = QPoint(frame.right() + CURSOR_AWAY, frame.center().y())
+    _FakeCursor.read.clear()
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+
+
+def test_the_helper_still_owns_the_spot_it_chose_through_the_wrapped_move(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`move`를 감싼 상태에서도 도우미가 옮긴 창은 커지며 커서를 덮게 되면 다시 옮겨야 한다.
+
+    200×150 창(띄울 때 감싼 move로 옮김) · 커서 = 창 오른쪽 100px · resize(400, 150) -> grow_moved 1
+    """
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    _grow_over_the_cursor(keeper, win)
+    assert keeper.take() == {"grow_moved": 1}
+    win.hide()
+
+
+def test_a_window_the_test_put_back_where_the_helper_put_it_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """테스트가 창을 다른 데로 옮겼다가 도우미가 고른 좌표로 되돌리면 키울 때 옮기지 않아야 한다 (#681).
+
+    200×150 창(띄울 때 옮김) · move(120, 90) · move(도우미 자리) · 커서 = 창 오른쪽 100px · resize(400, 150)
+    -> pos() 그대로 · 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    spot = win.pos()
+    win.move(120, 90)
+    win.move(spot)
+    QApplication.processEvents()
+    _grow_over_the_cursor(keeper, win)
+    assert win.pos() == spot
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+def test_a_window_whose_geometry_the_test_set_is_left_alone(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """테스트가 `setGeometry`로 도우미 자리 그대로를 다시 정한 창은 키울 때 옮기지 않아야 한다 (#681).
+
+    200×150 창(띄울 때 옮김) · setGeometry(지금 geometry) · 커서 = 창 오른쪽 100px · resize(400, 150)
+    -> 커서를 읽지 않음 · 센 것 없음
+    """
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    win.setGeometry(win.geometry())
+    QApplication.processEvents()
+    _grow_over_the_cursor(keeper, win)
+    assert _FakeCursor.read == []
+    assert keeper.take() == {}
+    win.hide()
+
+
+@pytest.mark.parametrize("axis", ["width", "height"])
+def test_grown_frame_is_not_cut_below_a_minimum_larger_than_the_screen(
+    qapp: QApplication, keeper: WindowOffCursor, axis: str
+) -> None:
+    """최소 크기가 작업 영역보다 큰 창의 키운 프레임은 최소 크기에 프레임 여백을 더한 것이어야 한다 (#681).
+
+    200×150 창 · 한 축의 최소 = 작업 영역 + 100 · 요청 = 그 최소 -> 그 축 프레임 = 최소 + 여백, 다른 축 그대로
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry().size()
+    frame = win.frameGeometry().size()
+    margins = frame - win.size()
+    wide = axis == "width"
+    least = QSize(available.width() + 100, 150) if wide else QSize(200, available.height() + 100)
+    win.hide()  # 보이는 창은 최소 크기를 걸 때 바로 커진다 — 키우기 전 크기로 잰다
+    win.setMinimumSize(least)
+    assert grown_frame(win, least).size() == least + margins
+
+
+@pytest.mark.parametrize("axis", ["width", "height"])
+def test_a_window_with_a_minimum_larger_than_the_screen_has_no_room_to_grow(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch, axis: str
+) -> None:
+    """최소 크기가 작업 영역보다 큰 창은 커지며 커서를 덮어도 옮기지 않고 grow_no_room으로 세어야 한다 (#681).
+
+    200×150 창(최소 크기만 흉내 냄 — 한 축 = 작업 영역 + 100) · 커서 = 작업 영역 가운데 · 최소 크기로 키움
+    -> 자리를 정하지 않음 · grow_no_room 1
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry()
+    wide = axis == "width"
+    least = QSize(available.width() + 100, 150) if wide else QSize(200, available.height() + 100)
+    monkeypatch.setattr(win, "minimumSize", lambda: least)
+    # 커지는 축 쪽에 커서를 둔다 — 그 축으로 커지면 커서를 덮는다
+    frame = win.frameGeometry()
+    beside = QPoint(frame.center().x(), frame.bottom() + CURSOR_AWAY)
+    _FakeCursor.at = QPoint(frame.right() + CURSOR_AWAY, frame.center().y()) if wide else beside
+    keeper.before_resize(win, least)
+    assert not win.testAttribute(Qt.WidgetAttribute.WA_Moved)
+    assert keeper.take() == {"grow_no_room": 1}
+    win.hide()
+
+
+class _OsEvent(QEnterEvent):
+    """OS가 보낸 것처럼 `spontaneous()`가 참인 Enter — Python에서는 그 표시를 세울 길이 없다."""
+
+    def __init__(self) -> None:
+        super().__init__(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5))
+
+    def spontaneous(self) -> bool:
+        """늘 참."""
+        return True
+
+
+class _OsPlain(QEvent):
+    """`spontaneous()`가 참인 다른 종류의 이벤트."""
+
+    def spontaneous(self) -> bool:
+        """늘 참."""
+        return True
+
+
+class _Seen(QObject):
+    """`QWindow`에 닿은 이벤트 종류를 적는다 — 먼저 걸어 두면 뒤에 건 필터가 버린 것은 적히지 않는다."""
+
+    def __init__(self, parent: QObject) -> None:
+        super().__init__(parent)
+        self.kinds: list[QEvent.Type] = []
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt 이름
+        """종류를 적고, 위젯까지 가지 않게 Enter · Leave는 여기서 멈춘다."""
+        self.kinds.append(event.type())
+        return event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.User)
+
+
+def _os_events() -> list[QEvent]:
+    return [_OsEvent(), _OsPlain(QEvent.Type.Leave)]
+
+
+def _seen_by(win: QWidget, events: list[QEvent]) -> list[QEvent.Type]:
+    """`win`의 `QWindow`에 `events`를 보내고, 걸린 필터를 지나온 종류를 돌려준다."""
+    handle = win.windowHandle()
+    seen = handle.property("_seen")
+    seen.kinds.clear()
+    for event in events:
+        QApplication.sendEvent(handle, event)
+    return list(seen.kinds)
+
+
+def _watched(win: QWidget) -> QWidget:
+    """이벤트를 적는 필터를 먼저 건다."""
+    handle = win.windowHandle()
+    seen = _Seen(handle)
+    handle.installEventFilter(seen)
+    handle.setProperty("_seen", seen)
+    return win
+
+
+BOTH = [QEvent.Type.Enter, QEvent.Type.Leave]
+
+
+def _no_room_window(qapp: QApplication, keeper: WindowOffCursor) -> QWidget:
+    """키우다 자리가 없어 그대로 둔 보이는 창 — 이벤트를 적는 필터를 먼저 걸어 둔다."""
+    win = _watched(_shown_left_of_the_cursor(qapp, keeper))
+    assert _seen_by(win, _os_events()) == BOTH, "전제: 키우기 전에는 거르지 않는다"
+    available = win.screen().availableGeometry()
+    _FakeCursor.at = available.center()
+    _resize(keeper, win, available.width() - CURSOR_GAP, available.height() - CURSOR_GAP)
+    assert keeper.take() == {"grow_no_room": 1}, "전제: 자리가 없다"
+    return win
+
+
+def test_a_growing_window_with_no_room_drops_os_enter_and_leave(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키우다 자리가 없던 창은 OS가 보낸 Enter · Leave를 버려야 한다 (#681).
+
+    grow_no_room 창의 QWindow에 자발적 Enter · Leave -> 닿은 것 없음
+    """
+    win = _no_room_window(qapp, keeper)
+    assert _seen_by(win, _os_events()) == []
+    win.hide()
+
+
+def test_the_filter_is_in_place_before_the_window_grows(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """자리가 없는 창은 원래 `resize`가 불릴 때 이미 OS Enter · Leave를 버려야 한다 (#681).
+
+    grow_no_room이 될 창을 감싼 resize로 키움 -> 원래 resize 안에서 보낸 자발적 Enter · Leave가 닿지 않음
+    """
+    win = _watched(_shown_left_of_the_cursor(qapp, keeper))
+    available = win.screen().availableGeometry()
+    _FakeCursor.at = available.center()
+    during: list[list[QEvent.Type]] = []
+
+    def resize(widget: QWidget, *args: int) -> None:
+        during.append(_seen_by(widget, _os_events()))
+        ORIGINAL_RESIZE(widget, *args)
+
+    keeper.wrap_resize(resize)(win, available.width() - CURSOR_GAP, available.height() - CURSOR_GAP)
+    assert keeper.take() == {"grow_no_room": 1}, "전제: 자리가 없다"
+    assert during == [[]]
+    win.hide()
+
+
+def test_a_no_room_window_passes_events_not_from_the_os(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키우다 자리가 없던 창도 자발적이 아닌 Enter · Leave는 받아야 한다 (#681).
+
+    grow_no_room 창의 QWindow에 sendEvent(Enter · Leave) -> 둘 다 닿음
+    """
+    win = _no_room_window(qapp, keeper)
+    point = QPointF(5, 5)
+    events = [QEnterEvent(point, point, point), QEvent(QEvent.Type.Leave)]
+    assert _seen_by(win, events) == BOTH
+    win.hide()
+
+
+def test_a_no_room_window_passes_other_os_events(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키우다 자리가 없던 창도 Enter · Leave가 아닌 자발적 이벤트는 받아야 한다 (#681).
+
+    grow_no_room 창의 QWindow에 자발적 User 이벤트 -> 닿음
+    """
+    win = _no_room_window(qapp, keeper)
+    assert _seen_by(win, [_OsPlain(QEvent.Type.User)]) == [QEvent.Type.User]
+    win.hide()
+
+
+def test_a_no_room_window_still_hovers_by_synthetic_moves(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키우다 자리가 없던 창도 합성 이동으로 자식 위젯의 hover가 켜지고 꺼져야 한다 (#681).
+
+    grow_no_room 창 · 자식 (20, 20) 50×40 -> 창 경로 이동(자식 가운데) underMouse, 이동(120, 120) 아님
+    """
+    win = _no_room_window(qapp, keeper)
+    child = QWidget(win)
+    child.setGeometry(20, 20, 50, 40)
+    ORIGINAL_SHOW(child)
+    QApplication.processEvents()
+    QTest.mouseMove(win.windowHandle(), QPoint(45, 40))
+    assert child.underMouse()
+    QTest.mouseMove(win.windowHandle(), QPoint(120, 120))
+    assert not child.underMouse()
+    win.hide()
+
+
+def test_only_the_window_with_no_room_is_filtered(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """자리가 없던 창이 있어도 다른 창은 OS Enter · Leave를 받아야 한다 (#681).
+
+    grow_no_room 창 하나 · 도우미가 다루지 않은 창 하나 -> 뒤 창에 자발적 Enter · Leave가 둘 다 닿음
+    """
+    win = _no_room_window(qapp, keeper)
+    other = _window()
+    ORIGINAL_SHOW(other)
+    QApplication.processEvents()
+    assert _seen_by(_watched(other), _os_events()) == BOTH
+    other.hide()
+    win.hide()
+
+
+def test_a_growing_window_moved_off_the_cursor_is_not_filtered(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """커서를 덮게 커지지만 자리가 있어 옮긴 창은 OS Enter · Leave를 받아야 한다 (#681).
+
+    200×150 창 · 커서 = 창 오른쪽 100px · resize(400, 150) -> grow_moved 1 · 자발적 Enter · Leave가 둘 다 닿음
+    """
+    win = _watched(_shown_left_of_the_cursor(qapp, keeper))
+    _resize(keeper, win, 200 + GROWN_BY, 150)
+    assert keeper.take() == {"grow_moved": 1}
+    assert _seen_by(win, _os_events()) == BOTH
+    win.hide()
+
+
+def test_a_window_growing_away_from_the_cursor_is_not_filtered(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """커져도 커서를 덮지 않는 창은 OS Enter · Leave를 받아야 한다 (#681).
+
+    200×150 창 · 커서 = 창 오른쪽 100px · resize(210, 200) -> 센 것 없음 · 자발적 Enter · Leave가 둘 다 닿음
+    """
+    win = _watched(_shown_left_of_the_cursor(qapp, keeper))
+    _resize(keeper, win, 210, 200)
+    assert keeper.take() == {}
+    assert _seen_by(win, _os_events()) == BOTH
+    win.hide()
+
+
+def test_a_window_with_no_room_at_first_show_is_not_filtered(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """처음 띄울 때 자리가 없던 창은 키우기 전에는 OS Enter · Leave를 받아야 한다 (#681).
+
+    창 = 작업 영역에서 `CURSOR_GAP`씩 뺀 크기 · 커서 = 작업 영역 가운데 -> no_room 1 · 둘 다 닿음
+    """
+    available = qapp.primaryScreen().availableGeometry()
+    win = _window((available.width() - CURSOR_GAP, available.height() - CURSOR_GAP))
+    _FakeCursor.at = available.center()
+    _watched(_show(keeper, win))
+    assert keeper.take() == {"no_room": 1}, "전제: 자리가 없다"
+    assert _seen_by(win, _os_events()) == BOTH
+    win.hide()
+
+
+def test_a_window_that_stops_covering_the_cursor_is_no_longer_filtered(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """자리가 없던 창이 뒤에 커서를 덮지 않게 커지면 OS Enter · Leave를 다시 받아야 한다 (#681).
+
+    grow_no_room 창 · 커서를 작업 영역 밖으로 · 5px 더 키움 -> 필터 없음 · 자발적 Enter · Leave가 둘 다 닿음
+    """
+    win = _no_room_window(qapp, keeper)
+    _FakeCursor.at = QPoint(-9999, -9999)
+    _resize(keeper, win, win.width() + 5, win.height())
+    assert os_hover_filter(win.windowHandle()) is None
+    assert _seen_by(win, _os_events()) == BOTH
+    win.hide()
+
+
+def test_a_window_that_grows_twice_with_no_room_keeps_one_filter(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """자리가 없는 채로 두 번 커진 창은 필터를 하나만 두고, 덮지 않게 되면 남는 것이 없어야 한다 (#681).
+
+    grow_no_room 창을 5px 더 키움 -> 같은 필터. 커서를 밖으로 하고 5px 더 -> 자발적 Enter · Leave가 둘 다 닿음
+    """
+    win = _no_room_window(qapp, keeper)
+    first = os_hover_filter(win.windowHandle())
+    assert first is not None
+    _resize(keeper, win, win.width() + 5, win.height())
+    assert keeper.take() == {"grow_no_room": 1}, "전제: 또 자리가 없다"
+    assert os_hover_filter(win.windowHandle()) is first
+    _FakeCursor.at = QPoint(-9999, -9999)
+    _resize(keeper, win, win.width() + 5, win.height())
+    assert _seen_by(win, _os_events()) == BOTH
     win.hide()
