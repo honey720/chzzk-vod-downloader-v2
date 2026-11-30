@@ -993,3 +993,28 @@ def test_a_window_that_grows_twice_with_no_room_keeps_one_filter(
     _resize(keeper, win, win.width() + 5, win.height())
     assert _seen_by(win, _os_events()) == BOTH
     win.hide()
+
+
+@pytest.mark.parametrize(("away", "expected"), [(True, BOTH), (False, [])], ids=["off", "on"])
+@pytest.mark.parametrize("name", ["move", "setGeometry"])
+def test_placing_a_no_room_window_drops_the_filter_only_off_the_cursor(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    name: str,
+    away: bool,
+    expected: list[QEvent.Type],
+) -> None:
+    """자리가 없던 창을 테스트가 커서를 덮지 않게 옮기면 필터를 떼고, 여전히 덮으면 두어야 한다 (#681).
+
+    grow_no_room 창 · 감싼 move · setGeometry로 (5, 5)에 둠 · 커서 = 작업 영역 밖이면 자발적 Enter · Leave가
+    둘 다 닿음, 창 가운데면 닿지 않음
+    """
+    win = _no_room_window(qapp, keeper)
+    if away:
+        _FakeCursor.at = QPoint(-9999, -9999)
+    if name == "move":
+        keeper.wrap_place(ORIGINAL_MOVE)(win, 5, 5)
+    else:
+        keeper.wrap_place(ORIGINAL_SET_GEOMETRY)(win, QRect(QPoint(5, 5), win.size()))
+    assert _seen_by(win, _os_events()) == expected
+    win.hide()

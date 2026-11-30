@@ -238,13 +238,18 @@ class WindowOffCursor:
     def wrap_place(self, place: Callable[..., Any]) -> Callable[..., Any]:
         """원래 `move`(또는 `setGeometry`) 앞에서 도우미가 옮긴 자리라는 표시를 지우는 함수를 돌려준다.
 
-        도우미도 `move`로 옮기지만 표시는 옮긴 뒤에 달아 남는다.
+        도우미도 `move`로 옮기지만 표시는 옮긴 뒤에 달아 남는다. OS Enter · Leave를 버리던 창이 커서를 덮지 않는
+        자리로 가면 필터도 뗀다 — 자리를 정한 창은 뒤에 커져도 보지 않아 그때는 뗄 수 없다.
         """
 
         def placed_by_caller(widget: QWidget, *args: Any) -> Any:
             if widget.property(SPOT_PROPERTY) is not None:
                 widget.setProperty(SPOT_PROPERTY, None)
-            return place(widget, *args)
+            result = place(widget, *args)
+            handle = widget.windowHandle()
+            if handle is not None and os_hover_filter(handle) is not None:
+                _drop_os_hover(widget, covers(widget.frameGeometry(), QCursor.pos()))
+            return result
 
         return placed_by_caller
 
