@@ -13,6 +13,7 @@ from app.widgets.eliding_label import PathLabel
 from app.widgets.favorite_list import NO_SELECTION, FavoriteList
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
+from app.widgets.overlay_scrollbar import OverlayScrollBar
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
 from PySide6.QtWidgets import (
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpacerItem,
     QStackedWidget,
@@ -43,6 +45,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QEnterEvent,
     QDesktopServices,
+    QFocusEvent,
     QGuiApplication,
     QKeySequence,
     QMouseEvent,
@@ -52,6 +55,7 @@ from PySide6.QtGui import (
 from PySide6.QtCore import (
     QEvent,
     QKeyCombination,
+    QMargins,
     QMetaObject,
     QObject,
     QPoint,
@@ -69,6 +73,10 @@ GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없
 ROWS_MAX_WIDTH = 560  # 행 칸 최대 폭(px, 띠 좌우 여백 제외) — 창 최대 폭 = 이 값 + 24(#673)
 # 560 안에 가장 넓을 칸 줄(템플릿 칩, en 542 추정)이 든다
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
+MIN_ROWS = 3  # 창 최소 높이에서 탭 쪽이 보이는 한 줄 행 수(#676). 화면 · 계정 · 고급 탭이 스크롤 없이 다 보인다
+# 키보드 초점이 온 위젯을 보이게 굴릴 때 위아래 여유(px, QScrollArea 기본값). 컨트롤 32 + 여유 둘 = 132는 MIN_ROWS
+# 행(144) 안에 든다
+FOCUS_MARGIN = 50
 _LABEL_COLUMN = 0  # 행 격자의 옵션명 열
 _FIELD_COLUMN = 1  # 행 격자의 칸 열
 _UNLIMITED = 16777215  # 위젯 최대 크기의 기본값(Qt QWIDGETSIZE_MAX — PySide6에 이름이 없다)
@@ -449,6 +457,83 @@ class _RowStack:
         self._bandTop = None
 
 
+class _PageScroll(QScrollArea):
+    """탭 쪽 하나를 담는 세로 스크롤 영역 — 탭 줄 · 저장 · 취소는 이 밖에 있어 굴러가지 않는다 (#676).
+
+    탭마다 하나라 쪽이 뷰포트보다 높은 탭만 굴러가고, 굴린 자리도 탭마다 남는다. 최소폭은 쪽의 최소폭이라 가로로
+    굴러가지 않고, 최소 높이는 한 줄 행 `MIN_ROWS`개라 창 최소 높이가 가장 높은 탭을 따라가지 않는다. 바라는 크기는
+    쪽 그대로다. 쪽의 레이아웃이 다시 잴 때마다 쪽 묶음(`QStackedWidget`)에 알린다 — 스크롤 영역은 쪽이 커져도 창
+    레이아웃에 알리지 않는다.
+
+    스크롤바는 카드 목록과 같은 오버레이다. 막대 자리(`zone`)는 창 바깥 여백 12라 칸 열 오른쪽 끝 컨트롤과 겹치지
+    않고, 띠는 막대 아래로 창 오른쪽 끝까지 간다.
+
+    키보드(Tab · 단축키)로 초점이 온 컨트롤이 가려져 있으면 보이게 굴린다. 마우스로 온 초점은 굴리지 않는다 — 누르는
+    동안 자리가 움직이지 않게 한다. 영역 자신은 초점을 받지 않는다 — 빈 곳 누름이 초점을 비우고(#673) Tab이 영역에
+    멈추지 않는다.
+    """
+
+    _KEY_REASONS = (
+        Qt.FocusReason.TabFocusReason,
+        Qt.FocusReason.BacktabFocusReason,
+        Qt.FocusReason.ShortcutFocusReason,
+    )
+
+    def __init__(self, parent: QWidget, page: QWidget, object_name: str) -> None:
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setWidget(page)
+        self.overlayBar = OverlayScrollBar(
+            self,
+            theme.METRICS["outerMargin"],
+            theme.METRICS["overlayBarThin"],
+            theme.METRICS["overlayBarThick"],
+            lambda: card_display.current().animations,
+        )
+
+    def watchFocus(self) -> None:
+        """쪽 안 컨트롤에 초점 필터를 건다 — 컨트롤을 다 만든 뒤 한 번."""
+        for widget in self.widget().findChildren(QWidget):
+            if widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+                widget.installEventFilter(self)
+
+    def minimumSizeHint(self) -> QSize:
+        row = theme.METRICS["barControl"] + 2 * ROW_PAD
+        return QSize(self.widget().minimumSizeHint().width(), MIN_ROWS * row)
+
+    def sizeHint(self) -> QSize:
+        return self.widget().sizeHint()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        handled = super().eventFilter(watched, event)
+        if event.type() == QEvent.Type.LayoutRequest and watched is self.widget():
+            self.updateGeometry()
+            self.parentWidget().updateGeometry()
+        elif isinstance(event, QFocusEvent) and event.gotFocus():
+            if event.reason() in self._KEY_REASONS:
+                self.reveal(watched)
+        return handled
+
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        """Tab으로 초점을 옮긴 뒤 보일 자리를 다시 맞춘다 — Qt는 목록이 뷰포트보다 높으면 가운데만 보인다."""
+        moved = super().focusNextPrevChild(forward)
+        focused = QApplication.focusWidget()
+        if moved and focused is not None and self.isAncestorOf(focused):
+            self.reveal(focused)
+        return moved
+
+    def reveal(self, widget: QWidget) -> None:
+        """그 위젯이 뷰포트 안에 다 들어오게 굴린다 — 즐겨찾기 목록은 고른 줄이 보이게 한다."""
+        if isinstance(widget, FavoriteList) and widget.selected() != NO_SELECTION:
+            self.ensureWidgetVisible(widget.row(widget.selected()), 0, FOCUS_MARGIN)
+            return
+        self.ensureWidgetVisible(widget, 0, FOCUS_MARGIN)
+
+
 class SettingDialog(QDialog):
     """설정 창 — 탭 다섯 · 바뀐 값이 있을 때만 켜지는 저장 · 늘 켜진 취소 · 닫기 확인 (#644).
 
@@ -479,6 +564,8 @@ class SettingDialog(QDialog):
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
         )
+
+        self._opened = False  # 한 번이라도 보였는지 — 여는 높이는 처음 한 번만 정한다(#676)
 
         self.setupUi(self)
         self.setupDynamicUi()
@@ -529,11 +616,14 @@ class SettingDialog(QDialog):
         self.pages = QStackedWidget(dialog)
         self.pages.setObjectName("settingsPages")
         self.page: dict[str, QWidget] = {}
+        self.pageScroll: dict[str, _PageScroll] = {}  # 탭 키 → 그 쪽을 담은 스크롤 영역(#676)
         for key in TAB_KEYS:
-            page = QWidget(self.pages)
+            page = QWidget()
             page.setObjectName(f"{key}Page")
-            self.pages.addWidget(page)
+            scroll = _PageScroll(self.pages, page, f"{key}Scroll")
+            self.pages.addWidget(scroll)
             self.page[key] = page
+            self.pageScroll[key] = scroll
 
         # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 띠 안의 행(옵션명 | 칸). 작은 컨트롤은 칸 열 오른쪽 끝 ----
         bar = theme.METRICS["barControl"]
@@ -689,6 +779,8 @@ class SettingDialog(QDialog):
         for button in self.pages.findChildren(QPushButton):
             button.setFixedHeight(bar)
 
+        for scroll in self.pageScroll.values():
+            scroll.watchFocus()
         self.settingLayout.addWidget(self.pages, 1)
 
         # ---- 저장 / 취소 ----
@@ -885,6 +977,7 @@ class SettingDialog(QDialog):
         buttons["favoriteDown"].clicked.connect(lambda: self.moveFavorite(1))
         buttons["favoriteRemove"].clicked.connect(self.removeFavorite)
         self.favoriteList.selectionChanged.connect(self._refreshFavoriteButtons)
+        self.favoriteList.selectionChanged.connect(self._revealFavorite)
         # 바뀐 값 비교(_initial)는 이 뒤에 생긴다 — 저장 켜짐은 맞추지 않고 목록 · 버튼만 그린다
         self.favoriteList.setEntries(self._favorites, 0)
         self._refreshFavoriteButtons()
@@ -1053,9 +1146,29 @@ class SettingDialog(QDialog):
             widget = widget.parentWidget()
         return True
 
+    def _fitOpeningHeight(self) -> None:
+        """처음 보일 때 창 높이를 가장 높은 탭이 다 보이는 높이로 — 화면 작업 영역을 넘으면 거기까지 (#676).
+
+        창 최소 높이가 가장 높은 탭을 따라가지 않으므로 여는 높이는 따로 정한다. 제목 표시줄 · 테두리 높이는 OS가
+        알려 준 값을 쓰고, 보이기 전에 알려 주지 않는 플랫폼이면 스타일의 제목 표시줄 높이로 대신한다.
+        """
+        for widget in self.pages.findChildren(QWidget):
+            widget.ensurePolished()
+            widget.updateGeometry()
+        handle = self.windowHandle()
+        margins = handle.frameMargins() if handle is not None else QMargins()
+        frame = margins.top() + margins.bottom()
+        if not frame:
+            frame = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
+        room = self.screen().availableGeometry().height() - frame
+        self.resize(self.width(), min(self.settingLayout.totalSizeHint().height(), room))
+
     def showEvent(self, event: QShowEvent) -> None:
-        """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다."""
+        """보이기 직전에 창 최대 폭을 다시 맞춘다 — 레이아웃이 처음 최소폭을 정한 뒤다. 처음이면 여는 높이도 정한다."""
         self._fitMaxWidth()
+        if not self._opened:
+            self._opened = True
+            self._fitOpeningHeight()
         super().showEvent(event)
 
     def event(self, event: QEvent) -> bool:
@@ -1113,6 +1226,12 @@ class SettingDialog(QDialog):
         buttons["favoriteRemove"].setEnabled(chosen)
         buttons["favoriteUp"].setEnabled(chosen and index > 0)
         buttons["favoriteDown"].setEnabled(chosen and index < len(self._favorites) - 1)
+
+    def _revealFavorite(self) -> None:
+        """목록에 초점이 있을 때 고른 줄이 가려져 있으면 보이게 굴린다 — 화살표로 줄을 옮길 때 (#676)."""
+        if self.favoriteList.hasFocus() and self.favoriteList.selected() != NO_SELECTION:
+            row = self.favoriteList.row(self.favoriteList.selected())
+            self.pageScroll["download"].ensureWidgetVisible(row, 0, 0)
 
     def _askFavoriteName(self, title: str, path: str, name: str) -> str | None:
         """작은 창에서 별칭을 받는다(헤더 메뉴의 즐겨찾기 더하기와 같은 꼴). 취소면 None."""

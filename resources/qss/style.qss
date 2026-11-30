@@ -403,6 +403,20 @@ QDialog#SettingDialog {
     background-color: @settingsBg;
 }
 
+/* 탭 쪽 스크롤 영역(#676) — 뷰포트는 `QScrollArea` 규칙이 안 칠해(위 카드 목록과 같은 이유) 창 바탕색을 건다 */
+QStackedWidget#settingsPages QScrollArea {
+    background-color: @settingsBg;
+    border: none;
+}
+
+QStackedWidget#settingsPages QScrollArea > QWidget#qt_scrollarea_viewport {
+    background-color: @settingsBg;
+}
+
+QStackedWidget#settingsPages QScrollArea > QWidget > QWidget {
+    background-color: transparent;
+}
+
 QStackedWidget#settingsPages QLabel#settingsGroupHeader {
     background-color: transparent;
     color: @text;
