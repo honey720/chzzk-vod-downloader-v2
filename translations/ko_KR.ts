@@ -715,6 +715,18 @@ Check your connection and cookies, then open this window again.</source>
         <translation>새 카드 기본값</translation>
     </message>
     <message>
+        <source>Cards</source>
+        <translation>카드</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>쿠키</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>로그</translation>
+    </message>
+    <message>
         <source>General</source>
         <translation>일반</translation>
     </message>

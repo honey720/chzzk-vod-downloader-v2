@@ -316,7 +316,7 @@ def _in_settings(window: VodDownloader, act: Callable[[SettingDialog], None]) ->
 
 
 def _pick(dialog: SettingDialog, choice: str) -> None:
-    dialog.showTab(2)  # 화면 탭
+    dialog.showTab(0)  # 일반 탭
     assert dialog.theme.isVisible(), "전제 — 테마 칸이 보인다"
     dialog.theme.setCurrentIndex(dialog.theme.findData(choice))
 
@@ -334,21 +334,22 @@ def _save(choice: str) -> Callable[[SettingDialog], None]:
 
 
 class TestSettingWindow:
-    def test_the_row_is_first_and_holds_three_choices(
+    def test_the_row_follows_language_and_holds_three_choices(
         self, started: Callable[[str], None], qtbot: QtBot
     ) -> None:
-        """테마 칸이 화면 탭 맨 위이고 선택지 셋이 시스템 · 다크 · 라이트 차례여야 한다.
+        """테마 칸이 일반 탭의 언어와 애니메이션 사이이고 선택지 셋이 시스템 · 다크 · 라이트 차례여야 한다.
 
-        설정 행 light -> 라벨 · 칸이 첫 체크박스보다 위, 값 [system, dark, light], 고른 값 light
+        설정 행 light -> 칸이 언어보다 아래 · 애니메이션보다 위, 값 [system, dark, light], 고른 값 light
         """
         started("light")
         dialog = SettingDialog()
         dialog.show()
-        dialog.showTab(2)
+        dialog.showTab(0)  # 일반 탭
         QApplication.processEvents()
         assert dialog.themeLabel.isVisible() and dialog.theme.isVisible()
-        first = next(iter(dialog.displayChecks.values()))
-        assert dialog.theme.geometry().bottom() < first.geometry().top()
+        assert dialog.language.isVisible() and dialog.animations.isVisible()
+        assert dialog.language.geometry().bottom() < dialog.theme.geometry().top()
+        assert dialog.theme.geometry().bottom() < dialog.animations.geometry().top()
         assert [dialog.theme.itemData(n) for n in range(dialog.theme.count())] == [
             "system",
             "dark",

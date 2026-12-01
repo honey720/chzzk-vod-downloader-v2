@@ -12,7 +12,7 @@ from typing import Never
 import pytest
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPixmap
-from PySide6.QtWidgets import QApplication, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox
 from pytestqt.qtbot import QtBot
 
 import app.system.motion_preference as motion_preference
@@ -147,11 +147,13 @@ def _save_in_settings(
 
 
 def _toggle(key: str) -> Callable[[SettingDialog], None]:
-    """화면 탭에서 그 키의 체크박스를 누르는 동작."""
+    """그 키의 체크박스가 있는 탭을 열고 누르는 동작 — 애니메이션은 일반 탭, 나머지는 화면 탭(#649)."""
 
     def change(dialog: SettingDialog) -> None:
-        dialog.showTab(2)  # 화면 탭
-        dialog.displayChecks[key].click()
+        dialog.showTab(0 if key == card_display.ANIMATIONS_KEY else 2)  # 일반 · 화면 탭
+        check = dialog.findChild(QCheckBox, key)
+        assert check.isVisible(), f"전제 — {key} 체크박스가 보인다"
+        check.click()
 
     return change
 
@@ -377,7 +379,7 @@ def test_opening_the_setting_dialog_keeps_the_os_value_on_the_cards(
     monkeypatch.setattr(motion_preference, "system_animations", lambda: False)
     dialog = SettingDialog()
     qtbot.addWidget(dialog)
-    assert dialog.displayChecks[card_display.ANIMATIONS_KEY].isChecked() is False, "전제: OS 끔"
+    assert dialog.animations.isChecked() is False, "전제: OS 끔"
     dialog.reject()
     assert card_display.current().animations is True, "전제: 창을 열고 닫아도 카드는 그대로"
     _activate_app()
@@ -401,14 +403,14 @@ def test_reactivating_the_app_keeps_the_chosen_value(
 def test_the_animations_check_shows_the_os_value_without_a_row(
     qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """animations 행이 없으면 화면 탭 애니메이션 체크박스의 처음 값은 OS 값이어야 한다.
+    """animations 행이 없으면 일반 탭 애니메이션 체크박스의 처음 값은 OS 값이어야 한다.
 
     행 없음, OS 끔 -> 체크 안 됨, 손대지 않고 저장 칸 값에 바뀐 키 없음
     """
     monkeypatch.setattr(motion_preference, "system_animations", lambda: False)
     dialog = SettingDialog()
     qtbot.addWidget(dialog)
-    assert dialog.displayChecks[card_display.ANIMATIONS_KEY].isChecked() is False
+    assert dialog.animations.isChecked() is False
     assert dialog.changes() == {}
 
 

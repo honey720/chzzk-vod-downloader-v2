@@ -716,6 +716,18 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Defaults for new cards</translation>
     </message>
     <message>
+        <source>Cards</source>
+        <translation>Cards</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>Cookies</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>Logs</translation>
+    </message>
+    <message>
         <source>General</source>
         <translation>General</translation>
     </message>
