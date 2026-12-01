@@ -66,6 +66,9 @@ SECTION_FIELDS = (
     "section_unfit",
     "section_bytes",
 )
+NAME_MIN_WIDTH = (
+    160  # 파일명 칸 최소폭(px) — 앞뒤 글이 길어도 칸에 글이 보이게(URL 칸과 같은 값, #648)
+)
 DIALOG_WIDTH = 520  # 창 폭(px) — 프로토 카드 편집 창 값에서 시작(설계 §12.3 — 크기는 정하는 중)
 
 
@@ -142,6 +145,7 @@ class CardEditDialog(QDialog):
 
         self.nameEdit = QLineEdit(item.title, self)
         self.nameEdit.setObjectName("cardEditName")
+        self.nameEdit.setMinimumWidth(NAME_MIN_WIDTH)
         self.nameEdit.setCursorPosition(0)  # 열 때 이름의 처음이 보이게
         # 긴 채널명 등이 들어간 앞뒤 글은 줄인다 — 창 최소폭을 늘리지 않고 잘렸을 때만 전문 툴팁을 단다(#648)
         self.headLabel = ElidingLabel(

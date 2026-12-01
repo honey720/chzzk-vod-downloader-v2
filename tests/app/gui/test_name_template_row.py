@@ -547,7 +547,7 @@ def test_long_channel_does_not_widen_the_edit_dialog(
 ) -> None:
     """앞뒤 글이 길면 말줄임되고 창 최소폭이 기본 템플릿일 때와 같아야 한다.
 
-    채널 180글자 · "{channel} {title} {channel}" -> 최소폭 그대로, 앞뒤 글 말줄임, 칸 폭 > 0
+    채널 180글자 · "{channel} {title} {channel}" -> 최소폭 그대로, 앞뒤 글 말줄임, 칸 폭 ≥ 160
     """
     item = _make_item(str(tmp_path))
     win = open_window()
@@ -562,4 +562,4 @@ def test_long_channel_does_not_widen_the_edit_dialog(
     dialog = _open_edit(win, item)
     assert dialog.minimumWidth() == width
     assert dialog.headLabel.isElided() and dialog.tailLabel.isElided()
-    assert dialog.nameEdit.width() > 0
+    assert dialog.nameEdit.width() >= 160
