@@ -4,6 +4,7 @@
 """
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
@@ -11,6 +12,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage
 from PySide6.QtWidgets import QApplication, QWidget
 from pytestqt.qtbot import QtBot
 
+import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
 from app.viewmodels.data import ContentItem
@@ -722,14 +724,20 @@ def _first_run(columns: list[int]) -> tuple[int, int]:
 class TestFolderGlyphSize:
     """저장 위치 드롭다운 📁 — 넓은 폭(그림 + 글)은 글 크기 16, 좁은 폭(그림만)은 바 그림 칸 20(176k)."""
 
-    def test_wide_folder_glyph_fits_the_16_cell_and_text_follows_it(self, window) -> None:
+    def test_wide_folder_glyph_fits_the_16_cell_and_text_follows_it(
+        self, window: Callable[..., VodDownloader], tmp_path: Path
+    ) -> None:
         """넓은 폭 📁 잉크가 그림 칸 16 안에 있고 글이 그 칸 + 6 뒤에서 시작해야 한다.
 
-        창 폭 900, 저장 위치 칸 넓은 폭(그림 + 글) -> 📁 잉크 열 ⊂ [11, 27), 글 첫 잉크 열 ∈ [33, 36)
-        (글 왼쪽 여백 0 ~ 2px — 그림 칸이 20이면 37부터)
+        창 폭 900, 기본 저장 위치 = 폴더 `Downloads`, 저장 위치 칸 넓은 폭(그림 + 글) -> 📁 잉크 열 ⊂ [11, 27),
+        글 첫 잉크 열 ∈ [33, 36)(글 왼쪽 여백 0 ~ 2px — 그림 칸이 20이면 37부터) (#687)
         """
+        folder = tmp_path / "Downloads"  # 첫 글자 D는 잉크가 글자 시작점 왼쪽으로 나가지 않는다
+        folder.mkdir()
+        settings.update_settings({"downloadPath": str(folder)})
         win = window(DownloadState.WAITING)
         button = win.saveLocationButton
+        assert win.saveLocations.current() == str(folder), "전제: 정한 폴더에서 시작한다"
         assert button.isVisible() and not button.isCompact(), "전제: 넓은 폭이다"
         image = button.grab().toImage()
         columns = _ink_columns(image, button.width(), button.height())
