@@ -22,6 +22,7 @@ from core.models.content import StreamKey
 STREAM_NOT_FOUND = "Stream for the selected resolution not found"
 
 _FRAME_RATE_TOLERANCE = 0.01  # fps. "60.0"과 "60.00"처럼 표기만 다른 값을 같게 본다
+_AVC_CODEC = "avc1"  # CODECS 항목의 앞부분 — 구간 자르기가 AVC(H.264)만 다뤄 먼저 고른다(#693)
 
 
 class StreamSelectionError(ValueError):
@@ -118,6 +119,22 @@ class _Variant:
     frame_rate: float | None  # FRAME-RATE. 없으면 None
     bandwidth: int | None  # BANDWIDTH(bps). 없으면 None
     average_bandwidth: int | None = None  # AVERAGE-BANDWIDTH(bps). 없으면 None
+    codecs: tuple[str, ...] = ()  # CODECS의 항목. 선언이 없으면 빈 튜플
+
+    @property
+    def is_avc(self) -> bool:
+        """CODECS에 AVC(``avc1``)를 선언했는지."""
+        return any(codec.startswith(_AVC_CODEC) for codec in self.codecs)
+
+    @property
+    def is_other_codec(self) -> bool:
+        """CODECS를 선언했고 그 안에 AVC가 없는지 — 선언이 없으면 알 수 없으므로 False다."""
+        return bool(self.codecs) and not self.is_avc
+
+
+def _codecs(value: str) -> tuple[str, ...]:
+    """CODECS 값("hvc1.…,mp4a.…")을 소문자 항목으로 나눈다."""
+    return tuple(codec for part in value.split(",") if (codec := part.strip().lower()))
 
 
 def _variants(master_text: str) -> list[_Variant]:
@@ -137,6 +154,7 @@ def _variants(master_text: str) -> list[_Variant]:
                 frame_rate=_float_or_none(attributes.get("FRAME-RATE")),
                 bandwidth=int(bandwidth) if bandwidth.isdigit() else None,
                 average_bandwidth=int(average) if average.isdigit() else None,
+                codecs=_codecs(attributes.get("CODECS", "")),
             )
         )
     return variants
@@ -149,11 +167,16 @@ def select_variant(master_text: str, track: PlaybackTrack) -> str:
     BANDWIDTH(영상 + 오디오 비트레이트)로 좁힌다. 좁히는 값은 양쪽이 모두 선언했을
     때만 견준다. 끝에 하나가 남아야 한다 — 아무거나 고르지 않는다.
 
+    같은 크기 · 프레임률의 AVC 변형이 있는 다른 코덱 변형은 처음부터 뺀다(#693). 트랙에는 코덱이
+    없어, 해상도가 같은 두 트랙 중 HEVC 트랙이 골라졌어도 AVC를 받게 한다.
+
     Raises:
         StreamSelectionError: 맞는 변형이 없거나 하나로 정해지지 않는 경우
     """
     wanted = f"{track.width}x{track.height}"
-    candidates = [variant for variant in _variants(master_text) if variant.size == wanted]
+    candidates = _fold_other_codecs(
+        [variant for variant in _variants(master_text) if variant.size == wanted]
+    )
     if not candidates:
         raise StreamSelectionError(
             f"{track.resolution} 해상도 스트림을 찾을 수 없습니다. (크기 {wanted}인 변형 없음)"
@@ -180,6 +203,8 @@ def select_variant_by_height(master_text: str, resolution: int) -> str:
 
     마지막 줄은 보지 않는다 — 그 뒤에 주소 줄이 없다(``_variants``와 같다, #333).
 
+    찾은 변형이 AVC가 아니고 같은 크기 · 프레임률의 AVC 변형이 있으면 그 변형의 주소다(#693).
+
     Raises:
         StreamSelectionError: 맞는 줄이 없는 경우
     """
@@ -187,8 +212,17 @@ def select_variant_by_height(master_text: str, resolution: int) -> str:
     lines = master_text.splitlines()
     for number, line in enumerate(lines[:-1]):
         if pattern.search(line):
-            return lines[number + 1].strip()
+            return _avc_twin_uri(master_text, lines[number + 1].strip())
     raise StreamSelectionError(f"{resolution} 해상도 스트림을 찾을 수 없습니다.")
+
+
+def _avc_twin_uri(master_text: str, uri: str) -> str:
+    """주소가 uri인 변형 대신 받을 AVC 변형의 주소. 그런 변형이 없으면 uri 그대로다."""
+    variants = _variants(master_text)
+    found = next((variant for variant in variants if variant.uri == uri), None)
+    if found is None or not found.is_other_codec:
+        return uri
+    return next((other.uri for other in variants if _is_avc_twin(other, found)), uri)
 
 
 # ================================================================ 마스터 플레이리스트 기준의 목록
@@ -226,6 +260,39 @@ def _narrow(
     return candidates
 
 
+def _prefer_avc(candidates: list[_Variant]) -> list[_Variant]:
+    """크기 · 프레임률 · BANDWIDTH로 좁힌 뒤에도 둘 이상이면 AVC 변형만 남긴다 (#693).
+
+    AVC 변형이 없거나 CODECS를 선언하지 않은 변형이 섞여 있으면 그대로 둔다 — 고르는 쪽이 하나로
+    정하지 못했다고 알린다.
+    """
+    if len(candidates) > 1 and all(variant.codecs for variant in candidates):
+        return [variant for variant in candidates if variant.is_avc] or candidates
+    return candidates
+
+
+def _is_avc_twin(variant: _Variant, other: _Variant) -> bool:
+    """variant가 other와 크기 · 프레임률이 같은 AVC 변형인지."""
+    if not variant.is_avc or variant.size != other.size:
+        return False
+    if variant.frame_rate is None or other.frame_rate is None:
+        return variant.frame_rate is other.frame_rate
+    return abs(variant.frame_rate - other.frame_rate) < _FRAME_RATE_TOLERANCE
+
+
+def _fold_other_codecs(variants: list[_Variant]) -> list[_Variant]:
+    """크기 · 프레임률이 같은 AVC 변형이 있는 다른 코덱(HEVC 등) 변형을 뺀다 (#693).
+
+    목록의 글자는 해상도와 프레임률뿐이라 둘 다 두면 글자가 같은 항목이 둘이다. AVC 변형이 없는
+    크기의 HEVC 변형과 CODECS를 선언하지 않은 변형은 그대로 남는다.
+    """
+    return [
+        variant
+        for variant in variants
+        if not (variant.is_other_codec and any(_is_avc_twin(other, variant) for other in variants))
+    ]
+
+
 def _original_variant(variants: list[_Variant], tracks: list[PlaybackTrack]) -> _Variant | None:
     """playback 정보의 원본 트랙과 짝인 변형. 하나로 정해지지 않으면 None.
 
@@ -251,7 +318,8 @@ def list_streams(master_text: str, tracks: list[PlaybackTrack]) -> list[StreamEn
 
     목록의 원천은 마스터 플레이리스트다 — 실제로 받는 것이 그 변형이기 때문이다. playback
     정보의 트랙은 원본 여부를 아는 데만 쓴다. 해상도는 짧은 변이고, 짧은 변이 같은 변형은
-    합치지 않는다(둘 다 남는다).
+    합치지 않는다(둘 다 남는다). 크기 · 프레임률이 같은 AVC 변형이 있는 HEVC 변형만 뺀다(#693) —
+    원본은 빼기 전의 변형에서 찾는다. 빠진 변형이 원본이면 남은 AVC 변형에 원본을 붙이지 않는다.
 
     Returns:
         해상도 오름차순의 목록. 짧은 변이 같으면 원본이 뒤다 — 마지막 항목이 기본 선택
@@ -260,7 +328,7 @@ def list_streams(master_text: str, tracks: list[PlaybackTrack]) -> list[StreamEn
     variants = [variant for variant in _variants(master_text) if _size(variant) is not None]
     original = _original_variant(variants, tracks)
     entries = []
-    for variant in variants:
+    for variant in _fold_other_codecs(variants):
         width, height = _size(variant)
         entries.append(
             StreamEntry(
@@ -284,7 +352,8 @@ def list_streams(master_text: str, tracks: list[PlaybackTrack]) -> list[StreamEn
 def select_stream(master_text: str, key: StreamKey) -> str:
     """목록에서 고른 변형을 마스터 플레이리스트에서 다시 찾아 주소(태그 다음 줄)를 돌려준다.
 
-    크기(가로x세로)가 같은 변형을 찾고, 둘 이상이면 프레임률, 그다음 BANDWIDTH로 좁힌다.
+    크기(가로x세로)가 같은 변형을 찾고, 둘 이상이면 프레임률, 그다음 BANDWIDTH로 좁힌다. 그래도
+    둘 이상이면 AVC 변형을 고른다(#693) — 구간 자르기가 AVC에서만 된다.
 
     Raises:
         StreamSelectionError: 맞는 변형이 없거나 하나로 정해지지 않는 경우
@@ -296,7 +365,7 @@ def select_stream(master_text: str, key: StreamKey) -> str:
         raise StreamSelectionError(
             f"{resolution} 해상도 스트림을 찾을 수 없습니다. (크기 {wanted}인 변형 없음)"
         )
-    candidates = _narrow(candidates, key.frame_rate, key.bandwidth)
+    candidates = _prefer_avc(_narrow(candidates, key.frame_rate, key.bandwidth))
     if len(candidates) != 1:
         raise StreamSelectionError(
             f"{resolution} 해상도 스트림을 하나로 정할 수 없습니다. "
