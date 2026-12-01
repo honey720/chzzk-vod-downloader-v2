@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 import app.system.settings as settings
 import app.theme as theme
+import app.widgets.overlay_scrollbar as overlay_scrollbar
 import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
@@ -84,6 +85,12 @@ def language(
         qapp.removeTranslator(translator)
     main_module._qt_translators.clear()
     _pump()
+
+
+@pytest.fixture(autouse=True)
+def _no_high_contrast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OS 고대비 설정을 끈 것으로 고정한다 — 고대비면 스크롤바가 흐려지지 않는다(실행 머신 설정에 기대지 않는다)."""
+    monkeypatch.setattr(overlay_scrollbar, "high_contrast", lambda: False)
 
 
 Opener = Callable[..., SettingDialog]
@@ -435,7 +442,7 @@ def test_controls_end_before_the_scrollbar_zone(opened: Opener, code: str) -> No
         } == {(0, width)}, key
 
 
-def test_band_reaches_the_window_edge_under_the_scrollbar(opened: Opener) -> None:
+def test_band_reaches_the_window_edge_under_the_scrollbar(opened: Opener, qtbot: QtBot) -> None:
     """스크롤바가 흐려져 있으면 띠 면이 창 오른쪽 끝 열까지 칠해져야 한다 — 빈 바탕이 남지 않는다.
 
     일반 탭, 최소 크기, 오른쪽 끝 열의 띠 가운데 줄 pixel -> cardBg, 오버레이 불투명도 0
@@ -446,7 +453,7 @@ def test_band_reaches_the_window_edge_under_the_scrollbar(opened: Opener) -> Non
     scroll = dialog.pageScroll["general"]
     QTest.mouseMove(dialog.windowHandle(), QPoint(3, 3))
     _pump()
-    assert scroll.overlayBar.opacity() == 0.0, "전제 — 흐려졌다"
+    qtbot.waitUntil(lambda: scroll.overlayBar.opacity() == 0.0, timeout=ACTIVE_WAIT_MS)
     bands = dialog.page["general"].findChildren(QFrame, "settingsBand")
     band = min(bands, key=lambda b: b.mapTo(dialog, QPoint(0, 0)).y())
     y = band.mapTo(dialog, QPoint(0, band.height() // 2)).y()
