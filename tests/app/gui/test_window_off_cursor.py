@@ -1246,7 +1246,7 @@ def test_a_window_placed_while_resizing_is_not_owned(
 ) -> None:
     """`resize` 도중 앱이 자리를 정한 창은 OS가 민 창으로 치지 않아야 한다 (#699).
 
-    200×150 창(띄울 때 옮김) · resize 안에서 감싼 move로 20px 위 · 커서 = 창 오른쪽 100px · 폭 +200
+    200×150 창(띄울 때 옮김) · resize 안에서 감싼 move로 20px 위 · 네이티브 창은 20px 더 위 · 커서 = 창 오른쪽 100px · 폭 +200
     -> 센 것 없음 · placed_by_others 1
     """
     pushing(True)
@@ -1255,6 +1255,8 @@ def test_a_window_placed_while_resizing_is_not_owned(
     def resize(widget: QWidget, *args: int) -> None:
         ORIGINAL_RESIZE(widget, *args)
         widget.move(widget.pos() - QPoint(0, 20))
+        # 정한 자리와 다르게 네이티브 창이 더 밀린다
+        widget.windowHandle().setFramePosition(widget.pos() - QPoint(0, 20))
 
     _FakeCursor.at = QPoint(-9999, -9999)
     keeper.wrap_resize(resize)(win, win.width(), win.height() + 5)
@@ -1339,8 +1341,7 @@ def _item(title: str) -> ContentItem:
         "createdDate": "2026-10-26 10:00:00",
         "duration": 3600,
     }
-    url = "https://chzzk.naver.com/video/1"
-    return ContentItem(url, info, [[1080, "u1080"]], None, "", "", "video", None)
+    return ContentItem("", info, [[1080, "u1080"]], None, "", "", "video", None)
 
 
 def _no_room_list(

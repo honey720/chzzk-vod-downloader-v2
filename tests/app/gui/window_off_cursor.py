@@ -362,7 +362,6 @@ class WindowOffCursor:
             return False
         window.move(spot)
         window.setProperty(SPOT_PROPERTY, spot)
-        window.setProperty(PUSHED_PROPERTY, None)
         self._count(f"{prefix}moved")
         return True
 
