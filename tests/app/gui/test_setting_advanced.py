@@ -273,6 +273,24 @@ def test_copy_buttons_fill_the_clipboard_and_show_copied_for_a_while(
     assert button.width() == width
 
 
+def test_copy_button_keeps_its_width_for_a_longer_copied_text(
+    opened: Callable[[], SettingDialog],
+) -> None:
+    """복사한 뒤 글이 평소 글보다 길어도 복사 버튼 폭이 바뀌지 않아야 한다.
+
+    평소 글 "A", 복사한 뒤 글 "Copied" 10번 -> 누르기 전 폭 = 누른 뒤 폭
+    """
+    dialog = opened()
+    dialog.showTab(4)
+    dialog.versionCopy.setTexts("A", "Copied" * 10)
+    QApplication.processEvents()
+    before = dialog.versionCopy.width()
+    dialog.versionCopy.click()
+    QApplication.processEvents()
+    assert dialog.versionCopy.text() == "Copied" * 10, "전제 — 글이 바뀌었다"
+    assert dialog.versionCopy.width() == before
+
+
 def test_version_text_is_the_whole_version(
     opened: Callable[[], SettingDialog], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -318,9 +336,15 @@ def test_reset_deletes_every_row_and_applies_the_defaults(
     logging.getLogger().setLevel(logging.DEBUG)
     assert window.contentManager.order._sortBy == "title", "전제 — 정렬이 바뀌어 있다"
     assert window.saveLocations.favorites(), "전제 — 즐겨찾기가 있다"
-    _in_settings(window, lambda dialog: _answer_reset(dialog, _press("resetConfirm")))
+    shown: list[bool] = []
+
+    def reset(dialog: SettingDialog) -> None:
+        _answer_reset(dialog, _press("resetConfirm"))
+        shown.append(dialog.isVisible())  # `_in_settings`가 남은 창을 닫기 전에 본다
+
+    _in_settings(window, reset)
     assert read_rows() == {}
-    assert not window.dialog.isVisible()
+    assert shown == [False]
     assert theme.theme_choice() == "system"
     assert logging.getLogger().level == logging.INFO
     order = window.contentManager.order
