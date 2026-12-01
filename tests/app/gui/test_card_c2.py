@@ -2,7 +2,7 @@
 
 import math
 import os
-import time
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from typing import Never
@@ -812,16 +812,18 @@ class _SlowResponse:
 
 
 class _SlowSession:
-    """head()가 delay초 자고 나서 크기를 준다 — 조회가 사용자 조작보다 늦게 끝나는 창을 벌린다."""
+    """head()가 `gate`가 열릴 때까지 기다렸다 크기를 준다 — 조회가 사용자 조작보다 늦게 끝나게 한다."""
 
     SIZES = {"u1080": 700_000_000, "u720": 400_000_000}  # 667.57 MB · 381.47 MB
 
-    def __init__(self, delay: float) -> None:
-        self.delay = delay
+    def __init__(self) -> None:
+        self.gate = threading.Event()
         self.answered: list[str] = []
 
     def head(self, url, timeout=None) -> _SlowResponse:
-        time.sleep(self.delay)
+        # 단언이 먼저 실패해 문이 안 열려도 워커가 끝나게 한도(초)를 둔다
+        if not self.gate.wait(5):
+            raise TimeoutError("gate가 열리지 않았다")
         self.answered.append(url)
         return _SlowResponse(self.SIZES[url])
 
@@ -849,20 +851,22 @@ class TestResolutionStaysOnTheCard:
         assert card.pickedIndex() == 0 and item.base_url == "https://v.invalid/1080_high.mp4"
 
     def _slow_card(self, monkeypatch) -> tuple[ContentItemWidget, _SlowSession]:
-        session = _SlowSession(0.3)
+        session = _SlowSession()
         monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: session)
         return _card(), session
 
     def test_a_pick_made_before_the_size_arrives_survives(self, qapp, qtbot, monkeypatch) -> None:
         """크기 조회가 끝나기 전에 고른 해상도(편집 창 저장)를 늦게 온 조회가 덮지 않아야 한다.
 
-        720p 고름 · 두 조회가 0.3초 뒤 도착 -> 해상도 720 · 주소 u720, 정보 글에 「381.47 MB」
+        720p 고름 · 그 뒤 두 조회 도착 -> 해상도 720 · 주소 u720, 정보 글에 「381.47 MB」
         """
         card, session = self._slow_card(monkeypatch)
         item = card.item
         assert session.answered == [], "전제: 아직 아무 크기도 도착하지 않았다"
         item.select_rep(item.unique_reps[1])  # 편집 창이 저장하며 쓰는 것과 같다
         card.setData(item, 0)  # 목록의 notifyChanged 길
+        assert session.answered == [], "전제: 고를 때까지 크기가 도착하지 않았다"
+        session.gate.set()
         qtbot.waitUntil(lambda: len(session.answered) == 2, timeout=5000)
         qtbot.waitUntil(lambda: "381.47 MB" in card.fileSizeLabel.text(), timeout=2000)
         assert (str(item.resolution), item.base_url) == ("720", "u720")
@@ -877,6 +881,7 @@ class TestResolutionStaysOnTheCard:
         """
         card, session = self._slow_card(monkeypatch)
         item = card.item
+        session.gate.set()
         qtbot.waitUntil(lambda: len(session.answered) == 2, timeout=5000)
         qtbot.waitUntil(lambda: "667.57 MB" in card.fileSizeLabel.text(), timeout=2000)
         assert str(item.resolution) == "1080"

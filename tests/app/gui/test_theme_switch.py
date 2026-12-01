@@ -171,7 +171,9 @@ class Scene:
             item.stateMessage = "Failed to save file" if state == DownloadState.FAILED else ""
             widget.setData(item, i)
             self.items.append(item)
-        self.window.resize(900, 760)
+        # 작업 영역에서 유도하지 않고 고정한다 — macOS는 작업 영역 높이가 실행 중에 몇 px 바뀌어,
+        # 유도하거나 화면보다 크게 요청하면 두 장면의 목록 높이가 어긋난다. 낮은 화면에도 들어가는 값이다
+        self.window.resize(900, 560)
         self.window.show()
         QApplication.processEvents()
         # 입력창에 포커스가 남으면 캐럿 깜빡임 위상이 장면마다 달라 테마와 무관한
@@ -180,7 +182,7 @@ class Scene:
         QApplication.processEvents()
 
     def close(self) -> None:
-        self.window.close()
+        self.window.hide()  # close()는 창 크기 · 위치를 기록해 다음 장면이 복원한다
         self.window.deleteLater()
         QApplication.processEvents()
 
