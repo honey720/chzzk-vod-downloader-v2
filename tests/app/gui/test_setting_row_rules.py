@@ -43,7 +43,7 @@ CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)
 OUTER = 12  # 창 바깥 여백(px) — 본 창 바 안쪽 여백과 같다
 WINDOW_CAP = CAP + OUTER * 2  # 창 최대 폭(px) — 오너 결정(#673)
 INK_SLACK = 2  # 글자 시작 x 차 허용(px) — 굵은 머리글이 대조 라벨보다 1 ~ 2 왼쪽(offscreen 실측)
-TALLER = 40  # 최소 높이에 더해 요청하는 높이(px) — 작은 화면(높이 720)의 창 안에 드는 값
+TALLER = 40  # 가장 높은 탭이 다 보이는 높이에 더해 요청하는 높이(px) — 작은 화면(높이 720)의 창 안에 드는 값
 WIDE = 480  # 창 최대 폭을 넘겨 요청하는 폭 — 창 최소폭에 더하는 값(px)
 #: 설정 창 바탕 — 라이트는 메인 창 바 면, 다크는 창 배경과 같은 값 — 오너 결정(#673)
 GROUND = {"dark": "#1b1c1f", "light": "#f2f3f6"}
@@ -118,7 +118,7 @@ def language(
 def opened(
     qtbot: QtBot, styled: None, language: Callable[[str], None]
 ) -> Callable[[str, int], SettingDialog]:
-    """그 언어로 설정 창을 만드는 함수 — 최소폭 + `extra`, 보인다. 정리 때 닫기 전에 숨긴다."""
+    """그 언어로 설정 창을 만드는 함수 — 최소폭 + `extra`, 가장 높은 탭이 다 보이는 높이. 정리 때 닫기 전에 숨긴다."""
 
     def open_(code: str, extra: int = 0) -> SettingDialog:
         language(code)
@@ -127,7 +127,7 @@ def opened(
         qtbot.addWidget(dialog, before_close_func=lambda widget: widget.hide())
         dialog.show()
         qtbot.waitExposed(dialog)
-        dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.minimumSizeHint().height())
+        dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.sizeHint().height())
         _pump()
         assert dialog.width() == dialog.minimumSizeHint().width() + extra, "전제: 요청한 폭"
         return dialog
@@ -136,10 +136,10 @@ def opened(
 
 
 def _resize_past_the_cap(dialog: SettingDialog, height_extra: int = 0) -> None:
-    """창을 최소폭 + `WIDE`(창 최대 폭보다 넓게) · 최소 높이 + `height_extra`로 요청한다."""
+    """창을 최소폭 + `WIDE`(창 최대 폭보다 넓게) · 다 보이는 높이 + `height_extra`로 요청한다."""
     hint = dialog.minimumSizeHint()
     assert hint.width() + WIDE > WINDOW_CAP, f"전제 — 요청 폭 {hint.width() + WIDE} > {WINDOW_CAP}"
-    dialog.resize(hint.width() + WIDE, hint.height() + height_extra)
+    dialog.resize(hint.width() + WIDE, dialog.sizeHint().height() + height_extra)
     _pump()
 
 
@@ -965,10 +965,10 @@ def test_height_still_grows_under_the_width_cap(
 ) -> None:
     """창 폭이 최대 폭에서 멈춰도 높이는 요청한 만큼 늘어나야 한다.
 
-    ko · en, 최소폭 + 480 · 최소 높이 + 40 요청 -> 창 높이 = 최소 높이 + 40, 창 폭 = 584
+    ko · en, 최소폭 + 480 · 다 보이는 높이 + 40 요청 -> 창 높이 = 다 보이는 높이 + 40, 창 폭 = 584
     """
     dialog = opened(code)
-    taller = dialog.minimumSizeHint().height() + TALLER
+    taller = dialog.sizeHint().height() + TALLER
     room = dialog.screen().availableGeometry().height()
     assert taller < room, f"전제 — 요청 높이 {taller} < 화면 높이 {room}"
     _resize_past_the_cap(dialog, TALLER)

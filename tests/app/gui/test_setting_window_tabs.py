@@ -226,8 +226,8 @@ def test_clicking_a_tab_shows_its_page(opened: Callable[[], SettingDialog], key:
     QTest.mouseClick(dialog.tabs[key], Qt.MouseButton.LeftButton)
     QApplication.processEvents()
     assert [k for k, tab in dialog.tabs.items() if tab.isChecked()] == [key]
-    assert dialog.pages.currentWidget().objectName() == f"{key}Page"
-    assert dialog.pages.currentWidget().isVisible()
+    assert [k for k, page in dialog.page.items() if page.isVisible()] == [key]
+    assert dialog.page[key].objectName() == f"{key}Page"
 
 
 def test_window_opens_on_the_general_tab(opened: Callable[[], SettingDialog]) -> None:

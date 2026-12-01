@@ -18,8 +18,8 @@
 `actionTriggered` · 휠 이벤트 필터에 건 것(카드 목록의 `StepScroller`)이 그대로 돈다. 키보드 스크롤은 영역이
 원래 스크롤바의 `triggerAction`으로 하므로 이 막대와 무관하게 돈다.
 
-카드 목록(`app/widgets/view.py`)만 붙인다. 다른 스크롤 영역에 붙이려면 그 영역의 내용이 오른쪽 `zone`
-안쪽에 끝나야 한다.
+카드 목록(`app/widgets/view.py`)과 설정 창 탭 쪽(`app/views/dialog.py`, #676)이 붙인다. 다른 스크롤 영역에
+붙이려면 그 영역의 내용이 오른쪽 `zone` 안쪽에 끝나야 한다.
 """
 
 from collections.abc import Callable
