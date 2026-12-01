@@ -2,20 +2,30 @@
 
 import sys
 from collections.abc import Callable
+from datetime import datetime
 
 import app.theme as theme
 from app.system import settings
 from app.viewmodels import card_display
+from app.viewmodels.data import ContentItem
+from app.viewmodels.name_template import preview_name
 from app.viewmodels.path_gates import normalize_path
 from app.viewmodels.save_location import favorite_problem, folder_name, system_download_path
 from app.widgets.choice_combo import ChoiceCombo
-from app.widgets.eliding_label import PathLabel
+from app.widgets.eliding_label import ElidingLabel, PathLabel
 from app.widgets.favorite_list import NO_SELECTION, FavoriteList
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
-from app.widgets.tip_bubble import close_floats_if_left, install_tips
+from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
+from core.utils.paths import (
+    MAX_NAME_TEMPLATE,
+    NAME_TOKENS,
+    TEMPLATE_TOO_LONG,
+    TEMPLATE_UNKNOWN_TOKEN,
+    name_template_problem,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -94,6 +104,11 @@ DISPLAY_KEYS = (
     card_display.COMPACT_THUMBNAIL_KEY,
     card_display.STATE_TINT_KEY,
 )
+CHIP_COLUMNS = 3  # 파일명 템플릿 넣기 칩의 열 수(#648)
+# 대기 카드가 없을 때 미리 보기에 쓰는 견본 값 — 제목 · 채널명은 화면 언어를 따라 따로 넣는다(#648)
+SAMPLE_URL = "https://chzzk.naver.com/video/1234567"
+SAMPLE_DATE = "2026-01-01 00:00:00"
+SAMPLE_RESOLUTION = 1080
 CLOSE_SAVE = "save"  # 닫기 확인 — 저장하고 닫는다
 CLOSE_DISCARD = "discard"  # 닫기 확인 — 저장하지 않고 닫는다
 CLOSE_BACK = "back"  # 닫기 확인 — 닫지 않고 설정 창으로 돌아간다(기본 · Esc)
@@ -544,7 +559,7 @@ class SettingDialog(QDialog):
     탭 줄은 헤더바 상태 필터 칩과 같은 부품(`FilterChip`, `role="filter"`)이고 모양은 전역 QSS
     `QFrame#settingsTabs`가 칠한다. 탭을 누르면 아래 쪽(`QStackedWidget`)이 바뀐다. 항목 자리:
     일반 = 언어 · 테마(#649) · 부드러운 애니메이션(#645) · 다운로드 후 동작, 다운로드 = 기본 저장 위치 · 즐겨찾기 ·
-    기본 해상도(#646), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말, 고급 = 로그 폴더.
+    기본 해상도(#646) · 파일명 템플릿(#648), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말, 고급 = 로그 폴더.
     다섯 탭 모두 묶음 머리글이 있다(#649).
 
     다운로드 탭의 즐겨찾기는 헤더 저장 위치 메뉴와 같은 설정 `favoritePaths`이고 검증도 같은 함수
@@ -562,10 +577,16 @@ class SettingDialog(QDialog):
     (`SettingDialog`)이라 클래스 이름 · 원문을 바꾸면 `.ts` 항목이 바뀐다(`.qm` 재컴파일 = rc 대상).
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, sample: ContentItem | None = None) -> None:
+        """
+        Args:
+            sample: 파일명 템플릿 미리 보기에 쓸 카드(목록의 첫 대기 카드). None이면 고정 견본이다(#648)
+        """
         super().__init__(parent)
 
         self.worker = None
+        self._sample = sample
+        self._openedAt = datetime.now()  # 미리 보기의 {download_date} 견본
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
         )
@@ -658,7 +679,8 @@ class SettingDialog(QDialog):
         self.generalRows.row(self.afterDownloadLabel, self.afterDownload)
         self.generalRows.end()
 
-        # ---- 다운로드 — 「저장 위치」 기본 저장 위치 · 즐겨찾기 / 「새 카드 기본값」 기본 해상도(#646, 설계 §14.3) ----
+        # ---- 다운로드 — 「저장 위치」 기본 저장 위치 · 즐겨찾기 / 「새 카드 기본값」 기본 해상도(#646, 설계 §14.3) ·
+        # 파일명 템플릿(#648) ----
         download = self.page["download"]
         self.downloadRows = _RowStack(download, "downloadGridLayout")
         self.saveHeader = self.downloadRows.header("save")
@@ -724,6 +746,7 @@ class SettingDialog(QDialog):
         self.defaultResolution = ChoiceCombo(download)
         self.defaultResolution.setObjectName("defaultResolution")
         self.downloadRows.row(self.defaultResolutionLabel, self.defaultResolution)
+        self._setupNameTemplate(download)
         self.downloadRows.end()
 
         # ---- 화면 — 「카드」 체크박스 둘(#645 · #649). 체크박스 행에서 누르는 곳은 옵션명 글자 + 상자(#673) ----
@@ -792,6 +815,7 @@ class SettingDialog(QDialog):
             self.afterDownload,
             self.defaultResolution,
             self.theme,
+            self.nameTemplate,
             self.nidaut,
             self.nidses,
         ):
@@ -847,6 +871,50 @@ class SettingDialog(QDialog):
         # 기본 버튼(저장)으로 옮긴다(QDialog::setVisible) — 그러면 Tab 차례가 저장에서 시작한다
         self.tabs[TAB_KEYS[0]].setFocus()
 
+    def _setupNameTemplate(self, page: QWidget) -> None:
+        """파일명 템플릿 행 — 입력 칸 → 넣기 칩 3열 → 미리 보기 한 줄, 간격 `ATTACHED_GAP`(#648, 설계 §14.5).
+
+        칩은 두 끝이 입력 칸과 같고 세 열 폭이 같다(가장 긴 칩이 최소폭). 칩은 마우스 초점을 받지 않는다 — 입력 칸의
+        커서 자리가 남아 이어서 누르거나 칠 수 있다.
+        """
+        self.nameTemplateLabel = _option_label(page)
+        self.nameTemplateLabel.setObjectName("fileNameTemplateLabel")
+        self.nameTemplateBox = QWidget(page)
+        self.nameTemplateBox.setObjectName("fileNameTemplateBox")
+        box = QVBoxLayout(self.nameTemplateBox)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(ATTACHED_GAP)
+        self.nameTemplate = QLineEdit(self.nameTemplateBox)
+        self.nameTemplate.setObjectName("fileNameTemplate")
+        self.nameTemplate.setMaxLength(MAX_NAME_TEMPLATE)
+        box.addWidget(self.nameTemplate)
+        chips = QGridLayout()
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(ATTACHED_GAP)
+        self.nameChips: dict[str, QPushButton] = {}  # 토큰 이름 → 넣기 칩
+        for index, token in enumerate(NAME_TOKENS):
+            chip = QPushButton(self.nameTemplateBox)
+            chip.setObjectName(f"fileNameChip_{token}")
+            chip.setProperty("role", "insert")
+            chip.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            chip.clicked.connect(lambda _checked=False, name=token: self.insertToken(name))
+            chips.addWidget(chip, index // CHIP_COLUMNS, index % CHIP_COLUMNS)
+            self.nameChips[token] = chip
+        for column in range(CHIP_COLUMNS):
+            chips.setColumnStretch(column, 1)
+        self._chipWidth = _SameWidth(self, list(self.nameChips.values()), fixed=False)
+        box.addLayout(chips)
+        self.namePreview = ElidingLabel(
+            self.nameTemplateBox, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
+        )
+        self.namePreview.setObjectName("fileNamePreview")
+        self.namePreview.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.namePreview)
+        self.downloadRows.row(self.nameTemplateLabel, self.nameTemplateBox, wide=True)
+        # Esc는 창을 닫는 키라 말풍선이 보이는 동안은 말풍선만 닫는다
+        self.nameError = ErrorTip(self.nameTemplate, takes_escape=True)
+
     def retranslateUi(self, dialog: QDialog) -> None:
         """표시 문자열 — 탭 이름 다섯 · 칸 라벨 · 버튼(번역 컨텍스트 SettingDialog)."""
         dialog.setWindowTitle(self.tr("Settings"))
@@ -875,6 +943,18 @@ class SettingDialog(QDialog):
         for name, button in self.favoriteButtons.items():
             button.setText(favorite_texts[name])
         self.defaultResolutionLabel.setText(self.tr("Default resolution"))
+        self.nameTemplateLabel.setText(self.tr("File name template"))
+        self.nameTemplate.setAccessibleName(self.tr("File name template"))
+        chip_texts = {
+            "title": self.tr("Title"),
+            "resolution": self.tr("Resolution"),
+            "upload_date": self.tr("Upload date"),
+            "download_date": self.tr("Download date"),
+            "video_id": self.tr("Video ID"),
+            "channel": self.tr("Channel"),
+        }
+        for token, chip in self.nameChips.items():
+            chip.setText("+ " + chip_texts[token])
         self.themeLabel.setText(self.tr("Theme"))
         display_texts = {
             card_display.STATE_TINT_KEY: self.tr("Tint finished and failed cards"),
@@ -895,7 +975,7 @@ class SettingDialog(QDialog):
 
     def _fitWidths(self) -> None:
         """탭 안 선택 칸 같은 폭 · 경로 버튼 반씩의 최소폭을 지금 글 · 선택지로 다시 맞춘다(#673)."""
-        for same in (*self._comboWidths, self._pathButtonWidth):
+        for same in (*self._comboWidths, self._pathButtonWidth, self._chipWidth):
             same.fit()
 
     def tabNames(self) -> dict[str, str]:
@@ -1012,6 +1092,10 @@ class SettingDialog(QDialog):
         if index != -1:
             self.defaultResolution.setCurrentIndex(index)
 
+        self.nameTemplate.setText(settings.load_setting("fileNameTemplate"))
+        self.nameTemplate.setCursorPosition(len(self.nameTemplate.text()))
+        self._refreshNameTemplate()
+
         self.theme.addItem(self.tr("System"), "system")
         self.theme.addItem(self.tr("Dark"), "dark")
         self.theme.addItem(self.tr("Light"), "light")
@@ -1041,6 +1125,7 @@ class SettingDialog(QDialog):
             "downloadPath": self._downloadPath,
             "favoritePaths": [dict(entry) for entry in self._favorites],
             "defaultResolution": self.defaultResolution.currentData(),
+            "fileNameTemplate": self.nameTemplate.text(),
             "theme": self.theme.currentData(),
             card_display.ANIMATIONS_KEY: self.animations.isChecked(),
             **{key: check.isChecked() for key, check in self.displayChecks.items()},
@@ -1061,23 +1146,33 @@ class SettingDialog(QDialog):
         self.afterDownload.currentIndexChanged.connect(self._refreshButtons)
         self.language.currentIndexChanged.connect(self._refreshButtons)
         self.defaultResolution.currentIndexChanged.connect(self._refreshButtons)
+        self.nameTemplate.textChanged.connect(self._onNameTemplateChanged)
         self.theme.currentIndexChanged.connect(self._refreshButtons)
+        # 말풍선은 창의 자식이라 쪽이 굴러가거나 탭이 바뀌면 자리를 다시 맞춘다(#648)
+        self.pageScroll["download"].verticalScrollBar().valueChanged.connect(self.nameError.follow)
+        self.pages.currentChanged.connect(self.nameError.follow)
         for check in (self.animations, *self.displayChecks.values()):
             check.toggled.connect(self._refreshButtons)
 
     def _refreshButtons(self) -> None:
-        """바뀐 값이 있을 때만 저장을 켠다 — 취소는 늘 켜져 있다(오너 2026-11-27, #644)."""
-        self.saveButton.setEnabled(self.isDirty())
+        """바뀐 값이 있고 파일명 템플릿이 쓸 수 있을 때만 저장을 켠다 — 취소는 늘 켜져 있다(오너 2026-11-27, #644 · #648)."""
+        self.saveButton.setEnabled(self.canSave())
+
+    def canSave(self) -> bool:
+        """저장할 수 있는지 — 바뀐 값이 있고 파일명 템플릿에 오류가 없다(#648)."""
+        return self.isDirty() and name_template_problem(self.nameTemplate.text()) is None
 
     def _onSaveShortcut(self) -> None:
-        """Ctrl+S — 바뀐 값이 있으면 저장하고 닫는다."""
-        if self.isDirty():
+        """Ctrl+S — 저장할 수 있으면 저장하고 닫는다."""
+        if self.canSave():
             self.accept()
 
     # ---- 닫기 ----
 
     def accept(self) -> None:
         """바뀐 키만 한 번에 쓰고 닫는다 — 창을 연 뒤 다른 곳이 바꾼 키를 되돌리지 않는다 (#519)."""
+        if name_template_problem(self.nameTemplate.text()) is not None:
+            return  # 저장 버튼 · Ctrl+S · 닫기 확인이 이미 막는다 — 부르는 길이 더 생겨도 쓰지 않는다(#648)
         changes = self.changes()
         if changes:
             settings.update_settings(changes)
@@ -1118,6 +1213,7 @@ class SettingDialog(QDialog):
         discard = box.addButton(self.tr("Don't Save"), QMessageBox.ButtonRole.DestructiveRole)
         back = box.addButton(self.tr("Go back"), QMessageBox.ButtonRole.RejectRole)
         save.setObjectName("closeSave")
+        save.setEnabled(self.canSave())  # 템플릿 오류가 있으면 저장 버튼처럼 꺼진다(#648)
         discard.setObjectName("closeDiscard")
         back.setObjectName("closeBack")
         box.setDefaultButton(back)
@@ -1329,6 +1425,62 @@ class SettingDialog(QDialog):
             return
         del self._favorites[index]
         self._showFavorites(index)
+
+    # ---- 파일명 템플릿 (#648) ----
+
+    def insertToken(self, token: str) -> None:
+        """입력 칸의 커서 자리(고른 글이 있으면 그 자리)에 `{토큰}`을 넣는다 — 길이 상한을 넘으면 넣지 않는다.
+
+        입력 칸은 상한을 넘는 글의 앞부분만 넣으므로, 막지 않으면 토큰이 잘려 들어간다.
+        """
+        text = "{" + token + "}"
+        # 입력 칸의 상한은 UTF-16 단위로 센다
+        left = len((self.nameTemplate.text() + text).encode("utf-16-le")) // 2
+        selected = len(self.nameTemplate.selectedText().encode("utf-16-le")) // 2
+        if left - selected <= MAX_NAME_TEMPLATE:
+            self.nameTemplate.insert(text)
+
+    def _onNameTemplateChanged(self) -> None:
+        self._refreshNameTemplate()
+        self._refreshButtons()
+
+    def _refreshNameTemplate(self) -> None:
+        """입력 칸의 템플릿으로 미리 보기를 다시 쓰고 오류를 켜고 끈다.
+
+        오류면 테두리가 빨강이고(전역 QSS `QLineEdit[invalid="true"]`) 등록 오류와 같은 말풍선이 뜨며 미리 보기는
+        빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
+        """
+        template = self.nameTemplate.text()
+        problem = name_template_problem(template)
+        invalid = problem is not None
+        if (self.nameTemplate.property("invalid") is True) is not invalid:
+            self.nameTemplate.setProperty("invalid", invalid)
+            theme.repolish(self.nameTemplate)
+        if invalid:
+            self.namePreview.setText("")
+            self.nameError.show(self._nameProblemText(*problem))
+            return
+        self.nameError.hide()
+        sample = self._sample or self._fixedSample()
+        shown = preview_name(template, sample, self._openedAt)
+        self.namePreview.setText(self.tr("Preview: {}").format(shown))
+
+    def _nameProblemText(self, kind: str, found: str) -> str:
+        """템플릿을 쓸 수 없는 까닭의 문구."""
+        if kind == TEMPLATE_UNKNOWN_TOKEN:
+            return self.tr("Unknown item: {}").format(found)
+        if kind == TEMPLATE_TOO_LONG:
+            return self.tr("The template is too long.")
+        return self.tr("These characters can't be used in a file name: \\ / : * ? \" < > |")
+
+    def _fixedSample(self) -> ContentItem:
+        """대기 카드가 없을 때 미리 보기에 쓰는 고정 견본 카드."""
+        metadata = {
+            "title": self.tr("Video title"),
+            "channelName": self.tr("Channel"),
+            "createdDate": SAMPLE_DATE,
+        }
+        return ContentItem(SAMPLE_URL, metadata, [], SAMPLE_RESOLUTION, "", "", "video", None)
 
     # ---- 버튼 ----
 

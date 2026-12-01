@@ -2,9 +2,9 @@
 
 창은 고친 값을 들고만 있다가 저장 때 카드에 한 번에 쓴다. 취소는 아무것도 쓰지 않는다.
 
-- 파일명 칸은 카드 제목(`item.title`)만 고친다 — 제목 그 자리 고치기와 같은 값이다. 받을 때 붙는
-  꼬리(「 1080p.mp4」 · 구간 「 1080p_1.mp4」)는 칸 뒤에 흐린 글로 모양만 보인다. 빈 이름은
-  처음 제목(`default_title`)으로 쓴다(#543)
+- 파일명 칸은 카드 제목(`item.title` = 템플릿의 `{title}` 값)만 고친다. 카드의 파일명 템플릿에서 제목 앞뒤
+  글(기본 템플릿이면 뒤 「 1080p.mp4」 · 구간 「 1080p_1.mp4」)은 칸 앞뒤에 흐린 글로 모양만 보인다(#648).
+  빈 이름은 처음 제목(`default_title`)으로 쓴다(#543)
 - 해상도는 카드의 해상도 pill과 같은 목록이다. 크기는 카드가 조회한 값이고, 창이 열린 사이 도착한
   값은 `updateRepSize`로 고친다. 저장 때 해상도가 바뀌었고 구간이 있으면 구간을 새 해상도에 다시
   맞추게 한다(pill을 누른 것과 같다)
@@ -19,6 +19,7 @@
 import copy
 import logging
 from collections.abc import Callable
+from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import (
@@ -39,6 +40,7 @@ import app.theme as theme
 from app.section_input.basis import SECTION_CONTENT_TYPES
 from app.viewmodels import card_text
 from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
+from app.viewmodels.name_template import around_title
 from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
@@ -98,6 +100,7 @@ class CardEditDialog(QDialog):
         # 열 때 카드가 들고 있던 moov — 구간 창 확인이 주인을 초안으로 옮기므로 취소 때 되돌린다
         self._heldHead = getattr(item, "section_head", None)
         self._path = item.download_path
+        self._openedAt = datetime.now()  # 파일명 칸 앞뒤 글의 {download_date} 견본(#648)
         self.sectionDialog: SectionEditDialog | None = None  # 열린 구간 창(테스트가 본다)
         self.setObjectName("cardEditDialog")
         self.setModal(True)
@@ -109,7 +112,13 @@ class CardEditDialog(QDialog):
         # 툴팁은 모두 말풍선으로 뜬다 — 창의 위젯마다 필터를 건다(설계 §12.1 「툴팁」, #550). 버튼은 바로,
         # 글(잘린 제목 · 잘린 정보 줄 · 저장 위치 전체 경로)은 카드 글처럼 머문 뒤에 뜬다(#629)
         install_tips(self)
-        for label in (self.titleLabel, self.metaLabel, self.pathLabel):
+        for label in (
+            self.titleLabel,
+            self.metaLabel,
+            self.headLabel,
+            self.tailLabel,
+            self.pathLabel,
+        ):
             install_tips(label, delayed=True, text=True)
 
     # ---- 조립 ----
@@ -134,13 +143,24 @@ class CardEditDialog(QDialog):
         self.nameEdit = QLineEdit(item.title, self)
         self.nameEdit.setObjectName("cardEditName")
         self.nameEdit.setCursorPosition(0)  # 열 때 이름의 처음이 보이게
-        self.tailLabel = QLabel(self)
+        # 긴 채널명 등이 들어간 앞뒤 글은 줄인다 — 창 최소폭을 늘리지 않고 잘렸을 때만 전문 툴팁을 단다(#648)
+        self.headLabel = ElidingLabel(
+            self, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
+        )
+        self.headLabel.setObjectName("cardEditHead")
+        self.headLabel.setTextFormat(Qt.TextFormat.PlainText)
+        self.tailLabel = ElidingLabel(
+            self, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
+        )
         self.tailLabel.setObjectName("cardEditTail")
+        self.tailLabel.setTextFormat(Qt.TextFormat.PlainText)
+        self.nameEdit.textChanged.connect(self._refreshTail)
         self.defaultNameButton = QPushButton(self)
         self.defaultNameButton.setObjectName("cardEditDefaultName")
         self.defaultNameButton.setProperty("role", "subtle")
         self.defaultNameButton.clicked.connect(lambda: self.nameEdit.setText(item.default_title))
         name_row = QHBoxLayout()
+        name_row.addWidget(self.headLabel)
         name_row.addWidget(self.nameEdit, 1)
         name_row.addWidget(self.tailLabel)
         name_row.addWidget(self.defaultNameButton)
@@ -342,14 +362,25 @@ class CardEditDialog(QDialog):
     # ---- 파일명 꼬리 · 구간 · 저장 위치 표시 ----
 
     def _refreshTail(self) -> None:
+        """파일명 칸 앞뒤 글을 카드의 템플릿 · 고른 해상도 · 구간 수로 다시 쓴다(#648)."""
         rep = self._chosenRep()
         if rep is None:
+            self.headLabel.setText("")
+            self.headLabel.setVisible(False)
             self.tailLabel.setText("")
             return
         tag = file_tag(self._item.unique_reps, rep)
-        self.tailLabel.setText(
-            card_text.file_tail(rep[0], tag, card_text.section_count(self._draft))
+        head, tail = around_title(
+            self._item,
+            self.nameEdit.text().strip() or self._item.default_title,
+            rep[0],
+            tag,
+            card_text.section_count(self._draft),
+            self._openedAt,
         )
+        self.headLabel.setText(head)
+        self.headLabel.setVisible(bool(head))
+        self.tailLabel.setText(tail)
 
     def _refreshSections(self) -> None:
         draft = self._draft

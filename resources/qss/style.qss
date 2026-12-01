@@ -453,6 +453,17 @@ QDialog#SettingDialog > QDialogButtonBox QPushButton {
     padding-bottom: 0px;
 }
 
+/* 파일명 템플릿 넣기 칩 · 미리 보기(#648) — 칩 셋이 한 줄에 들도록 글과 좌우 여백을 줄인다 */
+QStackedWidget#settingsPages QPushButton[role="insert"] {
+    font-size: @fontSizeMeta;
+    padding: 0px 8px;
+}
+
+QStackedWidget#settingsPages QLabel#fileNamePreview {
+    color: @textMuted;
+    font-size: @fontSizeMeta;
+}
+
 /* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
  * 메뉴바 · 헤더바 · 하단바 안의 컨트롤만 — 설정 창 · 편집 창은 설정 메뉴 단계에서 맞춘다.
  * 높이(@barControl)는 코드가 건다(mainWindow._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.
@@ -1038,6 +1049,7 @@ QLabel#cardEditTitle {
 }
 
 QLabel#cardEditMeta,
+QLabel#cardEditHead,
 QLabel#cardEditTail,
 QLabel#cardEditSectionLines {
     color: @textMuted;

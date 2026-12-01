@@ -30,6 +30,8 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from core.utils.paths import DEFAULT_NAME_TEMPLATE, name_template_problem
+
 logger = logging.getLogger(__name__)
 
 #: 앱 데이터 폴더 이름 — OS의 사용자 데이터 위치 아래에 이 이름으로 둔다.
@@ -290,6 +292,15 @@ def _resolution_choice(value: object) -> str | int:
     return number
 
 
+def _name_template(value: object) -> str:
+    """`fileNameTemplate` — 쓸 수 있는 템플릿 글만 통과한다(#648). 규칙은 core/utils/paths.py 하나다."""
+    template = _string(value)
+    problem = name_template_problem(template)
+    if problem is not None:
+        raise InvalidSetting(problem[0])
+    return template
+
+
 #: 설정 키 표 — 새 키는 여기 한 줄로 끝난다. DB 버전은 키가 아니라 `PRAGMA user_version`이다.
 SCHEMA: tuple[Setting, ...] = (
     Setting("cookies", {name: "" for name in COOKIE_NAMES}, _cookies),
@@ -308,6 +319,8 @@ SCHEMA: tuple[Setting, ...] = (
     # 기본 해상도 — 카드를 추가할 때 고르는 해상도. "best" = 가장 높은 것(2.11까지의 동작), 정수면 그
     # 해상도, 없으면 그보다 낮은 것 중 가장 높은 것(#646). 저장 뒤 추가하는 카드부터
     Setting("defaultResolution", "best", _resolution_choice),
+    # 파일명 템플릿 — 저장 뒤 추가하는 카드부터(#648). 기본값은 2.11까지의 이름과 같다
+    Setting("fileNameTemplate", DEFAULT_NAME_TEMPLATE, _name_template),
     # 최근 저장 위치 — 최근에 고른 것이 앞(#495). 즐겨찾기에 있는 경로는 넣지 않는다
     Setting("recentPaths", [], _path_list(RECENT_PATHS_MAX)),
     # 목록 정렬 — SORT_ORDERS 중 하나(#495). 보이는 순서이자 다운로드 차례다

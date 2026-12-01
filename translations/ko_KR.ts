@@ -695,6 +695,34 @@ Check your connection and cookies, then open this window again.</source>
         <translation>기본 해상도</translation>
     </message>
     <message>
+        <source>File name template</source>
+        <translation>파일명 템플릿</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>원래 제목</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Upload date</source>
+        <translation>업로드 시간</translation>
+    </message>
+    <message>
+        <source>Download date</source>
+        <translation>다운로드 시간</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>영상 ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>채널</translation>
+    </message>
+    <message>
         <source>Theme</source>
         <translation>테마</translation>
     </message>
@@ -801,6 +829,26 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Rename favorite</source>
         <translation>즐겨찾기 별칭 고치기</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>미리 보기: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>모르는 항목입니다: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>템플릿이 너무 깁니다.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>파일 이름에 쓸 수 없는 글자가 있습니다: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Video title</source>
+        <translation>영상 제목</translation>
     </message>
     <message>
         <source>Warning</source>

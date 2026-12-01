@@ -304,6 +304,7 @@ def test_tab_keeps_the_focused_control_in_view(
                 assert part.isVisible(), focused.objectName()
                 assert _fully_shown(dialog, "download", part), focused.objectName()
     assert dialog.favoriteList in visited and dialog.defaultResolution in visited, "전제 — 한 바퀴"
+    assert dialog.nameTemplate in visited, "전제 — 한 바퀴"
 
 
 def test_switch_key_into_a_scrolled_page_shows_the_first_control(opened: Opener) -> None:

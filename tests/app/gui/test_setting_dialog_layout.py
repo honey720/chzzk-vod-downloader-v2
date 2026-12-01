@@ -56,6 +56,7 @@ ROWS = {
         ("downloadPathLabel", "downloadPathRow"),
         ("favoritesLabel", "favoritesBox"),
         ("defaultResolutionLabel", "defaultResolution"),
+        ("fileNameTemplateLabel", "fileNameTemplateBox"),  # 입력 칸 · 칩 · 미리 보기(#648)
     ],
     "accountPage": [("nidautLabel", "nidaut"), ("nidsesLabel", "nidses")],
     "advancedPage": [("logsFolderLabel", "logsFolder")],
@@ -65,7 +66,7 @@ LIST_LABELS = {"favoritesLabel"}
 #: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
 SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "theme", "logsFolder"}
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
-TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox"}
+TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox", "fileNameTemplateBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
 TAB_ORDER = {
     "general": [
@@ -84,6 +85,13 @@ TAB_ORDER = {
         "favoriteDown",
         "favoriteRemove",
         "defaultResolution",
+        "fileNameTemplate",  # 입력 칸 → 넣기 칩 여섯(#648)
+        "fileNameChip_title",
+        "fileNameChip_resolution",
+        "fileNameChip_upload_date",
+        "fileNameChip_download_date",
+        "fileNameChip_video_id",
+        "fileNameChip_channel",
     ],
     "display": ["cardCompactThumbnail", "cardStateTint"],  # 「카드」 체크박스 둘(#649)
     "account": ["nidaut", "nidses", "helpButton"],
@@ -351,7 +359,8 @@ def test_tab_order_runs_tabs_then_the_page_then_save_cancel(dialog, key: str) ->
     """Tab 은 탭 다섯 → 고른 탭 쪽의 칸(위에서 아래로) → 저장/취소 순이다.
 
     일반: 언어 → 테마 → 애니메이션 → 다운로드 후 동작, 화면: 썸네일 줄이기 → 색조, 계정: 쿠키 두 칸 → 도움말,
-    고급: 로그 폴더, 다운로드: 찾기… → 기본 위치 → 즐겨찾기 목록 → 버튼 다섯 → 기본 해상도
+    고급: 로그 폴더, 다운로드: 찾기… → 기본 위치 → 즐겨찾기 목록 → 버튼 다섯 → 기본 해상도 →
+    파일명 템플릿 → 넣기 칩 여섯
     """
     dialog.showTab(TAB_KEYS.index(key))
     QApplication.processEvents()

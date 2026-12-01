@@ -696,6 +696,34 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Default resolution</translation>
     </message>
     <message>
+        <source>File name template</source>
+        <translation>File name template</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>Upload date</source>
+        <translation>Upload date</translation>
+    </message>
+    <message>
+        <source>Download date</source>
+        <translation>Download date</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>Video ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>Channel</translation>
+    </message>
+    <message>
         <source>Theme</source>
         <translation>Theme</translation>
     </message>
@@ -802,6 +830,26 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Rename favorite</source>
         <translation>Rename favorite</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>Preview: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>Unknown item: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>The template is too long.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Video title</source>
+        <translation>Video title</translation>
     </message>
     <message>
         <source>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</source>

@@ -180,7 +180,12 @@ def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
     """탭 쪽 행마다 초점을 받는 칸 덩어리(작은 컨트롤 · 넓은 칸 · 라벨 열 버튼) — 위에서 아래."""
     units = {
         "general": [dialog.language, dialog.theme, dialog.animations, dialog.afterDownload],
-        "download": [dialog.downloadPathRow, dialog.favoritesBox, dialog.defaultResolution],
+        "download": [
+            dialog.downloadPathRow,
+            dialog.favoritesBox,
+            dialog.defaultResolution,
+            dialog.nameTemplateBox,
+        ],
         "display": list(dialog.displayChecks.values()),
         "account": [dialog.nidaut, dialog.nidses, dialog.helpButton],
         "advanced": [dialog.logsFolder],
@@ -604,6 +609,7 @@ def test_option_names_under_a_header_start_on_the_header_left(
             dialog.downloadPathLabel,
             dialog.favoritesLabel,
             dialog.defaultResolutionLabel,
+            dialog.nameTemplateLabel,
         ],
         "display": [row.label for row in dialog.displayRows.values()],
         "account": [dialog.nidautLabel, dialog.nidsesLabel, dialog.helpButton],

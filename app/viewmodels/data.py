@@ -2,6 +2,7 @@
 
 from core.media.representations import file_tag, is_original, shown_frame_rate
 from core.models.download_state import DownloadState
+from core.utils.paths import DEFAULT_NAME_TEMPLATE
 
 # ContentItem.section_check의 값 — 해상도를 바꾼 뒤 새 해상도의 길이를 확인하는 조회의 상태
 SECTION_CHECK_PENDING = "pending"  # 조회 중 — 구간은 선언 프레임률로만 맞춰져 있다
@@ -111,6 +112,10 @@ class ContentItem:
         # 카드를 추가할 때 고를 해상도(짧은 변 px) — 등록한 때의 설정 `defaultResolution`. None이면 가장
         # 높은 것. 카드 위젯이 해상도 목록을 처음 정렬할 때 한 번 쓴다(#646)
         self.preferred_resolution: int | None = None
+
+        # 카드를 추가한 때의 파일명 템플릿 — 받기 시작할 때 이 템플릿으로 이름을 푼다. 그 뒤 설정을 바꿔도
+        # 이 카드는 그대로다(#648)
+        self.name_template: str = DEFAULT_NAME_TEMPLATE
 
         self.resolution = resolution
         self.total_size = ""

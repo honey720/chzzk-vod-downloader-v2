@@ -32,6 +32,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 from typing import Protocol
@@ -44,6 +45,7 @@ from app.system.user_activity import user_interacting
 from app.viewmodels.clock_text import clock_text
 from app.viewmodels.data import ContentItem
 from app.viewmodels.footer_monitor import TransferReading, transfer_reading
+from app.viewmodels.name_template import name_fields
 from app.viewmodels.section_edit import take_section_head, watch_section_head
 from app.viewmodels.staged_progress import StagedProgress
 from core.models.events import DownloadCounters, ProgressEvent
@@ -233,7 +235,12 @@ class DownloadViewModel(QObject):
                 # 파일 번호는 구간 목록의 순서다 — 뺀 구간의 번호는 비운다(3개 중 2번을 빼면
                 # _1 · _3). 번호를 당기면 유저가 정한 순서와 파일 이름이 어긋난다
                 numbered = build_section_output_paths(
-                    item.download_path, item.title, item.resolution, len(selections)
+                    item.download_path,
+                    item.title,
+                    item.resolution,
+                    len(selections),
+                    item.name_template,
+                    name_fields(item, datetime.now()),
                 )
                 release_output_paths(numbered[number] for number in unfit)
                 paths = tuple(numbered[number] for number in kept)
@@ -853,7 +860,12 @@ def _resume_for_edited_sections(
         return None
     # 새로 생긴 번호의 이름만 얻는다 — 배정은 예약까지 하므로 곧바로 풀고, 시작할 때 다시 예약한다
     numbered = build_section_output_paths(
-        item.download_path, item.title, item.resolution, len(selections)
+        item.download_path,
+        item.title,
+        item.resolution,
+        len(selections),
+        item.name_template,
+        name_fields(item, datetime.now()),
     )
     release_output_paths(numbered)
     paths = tuple(
