@@ -7,6 +7,7 @@
 import ctypes
 import faulthandler
 import gc
+import logging
 import os
 import re
 import socket
@@ -254,6 +255,19 @@ def _pin_system_language(monkeypatch: pytest.MonkeyPatch) -> None:
     tests/app/logic/test_ui_language.py가 갈래마다 잰다.
     """
     monkeypatch.setattr(ui_language, "system_language", lambda: "en_US")
+
+
+@pytest.fixture(autouse=True)
+def _keep_root_log_level() -> Iterator[None]:
+    """루트 로거 레벨을 테스트 끝에 되돌린다 (#649).
+
+    설정 창 저장 · 초기화가 본 창에서 루트 레벨을 바꾼다 — 되돌리지 않으면 뒤 테스트의 로그 캡처가 앞 테스트의
+    레벨을 잰다.
+    """
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 # ============ 전역 choose_temp_dir 격리 (#192) ============

@@ -40,7 +40,7 @@ def test_unread_ffmpeg_version_is_unknown(monkeypatch: pytest.MonkeyPatch) -> No
 def test_diagnostics_hold_no_cookie_or_path(tmp_path: Path) -> None:
     """진단 글에 쿠키 · 경로 · 즐겨찾기 · 컴퓨터 이름이 없어야 한다 — 실제 앱 버전 · ffmpeg으로.
 
-    쿠키 · 저장 위치 · 즐겨찾기 · 최근 위치를 저장 -> 그 값 · 앱 데이터 폴더 · 홈 · 작업 폴더 · 경로 구분자 없음
+    쿠키 · 저장 위치 · 즐겨찾기 · 최근 위치를 저장 -> 그 값 · 앱 데이터 폴더 · 홈 · 작업 폴더 없음, OS 줄 밖에 경로 구분자 없음
     """
     saved = str(tmp_path / "vod")
     write_settings(
@@ -54,7 +54,10 @@ def test_diagnostics_hold_no_cookie_or_path(tmp_path: Path) -> None:
     text = diagnostics.diagnostics_text()
     assert text.startswith("App: "), "전제 — 글이 나왔다"
     hidden = [AUT, SES, saved, "fav-name", settings_module.data_dir(), os.getcwd()]
-    hidden += [os.path.expanduser("~"), "/", "\\"]
+    hidden.append(os.path.expanduser("~"))
     assert [value for value in hidden if value in text] == []
+    # OS 이름에는 「/」가 있을 수 있다(Debian GNU/Linux)
+    others = [line for line in text.split("\n") if not line.startswith("OS: ")]
+    assert [line for line in others if "/" in line or "\\" in line] == []
     node = platform.node()
     assert not node or f" {node}" not in text

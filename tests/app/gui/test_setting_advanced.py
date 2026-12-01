@@ -36,18 +36,7 @@ COPIED_WAIT_MS = 5000  # 복사 버튼 글이 돌아오기를 기다리는 한�
 
 
 @pytest.fixture
-def root_level() -> Iterator[None]:
-    """루트 로거 레벨을 끝에 되돌린다."""
-    root = logging.getLogger()
-    level = root.level
-    yield
-    root.setLevel(level)
-
-
-@pytest.fixture
-def sandbox(
-    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, root_level: None
-) -> Iterator[None]:
+def sandbox(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """본 창을 띄우는 테스트의 전역 상태(테마 · 남은 창)를 끝에 되돌리고 네트워크 · 디스크 측정을 막는다."""
 
     class _FailingSession:
