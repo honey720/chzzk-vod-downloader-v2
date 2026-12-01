@@ -43,7 +43,7 @@ from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
-from app.widgets.focus_ring import opened_by_keyboard, watch_dialog_buttons
+from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
 from core.media.representations import file_tag
@@ -427,14 +427,11 @@ class CardEditDialog(QDialog):
 
         초점이 「구간 편집…」에 남으면 이어서 친 Enter가 그 버튼을 눌러(`keyPressEvent`) 구간 창을 다시 연다.
         닫힌 구간 창은 마지막 입력의 종류를 이 창에 넘기므로(`track_input`) 키보드로 닫았는지는 이 창에 적힌
-        종류로 읽는다. 창이 아직 비활성이면 종류는 창을 오갈 때의 규칙(`FocusHandover`)이 정한다.
+        종류로 읽는다. 이 창이 아직 비활성이면 초점 까닭이 전해지지 않아 표시를 따로 켠다.
         """
-        reason = (
-            Qt.FocusReason.TabFocusReason
-            if opened_by_keyboard(dialog)
-            else Qt.FocusReason.OtherFocusReason
-        )
-        self.saveButton.setFocus(reason)
+        self.saveButton.setFocus(Qt.FocusReason.OtherFocusReason)
+        if opened_by_keyboard(dialog):
+            mark_key_focus(self.saveButton)
 
     # ---- 저장 · 취소 ----
 
