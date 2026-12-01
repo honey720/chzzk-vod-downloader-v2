@@ -255,16 +255,26 @@ def test_only_the_title_is_cut_when_the_bytes_are_too_many() -> None:
     assert len(name.encode("utf-8")) + 3 > MAX_NAME_BYTES
 
 
-def test_every_title_is_cut_the_same() -> None:
-    """{title}이 둘이면 두 자리가 같은 글로 잘리고 상한 안이어야 한다.
+@pytest.mark.parametrize(
+    ("title", "room"),
+    [
+        ("a" * 300, 1),
+        ("가" * 100, 5),
+    ],  # 둘로 나눈 나머지 · 자리마다 한 글자(3바이트)에 못 미치는 몫
+    ids=["units", "bytes"],
+)
+def test_every_title_is_cut_the_same_and_fills_the_limit(title: str, room: int) -> None:
+    """{title}이 둘이면 두 자리가 같은 글로 잘리고 상한을 다 써야 한다.
 
-    제목 "a" × 300 · "{title}-{title}" -> 앞 = 뒤, 해시 표식 둘
+    "a" × 300(경로 글자) · "가" × 100(바이트), "{title}-{title}" -> 앞 = 뒤, 해시 표식 둘, 상한까지 남은 자리 ≤ room
     """
-    title = "a" * 300
     name = _name(title, "{title}-{title}")
     first, second = name.removesuffix(".mp4").split("-")
     assert first == second and first.endswith(f" ~{_digest(title)}")
     _assert_within_limits(name)
+    left_units = MAX_PATH_UNITS - _units(os.path.join(FOLDER, name))
+    left_bytes = MAX_NAME_BYTES - len(name.encode("utf-8"))
+    assert min(left_units, left_bytes) <= room
 
 
 @pytest.mark.parametrize(
