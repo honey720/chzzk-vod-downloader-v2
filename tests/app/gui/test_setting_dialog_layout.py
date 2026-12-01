@@ -47,7 +47,11 @@ from tests.support.settings_db import write_settings
 
 #: 각 탭 쪽의 (라벨, 필드) 짝 — objectName. 도움말 버튼은 라벨 열에 홀로 있다.
 ROWS = {
-    "generalPage": [("languageLabel", "language"), ("afterDownloadLabel", "afterDownload")],
+    "generalPage": [  # 체크박스 행은 test_setting_check_rows가 잰다
+        ("languageLabel", "language"),
+        ("themeLabel", "theme"),
+        ("afterDownloadLabel", "afterDownload"),
+    ],
     "downloadPage": [  # 경로 줄 · 즐겨찾기는 칸 묶음 위젯이 필드다(#646)
         ("downloadPathLabel", "downloadPathRow"),
         ("favoritesLabel", "favoritesBox"),
@@ -59,12 +63,17 @@ ROWS = {
 #: 목록 첫 줄 글자에 맞추는 라벨 — `test_favorites_label_text_sits_on_the_first_row`가 잰다(#646)
 LIST_LABELS = {"favoritesLabel"}
 #: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
-SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "logsFolder"}
+SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "theme", "logsFolder"}
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
 TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
 TAB_ORDER = {
-    "general": ["language", "afterDownload"],
+    "general": [
+        "language",
+        "theme",
+        "animations",
+        "afterDownload",
+    ],  # 「앱」 셋(#649) → 다운로드 후 동작
     "download": [  # 경로 줄 버튼 둘 → 즐겨찾기 목록 → 즐겨찾기 버튼 다섯 → 기본 해상도(#646)
         "downloadPathBrowse",
         "downloadPathDefault",
@@ -76,7 +85,7 @@ TAB_ORDER = {
         "favoriteRemove",
         "defaultResolution",
     ],
-    "display": ["cardStateTint", "cardCompactThumbnail", "animations"],  # 체크박스 셋(#645)
+    "display": ["cardCompactThumbnail", "cardStateTint"],  # 「카드」 체크박스 둘(#649)
     "account": ["nidaut", "nidses", "helpButton"],
     "advanced": ["logsFolder"],
 }
@@ -341,7 +350,7 @@ def test_rows_in_a_box_share_columns(dialog) -> None:
 def test_tab_order_runs_tabs_then_the_page_then_save_cancel(dialog, key: str) -> None:
     """Tab 은 탭 다섯 → 고른 탭 쪽의 칸(위에서 아래로) → 저장/취소 순이다.
 
-    일반: 언어 → 다운로드 후 동작, 화면: 색조 → 썸네일 줄이기 → 애니메이션, 계정: 쿠키 두 칸 → 도움말,
+    일반: 언어 → 테마 → 애니메이션 → 다운로드 후 동작, 화면: 썸네일 줄이기 → 색조, 계정: 쿠키 두 칸 → 도움말,
     고급: 로그 폴더, 다운로드: 찾기… → 기본 위치 → 즐겨찾기 목록 → 버튼 다섯 → 기본 해상도
     """
     dialog.showTab(TAB_KEYS.index(key))

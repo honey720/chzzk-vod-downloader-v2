@@ -695,6 +695,10 @@ Check your connection and cookies, then open this window again.</source>
         <translation>기본 해상도</translation>
     </message>
     <message>
+        <source>Theme</source>
+        <translation>테마</translation>
+    </message>
+    <message>
         <source>App</source>
         <translation>앱</translation>
     </message>
@@ -709,6 +713,18 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Defaults for new cards</source>
         <translation>새 카드 기본값</translation>
+    </message>
+    <message>
+        <source>Cards</source>
+        <translation>카드</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>쿠키</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>로그</translation>
     </message>
     <message>
         <source>General</source>
@@ -741,6 +757,18 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Highest</source>
         <translation>가장 높은 것</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>시스템</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>다크</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>라이트</translation>
     </message>
     <message>
         <source>Save the changed settings?</source>

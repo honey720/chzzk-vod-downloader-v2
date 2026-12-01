@@ -15,7 +15,14 @@ from pytestqt.qtbot import QtBot
 from PySide6.QtCore import Qt, QTimer, QTranslator
 from PySide6.QtGui import QGuiApplication, QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QPushButton,
+    QWidget,
+)
 
 import app.system.settings as settings
 import app.theme as theme
@@ -47,10 +54,14 @@ ITEM_TABS = {
     "helpButton": "account",
     "logsFolder": "advanced",
     "logsFolderLabel": "advanced",
-    # 화면 탭 체크박스(#645) — 체크박스 글이 라벨이다
+    # 일반 탭 「앱」(#649)
+    "theme": "general",
+    "themeLabel": "general",
+    "animations": "general",
+    "animationsLabel": "general",
+    # 화면 탭 체크박스(#645)
     "cardStateTint": "display",
     "cardCompactThumbnail": "display",
-    "animations": "display",
 }
 TAB_NAMES = {
     "ko_KR": ["일반", "다운로드", "화면", "계정", "고급"],
@@ -65,6 +76,7 @@ SAVED = {
     "cardStateTint": False,
     "cardCompactThumbnail": True,
     "animations": False,
+    "theme": "light",
 }
 
 
@@ -90,9 +102,13 @@ def _change_language(dialog: SettingDialog) -> None:
     dialog.language.setCurrentIndex(dialog.language.findData("en_US"))
 
 
+def _change_theme(dialog: SettingDialog) -> None:
+    dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
+
+
 def _toggle(key: str) -> Callable[[SettingDialog], None]:
-    """화면 탭 체크박스 하나를 뒤집는 동작(#645)."""
-    return lambda dialog: dialog.displayChecks[key].toggle()
+    """체크박스(objectName = 설정 키) 하나를 뒤집는 동작(#645)."""
+    return lambda dialog: dialog.findChild(QCheckBox, key).toggle()
 
 
 #: 칸 → (값을 바꾸는 함수, 그 칸이 쓰는 키, 바꾼 뒤 저장될 값)
@@ -105,6 +121,7 @@ FIELDS: dict[str, tuple[Callable[[SettingDialog], None], str, object]] = {
     "cardStateTint": (_toggle("cardStateTint"), "cardStateTint", True),
     "cardCompactThumbnail": (_toggle("cardCompactThumbnail"), "cardCompactThumbnail", False),
     "animations": (_toggle("animations"), "animations", True),
+    "theme": (_change_theme, "theme", "dark"),
 }
 
 
@@ -112,8 +129,9 @@ def _shown_value(dialog: SettingDialog, key: str) -> object:
     """설정 창 칸이 보이는 값 — 키마다 저장할 꼴로."""
     if key == "cookies":
         return {"NID_AUT": dialog.nidaut.text(), "NID_SES": dialog.nidses.text()}
-    if key in dialog.displayChecks:
-        return dialog.displayChecks[key].isChecked()
+    check = dialog.findChild(QCheckBox, key)
+    if check is not None:
+        return check.isChecked()
     return getattr(dialog, key).currentData()
 
 

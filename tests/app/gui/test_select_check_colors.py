@@ -28,6 +28,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     open_window,
 )
 from tests.app.gui.test_setting_check_rows import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    OFF_ROW,
     _box_edge,
     _label,
     opened,
@@ -183,16 +184,16 @@ def test_unchecked_hover_matches_the_setting_dialog_box(
 ) -> None:
     """꺼진 상자 호버 테두리 색이 선택 줄 체크박스와 설정 창 체크박스에서 같아야 한다.
 
-    다크 · 라이트, 선택 줄 상태 0 · 체크박스 위 합성 이동, 설정 창 화면 탭 둘째 행 끔 · 옵션명 위 합성 이동
+    다크 · 라이트, 선택 줄 상태 0 · 체크박스 위 합성 이동, 설정 창 화면 탭 썸네일 줄이기 행 끔 · 옵션명 위 합성 이동
     -> 두 상자 왼쪽 테두리 pixel의 세 채널 차의 합 ≤ 24
     """
     _hover(selecting)
     bar_edge = _edge(selecting)
     dialog = opened(0)
-    label = _label(dialog, 1)
+    label = _label(dialog, OFF_ROW)
     QTest.mouseMove(dialog.windowHandle(), label.mapTo(dialog, label.rect().center()))
     _pump()
-    dialog_edge = _box_edge(dialog, 1)
+    dialog_edge = _box_edge(dialog, OFF_ROW)
     gap = (
         abs(bar_edge.red() - dialog_edge.red())
         + abs(bar_edge.green() - dialog_edge.green())

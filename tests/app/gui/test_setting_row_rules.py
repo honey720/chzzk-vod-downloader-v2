@@ -51,25 +51,23 @@ WINDOW_GROUND = {"dark": "#1b1c1f", "light": "#f9fafd"}  # 메인 창 · 다른 
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 CODES = ("ko_KR", "en_US")  # 재는 언어
 RULE_TABS = ("general", "download", "display")  # 작은 컨트롤이 있는 탭
-HEADED_TABS = ("general", "download")  # 묶음 머리글이 있는 탭
-#: 탭마다 띠 수 — 머리글이 있으면 묶음마다 하나, 없으면 행 전체가 하나
+#: 탭마다 띠 수 — 묶음마다 하나
 BANDS = {"general": 2, "download": 2, "display": 1, "account": 1, "advanced": 1}
-PLAIN_TABS = ("display", "account", "advanced")  # 묶음 머리글이 없는 탭
 #: 묶음 머리글 글 — 탭마다 위에서 아래(`translations/*.ts`)
 HEADERS = {
     "ko_KR": {
         "general": ["앱", "다운로드가 끝나면"],
         "download": ["저장 위치", "새 카드 기본값"],
-        "display": [],
-        "account": [],
-        "advanced": [],
+        "display": ["카드"],
+        "account": ["쿠키"],
+        "advanced": ["로그"],
     },
     "en_US": {
         "general": ["App", "When downloads finish"],
         "download": ["Save location", "Defaults for new cards"],
-        "display": [],
-        "account": [],
-        "advanced": [],
+        "display": ["Cards"],
+        "account": ["Cookies"],
+        "advanced": ["Logs"],
     },
 }
 
@@ -181,7 +179,7 @@ def _lines(page: QWidget) -> list[QRect]:
 def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
     """탭 쪽 행마다 초점을 받는 칸 덩어리(작은 컨트롤 · 넓은 칸 · 라벨 열 버튼) — 위에서 아래."""
     units = {
-        "general": [dialog.language, dialog.afterDownload],
+        "general": [dialog.language, dialog.theme, dialog.animations, dialog.afterDownload],
         "download": [dialog.downloadPathRow, dialog.favoritesBox, dialog.defaultResolution],
         "display": list(dialog.displayChecks.values()),
         "account": [dialog.nidaut, dialog.nidses, dialog.helpButton],
@@ -283,16 +281,23 @@ def test_controls_in_a_page_are_32_high(
 def test_single_line_rows_are_48_high(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """한 줄 행이 48 간격으로 쌓이고 첫 컨트롤이 탭 쪽 위끝에서 8 아래여야 한다.
+    """묶음의 한 줄 행이 48 간격으로 쌓이고 첫 컨트롤이 머리글 아래끝에서 8 아래여야 한다.
 
-    ko · en, 화면 탭 체크박스 셋 · 계정 탭 입력 칸 둘 -> 첫 위끝 = 8, 이웃 위끝 차 = 48
+    ko · en, 일반 「앱」(언어 · 테마 · 애니메이션) · 화면 체크박스 둘 · 계정 입력 칸 둘
+    -> 첫 위끝 - 머리글 아래끝 = 8, 이웃 위끝 차 = 48
     """
     dialog = opened(code)
-    for key, kinds, count in (("display", (QCheckBox,), 3), ("account", (QLineEdit,), 2)):
+    for key, widgets in (
+        ("general", [dialog.language, dialog.theme, dialog.animations]),
+        ("display", list(dialog.displayChecks.values())),
+        ("account", [dialog.nidaut, dialog.nidses]),
+    ):
         page = _page(dialog, key)
-        tops = sorted(_rect(w, page).top() for kind in kinds for w in _visible(page, kind))
-        assert len(tops) == count, f"{key}: 전제 — 컨트롤 수"
-        assert tops[0] == PAD, f"{key}: 첫 컨트롤 위끝 {tops[0]}"
+        count = len(widgets)
+        tops = [_rect(w, page).top() for w in widgets]
+        header = _rect(_headers(page)[0], page)
+        first = tops[0] - (header.bottom() + 1)
+        assert first == PAD, f"{key}: 머리글 ↔ 첫 컨트롤 {first}"
         assert [b - a for a, b in zip(tops, tops[1:])] == [ROW] * (count - 1), f"{key}: {tops}"
 
 
@@ -342,11 +347,11 @@ def test_group_headers_have_no_bottom_line(
 ) -> None:
     """묶음 머리글의 네 변과 글자 없는 열이 모두 창 바탕색이어야 한다 — 어느 변에도 선이 없다.
 
-    ko, 다크, 일반 · 다운로드 머리글 넷, 맨 위 · 맨 아래 줄 전체와 오른쪽 끝 두 열의 모든 줄
+    ko, 다크, 다섯 탭 머리글 일곱, 맨 위 · 맨 아래 줄 전체와 오른쪽 끝 두 열의 모든 줄
     -> #1b1c1f(정확히 같은 색. 왼쪽 선은 맨 위 · 맨 아래 줄의 왼쪽 끝에 걸린다)
     """
     dialog = opened("ko_KR")
-    for key in HEADED_TABS:
+    for key in TAB_KEYS:
         page = _page(dialog, key)
         image = dialog.grab().toImage()
         headers = _headers(page)
@@ -374,13 +379,43 @@ def test_group_headers_have_no_bottom_line(
 def test_choice_fields_in_a_tab_share_one_width(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """일반 탭의 선택 칸 둘(언어 · 다운로드 후 동작) 폭이 같아야 한다.
+    """일반 탭의 선택 칸 셋(언어 · 테마 · 다운로드 후 동작) 폭이 같아야 한다.
 
-    ko · en, 최소폭 -> language.width = afterDownload.width
+    ko · en, 최소폭 -> language.width = theme.width = afterDownload.width
     """
     dialog = opened(code)
-    _page(dialog, "general")
-    assert dialog.language.width() == dialog.afterDownload.width()
+    page = _page(dialog, "general")
+    combos = (dialog.language, dialog.theme, dialog.afterDownload)
+    assert all(page.isAncestorOf(combo) and combo.isVisible() for combo in combos), "전제"
+    assert len({combo.width() for combo in combos}) == 1, [combo.width() for combo in combos]
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_app_group_rows_run_language_theme_animations(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """일반 탭 「앱」 띠 안의 칸이 위에서 아래로 언어 · 테마 · 애니메이션이어야 한다.
+
+    ko · en, 첫 띠 안의 보이는 선택 칸 · 체크박스 objectName -> [language, theme, animations]
+    """
+    page = _page(opened(code), "general")
+    band = _rect(_bands(page)[0], page)
+    inside = [w for w in _small_controls(page) if band.contains(_rect(w, page))]
+    names = [w.objectName() for w in sorted(inside, key=lambda w: _rect(w, page).top())]
+    assert names == ["language", "theme", "animations"]
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_display_tab_holds_the_two_card_checks(
+    opened: Callable[[str, int], SettingDialog], code: str
+) -> None:
+    """화면 탭의 작은 컨트롤이 위에서 아래로 썸네일 줄이기 · 완료 · 실패 색조 둘뿐이어야 한다.
+
+    ko · en, 보이는 선택 칸 · 체크박스 objectName -> [cardCompactThumbnail, cardStateTint]
+    """
+    page = _page(opened(code), "display")
+    controls = sorted(_small_controls(page), key=lambda w: _rect(w, page).top())
+    assert [w.objectName() for w in controls] == ["cardCompactThumbnail", "cardStateTint"]
 
 
 @pytest.mark.parametrize("code", CODES)
@@ -389,11 +424,11 @@ def test_choice_fields_fit_their_longest_choice(
 ) -> None:
     """선택 칸의 글 칸이 가장 긴 선택지 글 폭보다 좁지 않아야 한다.
 
-    ko · en, 선택 칸 셋 -> 스타일 글 칸(SC_ComboBoxEditField) 폭 ≥ 선택지 글 폭 최대
+    ko · en, 선택 칸 넷 -> 스타일 글 칸(SC_ComboBoxEditField) 폭 ≥ 선택지 글 폭 최대
     """
     dialog = opened(code)
     for key, combos in (
-        ("general", (dialog.language, dialog.afterDownload)),
+        ("general", (dialog.language, dialog.theme, dialog.afterDownload)),
         ("download", (dialog.defaultResolution,)),
     ):
         _page(dialog, key)
@@ -469,7 +504,8 @@ def test_group_headers_show_their_names(
 ) -> None:
     """탭마다 묶음 머리글 글이 위에서 아래 차례로 정한 문구여야 한다.
 
-    ko -> 일반 [앱, 다운로드가 끝나면] · 다운로드 [저장 위치, 새 카드 기본값] · 나머지 없음, en -> 영어 문구
+    ko -> 일반 [앱, 다운로드가 끝나면] · 다운로드 [저장 위치, 새 카드 기본값] ·
+    화면 [카드] · 계정 [쿠키] · 고급 [로그], en -> 영어 문구
     """
     dialog = opened(code)
     shown = {key: [h.text() for h in _headers(_page(dialog, key))] for key in TAB_KEYS}
@@ -482,10 +518,10 @@ def test_group_headers_are_16_px_bold(
 ) -> None:
     """묶음 머리글 글꼴이 16px 굵게여야 한다.
 
-    ko · en, 일반 · 다운로드 탭 머리글 넷 -> font pixelSize 16 · bold
+    ko · en, 다섯 탭 머리글 일곱 -> font pixelSize 16 · bold
     """
     dialog = opened(code)
-    for key in ("general", "download"):
+    for key in TAB_KEYS:
         for header in _headers(_page(dialog, key)):
             assert header.font().pixelSize() == HEADER_PX, header.text()
             assert header.font().bold(), header.text()
@@ -532,12 +568,15 @@ def test_option_name_text_starts_on_the_header_text_line(
 ) -> None:
     """머리글 아래 옵션명 글자 시작 x가 머리글 글자 시작 x와 2px 안이어야 한다.
 
-    ko · en, 일반 · 다운로드 탭 -> |옵션명 글자 시작 x - 머리글 글자 시작 x| ≤ 2(첫 글자 side bearing 뺌)
+    ko · en, 다섯 탭 -> |옵션명 글자 시작 x - 머리글 글자 시작 x| ≤ 2(첫 글자 side bearing 뺌)
     """
     dialog = opened(code)
     for key, label in (
         ("general", dialog.languageLabel),
         ("download", dialog.downloadPathLabel),
+        ("display", next(iter(dialog.displayRows.values())).label),
+        ("account", dialog.nidautLabel),
+        ("advanced", dialog.logsFolderLabel),
     ):
         page = _page(dialog, key)
         header = _headers(page)[0]
@@ -549,45 +588,31 @@ def test_option_name_text_starts_on_the_header_text_line(
 def test_option_names_under_a_header_start_on_the_header_left(
     opened: Callable[[str, int], SettingDialog], code: str
 ) -> None:
-    """머리글이 있는 탭의 옵션명 왼쪽 끝이 모두 머리글 왼쪽 끝(12)이어야 한다.
+    """옵션명 · 라벨 열 버튼 왼쪽 끝이 모두 머리글 왼쪽 끝(12)이어야 한다.
 
-    ko · en, 일반 · 다운로드 탭 -> 머리글 왼쪽 끝 x(창 좌표) 집합 = 옵션명 왼쪽 끝 x 집합 = {12}
+    ko · en, 다섯 탭 -> 머리글 왼쪽 끝 x(창 좌표) 집합 = 옵션명 왼쪽 끝 x 집합 = {12}
     """
     dialog = opened(code)
     labels = {
-        "general": [dialog.languageLabel, dialog.afterDownloadLabel],
+        "general": [
+            dialog.languageLabel,
+            dialog.themeLabel,
+            dialog.animationsRow.label,
+            dialog.afterDownloadLabel,
+        ],
         "download": [
             dialog.downloadPathLabel,
             dialog.favoritesLabel,
             dialog.defaultResolutionLabel,
         ],
-    }
-    for key in HEADED_TABS:
-        page = _page(dialog, key)
-        heads = {_rect(h, dialog).left() for h in _headers(page)}
-        assert heads == {OUTER}, f"{key}: 머리글 왼쪽 끝 {sorted(heads)}"
-        lefts = {_rect(label, dialog).left() for label in labels[key]}
-        assert lefts == {OUTER}, f"{key}: 옵션명 왼쪽 끝 {sorted(lefts)}"
-
-
-@pytest.mark.parametrize("code", CODES)
-def test_option_names_without_a_header_start_at_the_outer_margin(
-    opened: Callable[[str, int], SettingDialog], code: str
-) -> None:
-    """머리글이 없는 탭의 옵션명 · 라벨 열 버튼 왼쪽 끝이 창 왼쪽 끝 + 12여야 한다.
-
-    ko · en, 화면 · 계정 · 고급 탭 -> 머리글 0개, 옵션명(체크박스 옵션명 · 쿠키 라벨 둘 · 도움말 · 로그 폴더 라벨)
-    왼쪽 끝 x(창 좌표) 집합 = {12}
-    """
-    dialog = opened(code)
-    labels = {
         "display": [row.label for row in dialog.displayRows.values()],
         "account": [dialog.nidautLabel, dialog.nidsesLabel, dialog.helpButton],
         "advanced": [dialog.logsFolderLabel],
     }
-    for key in PLAIN_TABS:
+    for key in TAB_KEYS:
         page = _page(dialog, key)
-        assert _headers(page) == [], f"{key}: 전제 — 머리글 없음"
+        heads = {_rect(h, dialog).left() for h in _headers(page)}
+        assert heads == {OUTER}, f"{key}: 머리글 왼쪽 끝 {sorted(heads)}"
         lefts = {_rect(label, dialog).left() for label in labels[key]}
         assert lefts == {OUTER}, f"{key}: 옵션명 왼쪽 끝 {sorted(lefts)}"
 
@@ -609,14 +634,14 @@ def test_first_tab_starts_on_the_option_name_left(
 
 @pytest.mark.parametrize(
     "key, last",
-    [("general", "language"), ("download", "favoritesBox")],
+    [("general", "animations"), ("download", "favoritesBox")],
 )
 def test_second_group_header_sits_twenty_four_below_the_first_group(
     opened: Callable[[str, int], SettingDialog], key: str, last: str
 ) -> None:
     """둘째 묶음 머리글 위끝이 첫 묶음 마지막 행 아래끝보다 24 아래여야 한다.
 
-    ko, 일반 탭(마지막 행 = 언어) · 다운로드 탭(마지막 행 = 즐겨찾기) -> 둘째 머리글 위 - (칸 아래 + 8) = 24
+    ko, 일반 탭(마지막 행 = 애니메이션) · 다운로드 탭(마지막 행 = 즐겨찾기) -> 둘째 머리글 위 - (칸 아래 + 8) = 24
     """
     dialog = opened("ko_KR")
     page = _page(dialog, key)
@@ -680,8 +705,8 @@ def test_bands_hold_their_rows_with_eight_around(
     for key in TAB_KEYS:
         page = _page(dialog, key)
         units = [_rect(w, page) for w in _row_units(dialog, key)]
-        # 머리글 사이로 묶음을 가른다 — 머리글이 없으면 묶음 하나
-        starts = [_rect(h, page).top() for h in _headers(page)] or [-1]
+        # 머리글 사이로 묶음을 가른다
+        starts = [_rect(h, page).top() for h in _headers(page)]
         groups = [
             [unit for unit in units if start < unit.top() < end]
             for start, end in zip(starts, [*starts[1:], page.height()], strict=True)
@@ -697,10 +722,10 @@ def test_group_headers_sit_outside_the_bands(
 ) -> None:
     """머리글 아래끝이 그 묶음 띠 위끝과 맞닿고 어느 띠와도 겹치지 않아야 한다.
 
-    ko · en, 일반 · 다운로드 탭 -> 머리글 아래 + 1 = 같은 차례 띠 위, 머리글 ∩ 띠 = 빈 사각형
+    ko · en, 다섯 탭 -> 머리글 아래 + 1 = 같은 차례 띠 위, 머리글 ∩ 띠 = 빈 사각형
     """
     dialog = opened(code)
-    for key in HEADED_TABS:
+    for key in TAB_KEYS:
         page = _page(dialog, key)
         heads = [_rect(h, page) for h in _headers(page)]
         bands = [_rect(band, page) for band in _bands(page)]
