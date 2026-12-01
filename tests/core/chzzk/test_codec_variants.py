@@ -201,6 +201,22 @@ def test_hevc_of_another_bandwidth_is_folded_and_the_avc_key_finds_avc() -> None
     assert select_variant(master, _track(video=5000000)) == "avc.m3u8"
 
 
+def test_track_of_hevc_is_replaced_after_it_is_told_apart() -> None:
+    """트랙이 가리키는 변형을 정한 뒤에 AVC로 바꿔야 한다 — 먼저 빼면 하나로 정할 수 없다.
+
+    1920x1080 HEVC 60fps 5192000 · AVC 60fps 8192000 · HEVC 30fps 4192000,
+    프레임률을 모르는 트랙 5000000 + 192000
+    -> "avc.m3u8"
+    """
+    master = _text(
+        (_line(HEVC, bandwidth=5192000), "hevc.m3u8"),
+        (_line(AVC), "avc.m3u8"),
+        (_line(HEVC, fps="30.00", bandwidth=4192000), "hevc30.m3u8"),
+    )
+
+    assert select_variant(master, _track(video=5000000, fps=None)) == "avc.m3u8"
+
+
 def test_fold_without_a_declared_frame_rate() -> None:
     """두 변형이 모두 FRAME-RATE를 선언하지 않으면 같은 것으로 보고, 한쪽만 선언하면 접지 않아야 한다.
 

@@ -167,29 +167,29 @@ def select_variant(master_text: str, track: PlaybackTrack) -> str:
     BANDWIDTH(영상 + 오디오 비트레이트)로 좁힌다. 좁히는 값은 양쪽이 모두 선언했을
     때만 견준다. 끝에 하나가 남아야 한다 — 아무거나 고르지 않는다.
 
-    같은 크기 · 프레임률의 AVC 변형이 있는 다른 코덱 변형은 처음부터 뺀다(#693). 트랙에는 코덱이
-    없어, 해상도가 같은 두 트랙 중 HEVC 트랙이 골라졌어도 AVC를 받게 한다.
+    둘 이상이 남으면 AVC 변형을 고르고, 하나로 정해진 변형이 AVC가 아니면 같은 크기 · 프레임률의
+    AVC 변형으로 바꾼다(#693). 해상도가 같은 두 트랙 중 HEVC 트랙이 골라졌어도 AVC를 받게 한다.
 
     Raises:
         StreamSelectionError: 맞는 변형이 없거나 하나로 정해지지 않는 경우
     """
     wanted = f"{track.width}x{track.height}"
-    candidates = _fold_other_codecs(
-        [variant for variant in _variants(master_text) if variant.size == wanted]
-    )
-    if not candidates:
+    variants = [variant for variant in _variants(master_text) if variant.size == wanted]
+    if not variants:
         raise StreamSelectionError(
             f"{track.resolution} 해상도 스트림을 찾을 수 없습니다. (크기 {wanted}인 변형 없음)"
         )
 
-    candidates = _narrow(candidates, track.frame_rate, track.video_bitrate + track.audio_bitrate)
+    candidates = _prefer_avc(
+        _narrow(variants, track.frame_rate, track.video_bitrate + track.audio_bitrate)
+    )
 
     if len(candidates) != 1:
         raise StreamSelectionError(
             f"{track.resolution} 해상도 스트림을 하나로 정할 수 없습니다. "
             f"(크기 {wanted}, 남은 변형 {len(candidates)}개)"
         )
-    return candidates[0].uri
+    return _avc_twin_uri(variants, candidates[0].uri)
 
 
 _LEGACY_SIZE = r"RESOLUTION=\d+x{resolution}"  # 트랙 정보가 없을 때의 규칙 — 세로값으로 찾는다
@@ -212,13 +212,12 @@ def select_variant_by_height(master_text: str, resolution: int) -> str:
     lines = master_text.splitlines()
     for number, line in enumerate(lines[:-1]):
         if pattern.search(line):
-            return _avc_twin_uri(master_text, lines[number + 1].strip())
+            return _avc_twin_uri(_variants(master_text), lines[number + 1].strip())
     raise StreamSelectionError(f"{resolution} 해상도 스트림을 찾을 수 없습니다.")
 
 
-def _avc_twin_uri(master_text: str, uri: str) -> str:
+def _avc_twin_uri(variants: list[_Variant], uri: str) -> str:
     """주소가 uri인 변형 대신 받을 AVC 변형의 주소. 그런 변형이 없으면 uri 그대로다."""
-    variants = _variants(master_text)
     found = next((variant for variant in variants if variant.uri == uri), None)
     if found is None or not found.is_other_codec:
         return uri
