@@ -413,12 +413,12 @@ class TestSaveAndReset:
     def test_reset_of_one_key_removes_only_that_row(self) -> None:
         """키 하나를 초기화하면 그 행만 지워지고 그 키는 기본값으로 읽혀야 한다.
 
-        쿠키 · 언어 행 -> reset_settings("language") -> 쿠키 행만 · 언어 en_US
+        쿠키 · 언어 행 -> reset_settings("language") -> 쿠키 행만 · 언어 system
         """
         write_settings({"cookies": COOKIES, "language": "ko_KR"})
         settings_module.reset_settings("language")
         assert read_settings() == {"cookies": COOKIES}
-        assert settings_module.load_settings()["language"] == "en_US"
+        assert settings_module.load_settings()["language"] == "system"
 
     def test_reset_of_an_unknown_key_is_refused(self) -> None:
         """표에 없는 키를 초기화하려 하면 KeyError여야 한다.

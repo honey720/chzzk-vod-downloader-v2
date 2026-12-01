@@ -1,0 +1,60 @@
+"""진단 글(app/system/diagnostics.py)에 담기는 값과 담기지 않는 값 (#649)."""
+
+import os
+import platform
+from pathlib import Path
+
+import pytest
+
+import app.system.diagnostics as diagnostics
+import app.system.settings as settings_module
+from tests.support.settings_db import write_settings
+
+AUT = "aut-placeholder-value"
+SES = "ses-placeholder-value"
+
+
+def test_diagnostics_hold_four_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """진단 글이 앱 · OS · Qt · ffmpeg 네 줄이어야 한다.
+
+    앱 "9.8.7" · ffmpeg "7.1" -> 줄 머리 App · OS · Qt · ffmpeg, 앱 줄 "App: 9.8.7", 끝 줄 "ffmpeg: 7.1"
+    """
+    monkeypatch.setattr(diagnostics.config, "get_app_version", lambda: "9.8.7")
+    monkeypatch.setattr(diagnostics, "ffmpeg_version", lambda: "7.1")
+    lines = diagnostics.diagnostics_text().split("\n")
+    assert [line.partition(": ")[0] for line in lines] == ["App", "OS", "Qt", "ffmpeg"]
+    assert lines[0] == "App: 9.8.7"
+    assert lines[-1] == "ffmpeg: 7.1"
+    assert diagnostics.qVersion() in lines[2]
+
+
+def test_unread_ffmpeg_version_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ffmpeg 버전을 얻지 못하면 그 줄이 unknown이어야 한다.
+
+    ffmpeg_version() None -> "ffmpeg: unknown"
+    """
+    monkeypatch.setattr(diagnostics, "ffmpeg_version", lambda: None)
+    assert diagnostics.diagnostics_text().endswith("\nffmpeg: unknown")
+
+
+def test_diagnostics_hold_no_cookie_or_path(tmp_path: Path) -> None:
+    """진단 글에 쿠키 · 경로 · 즐겨찾기 · 컴퓨터 이름이 없어야 한다 — 실제 앱 버전 · ffmpeg으로.
+
+    쿠키 · 저장 위치 · 즐겨찾기 · 최근 위치를 저장 -> 그 값 · 앱 데이터 폴더 · 홈 · 작업 폴더 · 경로 구분자 없음
+    """
+    saved = str(tmp_path / "vod")
+    write_settings(
+        {
+            "cookies": {"NID_AUT": AUT, "NID_SES": SES},
+            "downloadPath": saved,
+            "favoritePaths": [{"name": "fav-name", "path": saved}],
+            "recentPaths": [saved],
+        }
+    )
+    text = diagnostics.diagnostics_text()
+    assert text.startswith("App: "), "전제 — 글이 나왔다"
+    hidden = [AUT, SES, saved, "fav-name", settings_module.data_dir(), os.getcwd()]
+    hidden += [os.path.expanduser("~"), "/", "\\"]
+    assert [value for value in hidden if value in text] == []
+    node = platform.node()
+    assert not node or f" {node}" not in text

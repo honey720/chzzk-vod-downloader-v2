@@ -902,6 +902,64 @@ Check your connection and cookies, then open this window again.</source>
         <source>After Download</source>
         <translation>다운로드 후</translation>
     </message>
+    <message>
+        <source>Show a notification</source>
+        <translation>다운로드 끝 알림</translation>
+    </message>
+    <message>
+        <source>Detailed logs</source>
+        <translation>상세 로그</translation>
+    </message>
+    <message>
+        <source>Settings Folder</source>
+        <translation>설정 폴더</translation>
+    </message>
+    <message>
+        <source>Reset all settings</source>
+        <translation>설정 초기화</translation>
+    </message>
+    <message>
+        <source>Reset…</source>
+        <translation>초기화…</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>버전</translation>
+    </message>
+    <message>
+        <source>Diagnostic info</source>
+        <translation>진단 정보</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>복사됨</translation>
+    </message>
+    <message>
+        <source>About</source>
+        <translation>정보</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>&apos;{0}&apos;을(를) 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Reset all settings to their defaults?</source>
+        <translation>모든 설정을 초기화할까요?</translation>
+    </message>
+    <message>
+        <source>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</source>
+        <translation>쿠키 · 즐겨찾기도 지웁니다.
+언어는 앱을 다시 켠 뒤 바뀝니다.</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>초기화</translation>
+    </message>
 </context>
 <context>
     <name>SortButton</name>

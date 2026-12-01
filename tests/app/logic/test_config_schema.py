@@ -45,6 +45,8 @@ VALID = {
     "defaultResolution": 720,
     "theme": "light",
     "fileNameTemplate": "{channel} {title}",
+    "finishNotice": False,
+    "verboseLog": True,
 }
 
 
@@ -192,6 +194,11 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
             ("theme", ""),
             ("theme", True),
             ("theme", None),
+            # 다운로드 끝 알림 · 상세 로그(#649) — 참 · 거짓만
+            ("finishNotice", 0),
+            ("finishNotice", None),
+            ("verboseLog", "true"),
+            ("verboseLog", None),
         ),
     )
     def test_the_key_falls_back_and_the_rest_is_preserved(self, key, broken, caplog) -> None:
@@ -224,7 +231,7 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
         write_rows({**{k: json.dumps(v) for k, v in VALID.items()}, "language": text})
         with caplog.at_level("WARNING", logger="app.system.settings"):
             cfg = settings_module.open_settings()
-        assert cfg == {**VALID, "language": "en_US"}
+        assert cfg == {**VALID, "language": "system"}
         assert "language" not in _read(), "JSON이 아닌 행이 지워지지 않았다"
         assert any("'language'" in m for m in _warnings(caplog)), _warnings(caplog)
 
@@ -232,13 +239,13 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
         """시작 경로를 거치지 않은 읽기에서도 깨진 두 행만 기본값이고 나머지 키는 그대로여야 한다.
 
         language 행 = JSON 아님 · downloadPath 행 = 숫자 3 · 나머지 VALID
-        -> load_settings: language "en_US" · downloadPath "" · 나머지 VALID · 경고 둘
+        -> load_settings: language "system" · downloadPath "" · 나머지 VALID · 경고 둘
         """
         rows = {key: json.dumps(value) for key, value in VALID.items()}
         write_rows({**rows, "language": "{broken", "downloadPath": "3"})
         with caplog.at_level("WARNING", logger="app.system.settings"):
             cfg = settings_module.load_settings()
-        assert cfg == {**VALID, "language": "en_US", "downloadPath": ""}
+        assert cfg == {**VALID, "language": "system", "downloadPath": ""}
         assert any("'language'" in m for m in _warnings(caplog)), _warnings(caplog)
         assert any("'downloadPath'" in m for m in _warnings(caplog)), _warnings(caplog)
 

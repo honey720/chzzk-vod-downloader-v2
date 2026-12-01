@@ -7,6 +7,7 @@
 
 #475에서 설정 파일(config.json)이 설정 DB로 바뀌어 씨앗 · 판정 도구(`_seed_config` ·
 `_read_raw` · Cancel의 비교 대상)만 DB를 직접 읽고 쓰게 고쳤다 — 계약 넷과 단언은 그대로다.
+#649에서 언어 기본값이 "system"이 되어 씨앗의 language만 전 기본값 "en_US"로 적었다 — 단언은 그대로다.
 
 계약 넷:
   (a) 쿠키 두 칸에 값을 넣고 OK 하면 그 값이 설정에 실린다
@@ -47,7 +48,7 @@ def _seed_config() -> None:
     write_rows(
         {
             key: json.dumps(value, indent=8, sort_keys=True) + trailer
-            for key, value in settings.default_settings().items()
+            for key, value in (settings.default_settings() | {"language": "en_US"}).items()
         }
     )
 

@@ -4,6 +4,9 @@
 유저가 저장한 language 설정(config)은 보존되어야 한다.
 """
 
+import pytest
+
+import app.system.ui_language as ui_language
 import CVDv2 as main
 
 
@@ -76,3 +79,28 @@ def test_successful_load_still_saves_detected_language(monkeypatch, tmp_path) ->
     assert app_config["language"] == "en_US"
     assert saves == [{"language": "en_US"}]
     assert len(stub_app.installed) == 1
+
+
+@pytest.mark.parametrize("system", ["ko_KR", "en_US"])
+def test_system_language_is_used_without_saving(
+    monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    """language가 system이면 시스템 언어의 번역을 걸고 설정에 쓰지 않아야 한다 (#649).
+
+    시스템 언어 ko_KR · en_US -> 우리 번역 파일 이름 = 그 언어, 저장 0건, 값 system 그대로
+    """
+
+    class _AnyTranslator(_StubTranslator):
+        def load(self, path: str) -> bool:
+            self.loaded_paths.append(path)
+            return True
+
+    _stub_app, saves = _patch_environment(monkeypatch)
+    monkeypatch.setattr(main, "install_qt_catalog", lambda app, language: None)
+    monkeypatch.setattr(ui_language, "system_language", lambda: system)
+    translator = _AnyTranslator()
+    app_config = {"language": "system"}
+    main.set_language(app_config, translator)
+    assert [path.rsplit("/", 1)[-1] for path in translator.loaded_paths] == [f"{system}.qm"]
+    assert saves == []
+    assert app_config == {"language": "system"}

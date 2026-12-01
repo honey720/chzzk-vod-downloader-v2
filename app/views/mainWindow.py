@@ -33,6 +33,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QResizeEvent, QShortcut
 
 from app.system.free_space import FreeSpaceProbe
+from app.system.log_setup import apply_verbose
 from app.system.process_memory import log_process_memory, resident_bytes
 from app.viewmodels import card_display
 from app.viewmodels.download_viewmodel import DownloadViewModel
@@ -275,6 +276,7 @@ class VodDownloader(QMainWindow):
         self._showMenuBubble()
         # 창이 앞에 없을 때 다운로드 끝 OS 알림(#523, 설계 §8-11)
         self.downloadEndNotice = DownloadEndNotice(self, self._bringToFront, APP_DISPLAY_NAME)
+        self._windowAtReset: dict | None = None  # 설정을 초기화한 때의 창 상태(#649)
         # 하단바 모니터링에 마지막으로 넣은 값 — 여유 공간만 바뀔 때 나머지 칸을 이 값 그대로 둔다(#578)
         self._footerSnapshot = MonitorSnapshot(receiving=False)
         self.freeSpace = FreeSpaceProbe(self)
@@ -754,14 +756,20 @@ class VodDownloader(QMainWindow):
         위치는 프레임 기준(`pos()`), 크기는 클라이언트 기준(`size()`) — `move()`/`resize()`와
         같은 기준이라 왕복이 같은 값을 낸다.
         """
+        state = self._windowState()
+        if state == self._windowAtReset:
+            return  # 설정을 초기화한 뒤 창을 움직이지 않았다 — 지운 기록을 되살리지 않는다(#649)
+        settings.update_settings({"window": state})  # 저장된 값과 같으면 쓰지 않는다
+
+    def _windowState(self) -> dict:
+        """지금 창 크기 · 위치 · 최대화 상태 — 설정 `window`의 꼴."""
         maximized = self.isMaximized()
         if maximized:
             geometry = self.normalGeometry()
             x, y, width, height = geometry.x(), geometry.y(), geometry.width(), geometry.height()
         else:
             x, y, width, height = self.pos().x(), self.pos().y(), self.width(), self.height()
-        state = {"x": x, "y": y, "width": width, "height": height, "maximized": maximized}
-        settings.update_settings({"window": state})  # 저장된 값과 같으면 쓰지 않는다
+        return {"x": x, "y": y, "width": width, "height": height, "maximized": maximized}
 
     def _contentMinimumWidth(self) -> int:
         """콘텐츠 열이 실제로 요구하는 최소폭 — 레이아웃에 묻는다 (#244 목록/헤더).
@@ -1461,7 +1469,27 @@ class VodDownloader(QMainWindow):
         self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)
+        self.dialog.accepted.connect(self.applyLogLevel)
+        self.dialog.settingsReset.connect(self.applyReset)
         self.dialog.exec_()
+
+    def applyReset(self) -> None:
+        """설정 초기화 뒤 기본값을 화면에 건다 — 언어만 다시 켠 뒤다 (#649).
+
+        테마는 「시스템」, 정렬은 추가된 순서로 돌아간다. 창 자리는 지금 그대로 두고, 닫을 때까지 움직이지 않으면
+        기록하지 않는다 — 기록하면 초기화가 지운 창 위치가 되살아난다.
+        """
+        self.applyTheme()
+        self.applyCardDisplay()
+        self.applySaveLocations()
+        self.applyLogLevel()
+        by, _, direction = settings.load_setting("sortOrder").partition(":")
+        self.contentManager.order.setSort(by, direction == "desc")
+        self._windowAtReset = self._windowState()
+
+    def applyLogLevel(self) -> None:
+        """설정의 상세 로그를 다시 읽어 루트 로거 레벨에 바로 건다 (#649)."""
+        apply_verbose(settings.load_setting("verboseLog"))
 
     def applyTheme(self) -> None:
         """설정의 테마를 다시 읽어 바로 건다 — 걸린 값과 같으면 아무것도 바뀌지 않는다 (#649)."""
@@ -1663,7 +1691,7 @@ class VodDownloader(QMainWindow):
         )
         if self.runResult.isShown() and not active and not (front and self._screen() == "vod"):
             self.menuDownloadButton.startBlink()
-        if not front:
+        if not front and settings.load_setting("finishNotice"):  # 끄면 OS 알림만 없다(#649)
             finished, failed = self.runResult.counts()
             self.downloadEndNotice.notify(*self._runEndNotice(finished, failed))
 
