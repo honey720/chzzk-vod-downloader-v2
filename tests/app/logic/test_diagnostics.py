@@ -20,21 +20,19 @@ def test_diagnostics_hold_four_versions(monkeypatch: pytest.MonkeyPatch) -> None
     앱 "9.8.7" · ffmpeg "7.1" -> 줄 머리 App · OS · Qt · ffmpeg, 앱 줄 "App: 9.8.7", 끝 줄 "ffmpeg: 7.1"
     """
     monkeypatch.setattr(diagnostics.config, "get_app_version", lambda: "9.8.7")
-    monkeypatch.setattr(diagnostics, "ffmpeg_version", lambda: "7.1")
-    lines = diagnostics.diagnostics_text().split("\n")
+    lines = diagnostics.diagnostics_text("7.1").split("\n")
     assert [line.partition(": ")[0] for line in lines] == ["App", "OS", "Qt", "ffmpeg"]
     assert lines[0] == "App: 9.8.7"
     assert lines[-1] == "ffmpeg: 7.1"
     assert diagnostics.qVersion() in lines[2]
 
 
-def test_unread_ffmpeg_version_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unread_ffmpeg_version_is_unknown() -> None:
     """ffmpeg 버전을 얻지 못하면 그 줄이 unknown이어야 한다.
 
-    ffmpeg_version() None -> "ffmpeg: unknown"
+    버전 None -> "ffmpeg: unknown"
     """
-    monkeypatch.setattr(diagnostics, "ffmpeg_version", lambda: None)
-    assert diagnostics.diagnostics_text().endswith("\nffmpeg: unknown")
+    assert diagnostics.diagnostics_text(None).endswith("\nffmpeg: unknown")
 
 
 def test_diagnostics_hold_no_cookie_or_path(tmp_path: Path) -> None:
@@ -51,7 +49,7 @@ def test_diagnostics_hold_no_cookie_or_path(tmp_path: Path) -> None:
             "recentPaths": [saved],
         }
     )
-    text = diagnostics.diagnostics_text()
+    text = diagnostics.diagnostics_text(diagnostics.ffmpeg_version())
     assert text.startswith("App: "), "전제 — 글이 나왔다"
     hidden = [AUT, SES, saved, "fav-name", settings_module.data_dir(), os.getcwd()]
     hidden.append(os.path.expanduser("~"))

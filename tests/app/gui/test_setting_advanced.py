@@ -9,22 +9,26 @@ from pathlib import Path
 from typing import Never
 
 import pytest
-from PySide6.QtCore import QPoint, Qt, QTimer, QTranslator, QUrl
+from PySide6.QtCore import QPoint, QStandardPaths, Qt, QTimer, QTranslator, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton
 from pytestqt.qtbot import QtBot
 
+import app.system.diagnostics as diagnostics_module
 import app.system.settings as settings_module
 import app.system.ui_language as ui_language
 import app.theme as theme
+import app.viewmodels.save_location as save_location_module
 import app.views.dialog as dialog_module
 import CVDv2 as main_module
 from app.system.free_space import FreeSpaceProbe
 from app.viewmodels import card_display
 from app.views.dialog import SettingDialog
 from app.views.mainWindow import VodDownloader
+from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
+from tests.app.gui.test_header_layout import _waiting_item
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.test_theme_switch import theme_sandbox
 from tests.support.settings_db import read_rows, read_settings, write_settings
@@ -255,8 +259,11 @@ def test_copy_buttons_fill_the_clipboard_and_show_copied_for_a_while(
     버전 · 진단 복사 -> 클립보드 = 그 글, 버튼 글 Copied → Copy, 폭 그대로
     """
     monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
-    monkeypatch.setattr(dialog_module, "diagnostics_text", lambda: "App: x\nOS: y")
-    expected = {"versionCopy": "9.8.7+dev.1-gabc", "diagnosticsCopy": "App: x\nOS: y"}[name]
+    monkeypatch.setattr(diagnostics_module, "ffmpeg_version", lambda: "7.1")
+    monkeypatch.setattr(
+        diagnostics_module, "diagnostics_text", lambda ffmpeg: f"App: x\nffmpeg: {ffmpeg}"
+    )
+    expected = {"versionCopy": "9.8.7+dev.1-gabc", "diagnosticsCopy": "App: x\nffmpeg: 7.1"}[name]
     clipboard = QGuiApplication.clipboard()
     clipboard.setText("before")
     dialog = opened()
@@ -266,7 +273,7 @@ def test_copy_buttons_fill_the_clipboard_and_show_copied_for_a_while(
     assert button.isVisible(), "전제 — 버튼이 보인다"
     width = button.width()
     QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
-    QApplication.processEvents()
+    qtbot.waitUntil(lambda: button.text() == "Copied", timeout=COPIED_WAIT_MS)
     assert clipboard.text() == expected
     assert (button.text(), button.width()) == ("Copied", width)
     qtbot.waitUntil(lambda: button.text() == "Copy", timeout=COPIED_WAIT_MS)
@@ -351,6 +358,71 @@ def test_reset_deletes_every_row_and_applies_the_defaults(
     assert (order._sortBy, order._descending) == ("added", False)
     assert (window.saveLocations.favorites(), window.saveLocations._recent) == ([], [])
     assert card_display.current() == card_display.CardDisplay()
+
+
+@pytest.mark.parametrize("chosen", [True, False])
+def test_reset_moves_the_current_location_to_the_default(
+    make_window: Callable[[], VodDownloader],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    chosen: bool,
+) -> None:
+    """초기화하면 헤더의 지금 저장 위치가 기본 위치로 바로 바뀌고 있던 카드의 위치는 그대로여야 한다.
+
+    downloadPath = saved, 고른 위치 other(또는 고르지 않음), 시스템 위치 system, 대기 · 받는 중 카드의 위치 other
+    -> 지금 = 기본 = system · 버튼 글 "system" · 카드 위치 other 둘
+    """
+    system = tmp_path / "system"
+    system.mkdir()
+
+    class _Paths:
+        StandardLocation = QStandardPaths.StandardLocation
+
+        @staticmethod
+        def writableLocation(_location: object) -> str:
+            return str(system)
+
+    monkeypatch.setattr(save_location_module, "QStandardPaths", _Paths)
+    write_settings(_changed_settings(tmp_path))
+    other = str(tmp_path / "other")
+    window = make_window()
+    if chosen:
+        assert window.saveLocations.choose(other), "전제 — 다른 위치를 골랐다"
+    cards = [_waiting_item(0), _waiting_item(1)]
+    for card in cards:
+        card.download_path = other
+        window.contentManager.model.addItem(card)
+    cards[1].downloadState = DownloadState.RUNNING
+    before = window.saveLocations.current()
+    assert before == (other if chosen else str(tmp_path / "saved")), "전제 — 지금 위치"
+    _in_settings(window, lambda dialog: _answer_reset(dialog, _press("resetConfirm")))
+    assert window.saveLocations.current() == str(system)
+    assert window.saveLocations.is_default()
+    assert window.saveLocations.display_name() == "system"
+    assert window.saveLocationButton.fullText() == "system"
+    assert [card.download_path for card in cards] == [other, other]
+    cards[1].downloadState = DownloadState.WAITING  # 창 정리가 받는 중으로 보지 않게
+
+
+def test_saving_the_settings_keeps_the_chosen_location(
+    make_window: Callable[[], VodDownloader], tmp_path: Path
+) -> None:
+    """초기화가 아닌 설정 저장은 골라 둔 지금 저장 위치를 그대로 두어야 한다.
+
+    고른 위치 other, 상세 로그를 바꿔 저장 -> 지금 위치 other
+    """
+    write_settings(_changed_settings(tmp_path))
+    window = make_window()
+    other = str(tmp_path / "other")
+    assert window.saveLocations.choose(other), "전제 — 다른 위치를 골랐다"
+
+    def save(dialog: SettingDialog) -> None:
+        dialog.verboseLog.click()
+        dialog.saveButton.click()
+
+    _in_settings(window, save)
+    assert read_settings()["verboseLog"] is False, "전제 — 저장됐다"
+    assert window.saveLocations.current() == other
 
 
 def test_reopened_dialog_shows_the_defaults_after_a_reset(

@@ -7,7 +7,7 @@ from datetime import datetime
 import app.theme as theme
 import config.config as config
 from app.system import settings
-from app.system.diagnostics import diagnostics_text
+from app.system.diagnostics import DiagnosticsReader
 from app.system.ui_language import resolve_language
 from app.viewmodels import card_display
 from app.viewmodels.data import ContentItem
@@ -61,6 +61,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QFocusEvent,
     QGuiApplication,
+    QHideEvent,
     QKeySequence,
     QMouseEvent,
     QShortcut,
@@ -323,29 +324,29 @@ class _CheckRow:
 class _CopyButton(QPushButton):
     """누르면 글을 클립보드에 넣고 잠시 「복사됨」을 보이는 버튼 — 버전 · 진단 정보 (#649).
 
-    폭은 두 글 가운데 넓은 쪽이라 글이 바뀌어도 옆 글이 움직이지 않는다. 글은 누를 때 `source`에서 받는다.
+    폭은 두 글 가운데 넓은 쪽이라 글이 바뀌어도 옆 글이 움직이지 않는다. 누르면 `request`를 부르고, 글이 준비되면
+    부르는 쪽이 `put`에 넘긴다 — 진단 정보는 나중에 온다.
     """
 
-    def __init__(self, parent: QWidget, object_name: str, source: Callable[[], str]) -> None:
+    def __init__(self, parent: QWidget, object_name: str, request: Callable[[], None]) -> None:
         super().__init__(parent)
         self.setObjectName(object_name)
-        self._source = source
         self._idle = ""
         self._done = ""
         self._back = QTimer(self)
         self._back.setSingleShot(True)
         self._back.setInterval(COPIED_MS)
         self._back.timeout.connect(self._showIdle)
-        self.clicked.connect(self.copy)
+        self.clicked.connect(lambda: request())
 
     def setTexts(self, idle: str, done: str) -> None:
         """평소 글과 복사한 뒤의 글을 넣는다."""
         self._idle, self._done = idle, done
         self._showIdle()
 
-    def copy(self) -> None:
-        """글을 클립보드에 넣는다."""
-        QGuiApplication.clipboard().setText(self._source())
+    def put(self, text: str) -> None:
+        """글을 클립보드에 넣고 「복사됨」을 보인다."""
+        QGuiApplication.clipboard().setText(text)
         self.setText(self._done)
         self._back.start()
 
@@ -888,13 +889,19 @@ class SettingDialog(QDialog):
         self.versionText.setObjectName("versionText")
         self.versionText.setTextFormat(Qt.TextFormat.PlainText)
         self.versionText.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.versionCopy = _CopyButton(self.versionBox, "versionCopy", config.get_app_version)
+        self.versionCopy = _CopyButton(
+            self.versionBox,
+            "versionCopy",
+            lambda: self.versionCopy.put(config.get_app_version()),
+        )
         versionRow.addWidget(self.versionText, 1)
         versionRow.addWidget(self.versionCopy)
         self.advancedRows.row(self.versionLabel, self.versionBox, wide=True)
         self.diagnosticsLabel = _option_label(advanced)
         self.diagnosticsLabel.setObjectName("diagnosticsLabel")
-        self.diagnosticsCopy = _CopyButton(advanced, "diagnosticsCopy", diagnostics_text)
+        self.diagnostics = DiagnosticsReader(dialog)
+        self.diagnosticsCopy = _CopyButton(advanced, "diagnosticsCopy", self.diagnostics.request)
+        self.diagnostics.ready.connect(self.diagnosticsCopy.put)
         self.advancedRows.row(self.diagnosticsLabel, self.diagnosticsCopy)
         self.advancedRows.end()
 
@@ -1441,6 +1448,12 @@ class SettingDialog(QDialog):
             self._opened = True
             self._fitOpeningHeight()
         super().showEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """창이 닫히면 읽는 중인 진단 정보를 버린다 — 닫은 뒤 클립보드가 바뀌지 않게(#649). 최소화는 닫기가 아니다."""
+        if not event.spontaneous():
+            self.diagnostics.cancel()
+        super().hideEvent(event)
 
     def event(self, event: QEvent) -> bool:
         """레이아웃 요청을 처리한 뒤 창 최대 폭을 다시 맞춘다 — 그때 최소폭이 바뀌었을 수 있다."""

@@ -884,7 +884,7 @@ def run_ffmpeg(
         raise FFmpegError(f"ffmpeg 실행 실패: {e}") from e
 
 
-# ffmpeg 버전을 묻는 실행의 제한 시간(초) — 보통 1초 안에 끝난다. 화면이 기다리므로 짧게 둔다
+# ffmpeg 버전을 묻는 실행의 제한 시간(초) — 보통 1초 안에 끝난다
 VERSION_TIMEOUT = 5.0
 
 # `ffmpeg -version` 첫 줄의 버전 — 경로 구분자가 든 글은 받지 않는다(진단 글에 경로가 섞이지 않게)

@@ -1476,12 +1476,12 @@ class VodDownloader(QMainWindow):
     def applyReset(self) -> None:
         """설정 초기화 뒤 기본값을 화면에 건다 — 언어만 다시 켠 뒤다 (#649).
 
-        테마는 「시스템」, 정렬은 추가된 순서로 돌아간다. 창 자리는 지금 그대로 두고, 닫을 때까지 움직이지 않으면
+        테마는 「시스템」, 정렬은 추가된 순서로, 지금 저장 위치는 기본 위치로 돌아간다. 창 자리는 지금 그대로 두고, 닫을 때까지 움직이지 않으면
         기록하지 않는다 — 기록하면 초기화가 지운 창 위치가 되살아난다.
         """
         self.applyTheme()
         self.applyCardDisplay()
-        self.applySaveLocations()
+        self.applySaveLocations(to_default=True)
         self.applyLogLevel()
         by, _, direction = settings.load_setting("sortOrder").partition(":")
         self.contentManager.order.setSort(by, direction == "desc")
@@ -1495,13 +1495,13 @@ class VodDownloader(QMainWindow):
         """설정의 테마를 다시 읽어 바로 건다 — 걸린 값과 같으면 아무것도 바뀌지 않는다 (#649)."""
         theme.apply_theme_choice(QApplication.instance(), settings.load_setting("theme"))
 
-    def applySaveLocations(self) -> None:
+    def applySaveLocations(self, to_default: bool = False) -> None:
         """설정의 기본 저장 위치 · 즐겨찾기를 헤더 저장 위치 버튼에 다시 건다 (#646).
 
-        지금 위치가 기본 위치였으면 새 기본 위치로 함께 옮긴다(`SaveLocations.reload`). 버튼 글 · 메뉴 ·
+        지금 위치가 기본 위치였거나 `to_default`(설정 초기화)면 새 기본 위치로 함께 옮긴다(`SaveLocations.reload`). 버튼 글 · 메뉴 ·
         카드 경로 표시 기준 · 여유 공간은 `changed`가 맞춘다(`_onSaveLocationChanged`).
         """
-        self.saveLocations.reload(_default_download_path())
+        self.saveLocations.reload(_default_download_path(), to_default)
 
     def applyCardDisplay(self, os_value: bool | None = None) -> None:
         """카드 화면 설정을 다시 읽고, 달라졌으면 목록의 카드와 창 최소폭에 건다 (#645).
