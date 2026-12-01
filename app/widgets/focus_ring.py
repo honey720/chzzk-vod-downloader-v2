@@ -324,6 +324,17 @@ def drop_key_focus(widget: QWidget) -> None:
         theme.repolish(widget)
 
 
+def mark_key_focus(widget: QWidget) -> None:
+    """그 위젯에 키보드 초점 표시를 켠다 — 창이 비활성인 동안 키보드 조작으로 초점을 옮긴 때 (#697).
+
+    비활성 창에서 옮긴 초점은 초점 들어옴 없이 창의 초점 위젯만 바꾸고, 창이 활성이 될 때 창 활성 까닭으로
+    온다. 그때 `KeyFocusMarker`는 적힌 종류를 그대로 두므로 옮기는 쪽이 적는다. 걸지 않은 위젯은 그대로 둔다.
+    """
+    if widget.property("keyFocus") is False:
+        widget.setProperty("keyFocus", True)
+        theme.repolish(widget)
+
+
 def watch_dialog_buttons(dialog: QWidget) -> KeyFocusMarker:
     """대화상자 안 버튼 모두에 키보드 초점 표시를 건다 — 그 창의 `KeyFocusMarker`를 돌려준다 (#622).
 

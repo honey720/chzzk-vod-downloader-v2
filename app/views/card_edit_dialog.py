@@ -9,7 +9,8 @@
   값은 `updateRepSize`로 고친다. 저장 때 해상도가 바뀌었고 구간이 있으면 구간을 새 해상도에 다시
   맞추게 한다(pill을 누른 것과 같다)
 - 「구간 편집…」은 지금 구간 창을 연다. 그 창은 카드의 사본(초안)에 쓰고, 초안의 구간은 이 창을
-  저장할 때 카드에 들어간다. 이 창을 취소하면 카드의 구간은 그대로다
+  저장할 때 카드에 들어간다. 이 창을 취소하면 카드의 구간은 그대로다. 구간 창을 저장하고 돌아오면
+  초점은 이 창의 저장 버튼에 있다 — 이어서 친 Enter가 저장한다(#697)
 - 저장 위치는 카드의 저장 위치 바꾸기와 같은 폴더 선택이다
 
 창이 열린 사이 카드가 대기가 아니게 됐거나 목록에서 지워졌으면 저장은 쓰지 않고 닫는다.
@@ -42,7 +43,7 @@ from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
-from app.widgets.focus_ring import watch_dialog_buttons
+from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
 from core.media.representations import file_tag
@@ -415,10 +416,22 @@ class CardEditDialog(QDialog):
             self._draftSections = True
             self._refreshSections()
             self._refreshTail()
+            self._focusSave(dialog)
         viewmodel.release()  # 조회하며 받은 moov를 놓는다(확인했으면 초안이 넘겨받았다)
         viewmodel.deleteLater()
         dialog.deleteLater()
         self.sectionDialog = None
+
+    def _focusSave(self, dialog: SectionEditDialog) -> None:
+        """구간 창을 저장하고 돌아오면 초점을 저장 버튼에 둔다 (#697).
+
+        초점이 「구간 편집…」에 남으면 이어서 친 Enter가 그 버튼을 눌러(`keyPressEvent`) 구간 창을 다시 연다.
+        닫힌 구간 창은 마지막 입력의 종류를 이 창에 넘기므로(`track_input`) 키보드로 닫았는지는 이 창에 적힌
+        종류로 읽는다. 이 창이 아직 비활성이면 초점 까닭이 전해지지 않아 표시를 따로 켠다.
+        """
+        self.saveButton.setFocus(Qt.FocusReason.OtherFocusReason)
+        if opened_by_keyboard(dialog):
+            mark_key_focus(self.saveButton)
 
     # ---- 저장 · 취소 ----
 

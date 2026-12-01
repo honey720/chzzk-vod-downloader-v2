@@ -193,6 +193,11 @@ def _open_card_edit(win: VodDownloader, item: ContentItem) -> QDialog | None:
     return _open(win, item)
 
 
+def _ok_center(sections: QDialog) -> QPoint:
+    """구간 창의 확인 버튼 가운데(창 좌표)."""
+    return sections.okButton.mapTo(sections, sections.okButton.rect().center())
+
+
 def _open_section_from_card(win: VodDownloader, item: ContentItem) -> QDialog | None:
     """카드의 ✂로 구간 창을 바로 연다."""
     card = win.listView.widgetFor(item)
@@ -529,6 +534,156 @@ class TestKeysAndButtons:
         QTest.keyClick(dialog.saveButton, Qt.Key.Key_Return)
         _pump()
         assert not dialog.isVisible() and item.title == "NewName"
+
+    def _open_sections(self, qtbot, dialog: CardEditDialog) -> QDialog:
+        """Tab으로 「구간 편집…」에 초점을 두고 Space로 구간 창을 열어 조회가 끝난 구간 창을 돌려준다."""
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 활성이다"
+        for _ in range(20):  # 창의 초점 위젯보다 넉넉한 횟수 — Tab 순서는 OS마다 다르다
+            if dialog.sectionButton.hasFocus():
+                break
+            dialog.focusNextChild()
+        assert dialog.sectionButton.hasFocus(), "전제: 구간 버튼에 초점이 있다"
+        QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Space)
+        _pump()
+        sections = dialog.sectionDialog
+        assert sections is not None and sections.isVisible(), "Space로 구간 창이 열리지 않았다"
+        qtbot.waitUntil(lambda: sections.viewModel().state != "loading", timeout=3000)
+        sections.activateWindow()
+        assert QTest.qWaitForWindowActive(sections), "전제: 구간 창이 활성이다"
+        set_rows(sections, [("00:01:00:00", "00:02:00:00")])
+        return sections
+
+    def _save_sections_by_enter(self, qtbot, dialog: CardEditDialog) -> None:
+        """구간 창을 열어 마지막 행의 끝 칸에서 Enter를 이어 쳐 저장하고 닫는다.
+
+        키는 창(QWindow)에 보낸다 — 위젯에 바로 보내면 마지막 입력 종류(`track_input`)가 적히지 않는다.
+        """
+        sections = self._open_sections(qtbot, dialog)
+        field = sections._rows[-1].endEdit.clockEdit
+        field.setFocus()
+        QTest.keyClick(sections.windowHandle(), Qt.Key.Key_Return)
+        assert sections.focusWidget() is sections.okButton, "전제: 끝 칸 Enter는 확인 버튼으로 간다"
+        QTest.keyClick(sections.windowHandle(), Qt.Key.Key_Return)
+        _pump()
+        assert dialog.sectionDialog is None, "전제: 구간 창이 닫혔다"
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 다시 활성이다"
+
+    @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter], ids=["return", "keypad"])
+    def test_enter_after_saving_sections_saves_the_dialog(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+        key: Qt.Key,
+    ) -> None:
+        """구간 창을 Enter로 저장하고 돌아온 편집 창에서 Enter를 치면 저장하고 닫혀야 한다(#697).
+
+        구간 1:00 ~ 2:00 · 구간 창 Enter 저장 · 편집 창의 초점 위젯에 Enter
+        -> 구간 창 안 열림, 편집 창 닫힘, 카드 구간 == 1:00 ~ 2:00 한 개
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        self._save_sections_by_enter(qtbot, dialog)
+        QTest.keyClick(dialog.focusWidget(), key)
+        _pump()
+        assert dialog.sectionDialog is None
+        assert not dialog.isVisible()
+        assert item.selections == (TimeRange(60.0, 120.0),)
+
+    def test_space_reopens_sections_after_saving_them(self, qtbot, tmp_path, basis) -> None:  # noqa: F811
+        """구간 창을 저장하고 돌아와도 Tab으로 구간 버튼에 가서 Space를 누르면 구간 창이 열려야 한다(#697).
+
+        구간 창 Enter 저장 -> 초점 == 저장 버튼 · 이어 Tab으로 구간 버튼 + Space -> 구간 창 보임
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        self._save_sections_by_enter(qtbot, dialog)
+        assert dialog.focusWidget() is dialog.saveButton
+        self._open_sections(qtbot, dialog)
+
+    def test_saving_sections_by_keyboard_marks_keyboard_focus_on_save(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+    ) -> None:
+        """구간 창을 키보드로 열고 키보드로 저장하면 저장 버튼에 키보드 초점 표시가 있어야 한다(#697).
+
+        구간 버튼 Space · 구간 창 Enter 저장 -> 저장 버튼 초점, keyFocus == True
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        self._save_sections_by_enter(qtbot, dialog)
+        qtbot.waitUntil(dialog.saveButton.hasFocus, timeout=3000)
+        assert dialog.saveButton.property("keyFocus") is True
+
+    def test_saving_sections_by_mouse_leaves_no_keyboard_focus_on_save(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+    ) -> None:
+        """구간 창의 확인을 마우스로 눌러 저장하면 저장 버튼에 키보드 초점 표시가 없어야 한다(#697).
+
+        구간 버튼 Space · 구간 창 확인 클릭 -> 저장 버튼 초점, keyFocus == False
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        sections = self._open_sections(qtbot, dialog)
+        QTest.mouseClick(
+            sections.windowHandle(), Qt.MouseButton.LeftButton, pos=_ok_center(sections)
+        )
+        _pump()
+        assert dialog.sectionDialog is None, "전제: 구간 창이 닫혔다"
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 다시 활성이다"
+        qtbot.waitUntil(dialog.saveButton.hasFocus, timeout=3000)
+        assert dialog.saveButton.property("keyFocus") is False
+
+    def test_enter_in_a_field_after_saving_sections_does_not_close(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+    ) -> None:
+        """구간 창을 저장하고 돌아와 파일명 칸에서 Enter를 치면 창이 닫히지 않아야 한다(#697).
+
+        구간 창 Enter 저장 · 파일명 칸에 초점 · Enter -> 편집 창 보임, 구간 창 안 열림, 카드 구간 ()
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        self._save_sections_by_enter(qtbot, dialog)
+        dialog.nameEdit.setFocus()
+        QTest.keyClick(dialog.nameEdit, Qt.Key.Key_Return)
+        _pump()
+        assert dialog.isVisible() and dialog.sectionDialog is None
+        assert item.selections == ()
+
+    def test_cancelling_sections_keeps_focus_on_the_section_button(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+    ) -> None:
+        """구간 창을 취소하고 돌아오면 초점이 구간 버튼에 그대로 있어야 한다(#697).
+
+        구간 버튼 Space로 열기 · Esc -> 구간 창 닫힘, 초점 == 구간 버튼
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        sections = self._open_sections(qtbot, dialog)
+        QTest.keyClick(sections, Qt.Key.Key_Escape)
+        _pump()
+        assert dialog.sectionDialog is None, "전제: 구간 창이 닫혔다"
+        assert dialog.focusWidget() is dialog.sectionButton
 
     def test_escape_cancels(self, qtbot, tmp_path) -> None:
         """Esc를 치면 아무것도 쓰지 않고 닫혀야 한다.
