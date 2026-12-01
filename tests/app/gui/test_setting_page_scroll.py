@@ -40,8 +40,8 @@ ACTIVE_WAIT_MS = 3000  # 창 활성 · 초점을 기다리는 한도(ms)
 TAB_PRESSES = 40  # 한 바퀴 도는 Tab 한도
 CODES = ("ko_KR", "en_US")  # 재는 언어
 FAVORITES = [{"name": f"폴더 {n}", "path": f"/tmp/favorite-{n}"} for n in range(10)]
-FITTING = ("display", "account", "advanced")  # 최소 높이에서도 다 보이는 탭
-SCROLLING = ("general", "download")  # 최소 높이에서 굴러가는 탭
+FITTING = ("display", "advanced")  # 최소 높이에서도 다 보이는 탭
+SCROLLING = ("general", "download", "account")  # 최소 높이에서 굴러가는 탭
 
 
 def _pump() -> None:
@@ -186,7 +186,7 @@ def test_tabs_and_buttons_stay_inside_the_shrunk_window(opened: Opener, code: st
 def test_only_tall_pages_scroll_in_the_shrunk_window(opened: Opener, code: str) -> None:
     """최소 높이에서 뷰포트보다 높은 쪽만 세로 스크롤 범위가 있고 가로 범위는 없어야 한다.
 
-    ko · en, 최소 크기 -> 일반 · 다운로드 범위 = 쪽 높이 - 뷰포트 높이 > 0, 화면 · 계정 · 고급 범위 0, 가로 0
+    ko · en, 최소 크기 -> 일반 · 다운로드 · 계정 범위 = 쪽 높이 - 뷰포트 높이 > 0, 화면 · 고급 범위 0, 가로 0
     """
     dialog = opened(code)
     _shrink(dialog)
