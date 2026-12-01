@@ -15,7 +15,7 @@ from typing import Never
 import pytest
 from PySide6.QtCore import QObject, Qt, QTimer, QTranslator, Signal
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 from pytestqt.qtbot import QtBot
 
 import app.system.settings as settings_module
@@ -294,6 +294,10 @@ def _in_settings(window: VodDownloader, act: Callable[[SettingDialog], None]) ->
             tries -= 1
             if tries > 0:
                 QTimer.singleShot(POLL_MS, poll)
+                return
+            modal = QApplication.activeModalWidget()
+            if isinstance(modal, QDialog):
+                modal.done(QDialog.DialogCode.Rejected)  # 모달을 끝내 아래 단언이 실패하게 한다
             return
         try:
             act(dialog)
