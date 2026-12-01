@@ -454,8 +454,8 @@ class SettingDialog(QDialog):
 
     탭 줄은 헤더바 상태 필터 칩과 같은 부품(`FilterChip`, `role="filter"`)이고 모양은 전역 QSS
     `QFrame#settingsTabs`가 칠한다. 탭을 누르면 아래 쪽(`QStackedWidget`)이 바뀐다. 항목 자리:
-    일반 = 언어 · 다운로드 후 동작, 다운로드 = 기본 저장 위치 · 즐겨찾기 · 기본 해상도(#646), 화면 = 완료 ·
-    실패 색조 · 썸네일 줄이기 · 부드러운 애니메이션(#645), 계정 = 쿠키 두 칸 · 도움말, 고급 = 로그 폴더.
+    일반 = 언어 · 다운로드 후 동작, 다운로드 = 기본 저장 위치 · 즐겨찾기 · 기본 해상도(#646), 화면 = 테마(#649) ·
+    완료 · 실패 색조 · 썸네일 줄이기 · 부드러운 애니메이션(#645), 계정 = 쿠키 두 칸 · 도움말, 고급 = 로그 폴더.
 
     다운로드 탭의 즐겨찾기는 헤더 저장 위치 메뉴와 같은 설정 `favoritePaths`이고 검증도 같은 함수
     (`favorite_problem`)다. 더하기 · 별칭 · 위 · 아래 · 지우기는 창이 든 사본만 바꾸고 저장할 때 쓴다.
@@ -623,9 +623,15 @@ class SettingDialog(QDialog):
         self.downloadRows.row(self.defaultResolutionLabel, self.defaultResolution)
         self.downloadRows.end()
 
-        # ---- 화면 — 체크박스 셋(#645, 설계 §14.3), 묶음 하나라 머리글 없음. 누르는 곳은 옵션명 글자 + 상자(#673) ----
+        # ---- 화면 — 테마(#649) · 체크박스 셋(#645, 설계 §14.3), 묶음 하나라 머리글 없음.
+        # 체크박스 행에서 누르는 곳은 옵션명 글자 + 상자(#673) ----
         display = self.page["display"]
         self.displayRowStack = _RowStack(display, "displayGridLayout")
+        self.themeLabel = _option_label(display)
+        self.themeLabel.setObjectName("themeLabel")
+        self.theme = ChoiceCombo(display)
+        self.theme.setObjectName("theme")
+        self.displayRowStack.row(self.themeLabel, self.theme)
         self.displayRows: dict[str, _CheckRow] = {}
         self.displayChecks: dict[str, QCheckBox] = {}
         for key in DISPLAY_KEYS:
@@ -669,19 +675,21 @@ class SettingDialog(QDialog):
         # 탭 안 선택 칸은 같은 폭 — 가장 넓은 선택지에 맞춘다(선택지를 채운 뒤 · 번역 뒤 다시 맞춘다). 기본 크기 규칙
         # (AdjustToContentsOnFirstShow)은 선택지를 채우기 전에 물은 sizeHint를 들고 있어 긴 선택지가 잘린다 — 선택지가
         # 바뀔 때마다 다시 재게 한다
-        for combo in (self.language, self.afterDownload, self.defaultResolution):
+        for combo in (self.language, self.afterDownload, self.defaultResolution, self.theme):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._comboWidths = [
             _SameWidth(
                 dialog, [self.language, self.afterDownload], fixed=True, measure=_combo_width
             ),
             _SameWidth(dialog, [self.defaultResolution], fixed=True, measure=_combo_width),
+            _SameWidth(dialog, [self.theme], fixed=True, measure=_combo_width),
         ]
         # 컨트롤 높이 32 — 선택 칸 · 입력 칸 · 경로 · 즐겨찾기 · 도움말 · 로그 폴더 버튼(대화상자 버튼은 아래)
         for widget in (
             self.language,
             self.afterDownload,
             self.defaultResolution,
+            self.theme,
             self.nidaut,
             self.nidses,
         ):
@@ -763,6 +771,7 @@ class SettingDialog(QDialog):
         for name, button in self.favoriteButtons.items():
             button.setText(favorite_texts[name])
         self.defaultResolutionLabel.setText(self.tr("Default resolution"))
+        self.themeLabel.setText(self.tr("Theme"))
         display_texts = {
             card_display.STATE_TINT_KEY: self.tr("Tint finished and failed cards"),
             card_display.COMPACT_THUMBNAIL_KEY: self.tr("Smaller thumbnails"),
@@ -895,7 +904,14 @@ class SettingDialog(QDialog):
         if index != -1:
             self.defaultResolution.setCurrentIndex(index)
 
-        # 화면 탭 — 지금 쓰는 값. 애니메이션을 고르지 않았으면 OS 값이다(설계 §14.4) — 손대지 않고 저장하면
+        self.theme.addItem(self.tr("System"), "system")
+        self.theme.addItem(self.tr("Dark"), "dark")
+        self.theme.addItem(self.tr("Light"), "light")
+        index = self.theme.findData(settings.load_setting("theme"))
+        if index != -1:
+            self.theme.setCurrentIndex(index)
+
+        # 화면 탭 체크박스 — 지금 쓰는 값. 애니메이션을 고르지 않았으면 OS 값이다(설계 §14.4) — 손대지 않고 저장하면
         # 바뀐 키가 아니라 행을 쓰지 않는다. 바꿔 저장하면 그 뒤로는 OS를 보지 않는다
         checks = self.displayChecks
         checks[card_display.STATE_TINT_KEY].setChecked(
@@ -917,6 +933,7 @@ class SettingDialog(QDialog):
             "downloadPath": self._downloadPath,
             "favoritePaths": [dict(entry) for entry in self._favorites],
             "defaultResolution": self.defaultResolution.currentData(),
+            "theme": self.theme.currentData(),
             **{key: check.isChecked() for key, check in self.displayChecks.items()},
         }
 
@@ -935,6 +952,7 @@ class SettingDialog(QDialog):
         self.afterDownload.currentIndexChanged.connect(self._refreshButtons)
         self.language.currentIndexChanged.connect(self._refreshButtons)
         self.defaultResolution.currentIndexChanged.connect(self._refreshButtons)
+        self.theme.currentIndexChanged.connect(self._refreshButtons)
         for check in self.displayChecks.values():
             check.toggled.connect(self._refreshButtons)
 

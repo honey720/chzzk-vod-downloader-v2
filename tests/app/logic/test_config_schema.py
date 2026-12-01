@@ -43,6 +43,7 @@ VALID = {
     "cardStateTint": False,
     "animations": False,
     "defaultResolution": 720,
+    "theme": "light",
 }
 
 
@@ -177,6 +178,12 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
             ("defaultResolution", "720"),
             ("defaultResolution", 720.5),
             ("defaultResolution", None),
+            # 테마(#649) — 세 이름만
+            ("theme", "auto"),
+            ("theme", "Dark"),
+            ("theme", ""),
+            ("theme", True),
+            ("theme", None),
         ),
     )
     def test_the_key_falls_back_and_the_rest_is_preserved(self, key, broken, caplog) -> None:

@@ -183,7 +183,7 @@ def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
     units = {
         "general": [dialog.language, dialog.afterDownload],
         "download": [dialog.downloadPathRow, dialog.favoritesBox, dialog.defaultResolution],
-        "display": list(dialog.displayChecks.values()),
+        "display": [dialog.theme, *dialog.displayChecks.values()],
         "account": [dialog.nidaut, dialog.nidses, dialog.helpButton],
         "advanced": [dialog.logsFolder],
     }[key]
@@ -285,10 +285,13 @@ def test_single_line_rows_are_48_high(
 ) -> None:
     """한 줄 행이 48 간격으로 쌓이고 첫 컨트롤이 탭 쪽 위끝에서 8 아래여야 한다.
 
-    ko · en, 화면 탭 체크박스 셋 · 계정 탭 입력 칸 둘 -> 첫 위끝 = 8, 이웃 위끝 차 = 48
+    ko · en, 화면 탭 선택 칸 · 체크박스 셋 · 계정 탭 입력 칸 둘 -> 첫 위끝 = 8, 이웃 위끝 차 = 48
     """
     dialog = opened(code)
-    for key, kinds, count in (("display", (QCheckBox,), 3), ("account", (QLineEdit,), 2)):
+    for key, kinds, count in (
+        ("display", (QComboBox, QCheckBox), 4),
+        ("account", (QLineEdit,), 2),
+    ):
         page = _page(dialog, key)
         tops = sorted(_rect(w, page).top() for kind in kinds for w in _visible(page, kind))
         assert len(tops) == count, f"{key}: 전제 — 컨트롤 수"
@@ -389,12 +392,13 @@ def test_choice_fields_fit_their_longest_choice(
 ) -> None:
     """선택 칸의 글 칸이 가장 긴 선택지 글 폭보다 좁지 않아야 한다.
 
-    ko · en, 선택 칸 셋 -> 스타일 글 칸(SC_ComboBoxEditField) 폭 ≥ 선택지 글 폭 최대
+    ko · en, 선택 칸 넷 -> 스타일 글 칸(SC_ComboBoxEditField) 폭 ≥ 선택지 글 폭 최대
     """
     dialog = opened(code)
     for key, combos in (
         ("general", (dialog.language, dialog.afterDownload)),
         ("download", (dialog.defaultResolution,)),
+        ("display", (dialog.theme,)),
     ):
         _page(dialog, key)
         for combo in combos:
@@ -576,12 +580,12 @@ def test_option_names_without_a_header_start_at_the_outer_margin(
 ) -> None:
     """머리글이 없는 탭의 옵션명 · 라벨 열 버튼 왼쪽 끝이 창 왼쪽 끝 + 12여야 한다.
 
-    ko · en, 화면 · 계정 · 고급 탭 -> 머리글 0개, 옵션명(체크박스 옵션명 · 쿠키 라벨 둘 · 도움말 · 로그 폴더 라벨)
+    ko · en, 화면 · 계정 · 고급 탭 -> 머리글 0개, 옵션명(테마 라벨 · 체크박스 옵션명 · 쿠키 라벨 둘 · 도움말 · 로그 폴더 라벨)
     왼쪽 끝 x(창 좌표) 집합 = {12}
     """
     dialog = opened(code)
     labels = {
-        "display": [row.label for row in dialog.displayRows.values()],
+        "display": [dialog.themeLabel, *(row.label for row in dialog.displayRows.values())],
         "account": [dialog.nidautLabel, dialog.nidsesLabel, dialog.helpButton],
         "advanced": [dialog.logsFolderLabel],
     }

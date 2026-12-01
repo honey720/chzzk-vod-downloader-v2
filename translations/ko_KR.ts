@@ -695,6 +695,10 @@ Check your connection and cookies, then open this window again.</source>
         <translation>기본 해상도</translation>
     </message>
     <message>
+        <source>Theme</source>
+        <translation>테마</translation>
+    </message>
+    <message>
         <source>App</source>
         <translation>앱</translation>
     </message>
@@ -741,6 +745,18 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Highest</source>
         <translation>가장 높은 것</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>시스템</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>다크</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>라이트</translation>
     </message>
     <message>
         <source>Save the changed settings?</source>

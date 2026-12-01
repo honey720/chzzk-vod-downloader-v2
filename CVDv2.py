@@ -26,8 +26,8 @@ def resource_path(relative_path: str) -> str:
     return os.path.join(base_path, relative_path)
 
 
-def apply_theme(app) -> None:
-    """OS 라이트/다크 설정을 감지해 앱 전역 팔레트·스타일시트를 적용한다 (#227).
+def apply_theme(app, choice: str = "system") -> None:
+    """고른 테마(「시스템」이면 감지한 OS 라이트/다크)로 앱 전역 팔레트·스타일시트를 적용한다 (#227 · #649).
 
     실패해도 앱은 뜬다 — 스타일이 없으면 Qt 기본 외형으로 보일 뿐이고,
     번들에서 리소스가 빠진 채로 나가는 사고(#216)가 다운로드 기능까지
@@ -49,7 +49,8 @@ def apply_theme(app) -> None:
     # 시작 시점 적용과 실행 중 전환이 같은 함수를 탄다 — 경로가 둘이면 하나만 낡는다.
     # 팔레트 먼저 — QSS가 안 덮는 부분(스크롤 영역 뷰포트·컨텍스트 메뉴 등)을 담당한다
     qss_path = resource_path(theme.QSS_RELATIVE_PATH)
-    scheme = theme.detect_color_scheme(app)
+    theme.set_theme_choice(app, choice)
+    scheme = theme.chosen_scheme(app)
     try:
         theme.apply_color_scheme(app, scheme, qss_path)
     except (OSError, KeyError) as e:
@@ -164,15 +165,16 @@ if __name__ == "__main__":
     # 사용자가 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309) — 그 "조작 중"을 지켜본다
     watch_user_input(app)
 
+    # 설정 열기 — DB 버전을 올리고(처음이면 옛 설정 파일을 가져온다) 깨진 행을 고친다 (#475)
+    # 테마보다 먼저 연다 — 첫 화면부터 고른 테마로 그린다 (#649)
+    app_config = settings.open_settings()
+
     # 전역 스타일시트 — 위젯이 만들어지기 전에 적용해야 첫 렌더부터 반영된다 (#227)
     # 실행 중 OS 테마 전환 추종은 apply_theme() 안에서 함께 건다 — #227 때는
     # 카드가 위젯별 setStyleSheet이라 반쪽만 갈아입어 뺐고(SPEC §8.5), #242로
     # 카드가 전역 .qss로 옮겨 온 뒤 "시작부터 라이트"와 "다크→라이트 전환"의
     # 렌더가 같은지를 게이트(tests/app/gui/test_theme_switch.py)로 재고 재도입했다.
-    apply_theme(app)
-
-    # 설정 열기 — DB 버전을 올리고(처음이면 옛 설정 파일을 가져온다) 깨진 행을 고친다 (#475)
-    app_config = settings.open_settings()
+    apply_theme(app, app_config["theme"])
 
     # 번역 시스템 초기화
     translator = QTranslator()

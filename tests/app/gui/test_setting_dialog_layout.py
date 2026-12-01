@@ -53,13 +53,14 @@ ROWS = {
         ("favoritesLabel", "favoritesBox"),
         ("defaultResolutionLabel", "defaultResolution"),
     ],
+    "displayPage": [("themeLabel", "theme")],  # 체크박스 행은 test_setting_check_rows가 잰다
     "accountPage": [("nidautLabel", "nidaut"), ("nidsesLabel", "nidses")],
     "advancedPage": [("logsFolderLabel", "logsFolder")],
 }
 #: 목록 첫 줄 글자에 맞추는 라벨 — `test_favorites_label_text_sits_on_the_first_row`가 잰다(#646)
 LIST_LABELS = {"favoritesLabel"}
 #: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
-SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "logsFolder"}
+SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "theme", "logsFolder"}
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
 TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
@@ -76,7 +77,8 @@ TAB_ORDER = {
         "favoriteRemove",
         "defaultResolution",
     ],
-    "display": ["cardStateTint", "cardCompactThumbnail", "animations"],  # 체크박스 셋(#645)
+    # 테마 선택 칸(#649) → 체크박스 셋(#645)
+    "display": ["theme", "cardStateTint", "cardCompactThumbnail", "animations"],
     "account": ["nidaut", "nidses", "helpButton"],
     "advanced": ["logsFolder"],
 }

@@ -51,6 +51,8 @@ ITEM_TABS = {
     "cardStateTint": "display",
     "cardCompactThumbnail": "display",
     "animations": "display",
+    "theme": "display",
+    "themeLabel": "display",
 }
 TAB_NAMES = {
     "ko_KR": ["일반", "다운로드", "화면", "계정", "고급"],
@@ -65,6 +67,7 @@ SAVED = {
     "cardStateTint": False,
     "cardCompactThumbnail": True,
     "animations": False,
+    "theme": "light",
 }
 
 
@@ -90,6 +93,10 @@ def _change_language(dialog: SettingDialog) -> None:
     dialog.language.setCurrentIndex(dialog.language.findData("en_US"))
 
 
+def _change_theme(dialog: SettingDialog) -> None:
+    dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
+
+
 def _toggle(key: str) -> Callable[[SettingDialog], None]:
     """화면 탭 체크박스 하나를 뒤집는 동작(#645)."""
     return lambda dialog: dialog.displayChecks[key].toggle()
@@ -105,6 +112,7 @@ FIELDS: dict[str, tuple[Callable[[SettingDialog], None], str, object]] = {
     "cardStateTint": (_toggle("cardStateTint"), "cardStateTint", True),
     "cardCompactThumbnail": (_toggle("cardCompactThumbnail"), "cardCompactThumbnail", False),
     "animations": (_toggle("animations"), "animations", True),
+    "theme": (_change_theme, "theme", "dark"),
 }
 
 

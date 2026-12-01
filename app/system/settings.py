@@ -324,6 +324,8 @@ SCHEMA: tuple[Setting, ...] = (
     # 부드러운 애니메이션(막대 이어 움직임 · 중지 모션) — 거짓이면 바뀜이 바로 일어난다(설계 §8의 12).
     # null(행 없음 포함) = 사용자가 고르지 않음 → OS 애니메이션 설정을 따른다(#645, 설계 §14.4)
     Setting("animations", None, _optional_boolean),
+    # 앱 테마 — "system"은 OS 라이트/다크를 따르고 나머지 둘은 고정이다(#649). 설정 창 화면 탭이 고른다
+    Setting("theme", "system", _one_of(("system", "dark", "light"))),
 )
 
 
