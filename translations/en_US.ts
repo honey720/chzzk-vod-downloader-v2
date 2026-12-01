@@ -696,6 +696,10 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Default resolution</translation>
     </message>
     <message>
+        <source>Theme</source>
+        <translation>Theme</translation>
+    </message>
+    <message>
         <source>App</source>
         <translation>App</translation>
     </message>
@@ -710,6 +714,18 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Defaults for new cards</source>
         <translation>Defaults for new cards</translation>
+    </message>
+    <message>
+        <source>Cards</source>
+        <translation>Cards</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>Cookies</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>Logs</translation>
     </message>
     <message>
         <source>General</source>
@@ -742,6 +758,18 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Highest</source>
         <translation>Highest</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>System</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>Dark</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>Light</translation>
     </message>
     <message>
         <source>Save the changed settings?</source>

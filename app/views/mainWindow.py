@@ -1450,11 +1450,16 @@ class VodDownloader(QMainWindow):
             self._syncDownloadButton()
 
     def onSetting(self) -> None:
-        """설정 창을 띄운다 — 저장하면 카드 화면 설정(#645)과 저장 위치(#646)를 다시 읽는다."""
+        """설정 창을 띄운다 — 저장하면 테마(#649) · 카드 화면 설정(#645) · 저장 위치(#646)를 다시 읽는다."""
         self.dialog = SettingDialog(parent=self)
+        self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)
         self.dialog.exec_()
+
+    def applyTheme(self) -> None:
+        """설정의 테마를 다시 읽어 바로 건다 — 걸린 값과 같으면 아무것도 바뀌지 않는다 (#649)."""
+        theme.apply_theme_choice(QApplication.instance(), settings.load_setting("theme"))
 
     def applySaveLocations(self) -> None:
         """설정의 기본 저장 위치 · 즐겨찾기를 헤더 저장 위치 버튼에 다시 건다 (#646).

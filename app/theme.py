@@ -1045,8 +1045,84 @@ def apply_color_scheme(app, scheme: str, qss_path: str) -> None:
 _SCHEME_FOLLOWERS: dict = {}
 
 
+#: 팔로워를 걸 때 받은 스타일시트 경로(앱당 하나) — 실행 중 테마 바꾸기가 시작 때와 같은 파일을 쓴다(#649).
+_SCHEME_QSS_PATHS: dict[int, str] = {}
+
+#: 사용자가 고른 테마 — "system"이면 OS를 따르고 "dark" · "light"면 고정이다(#649, 설정 키 `theme`).
+_theme_choice = "system"
+
+
+def theme_choice() -> str:
+    """지금 걸린 테마 고르기 값 — `"system"` · `"dark"` · `"light"` (#649)."""
+    return _theme_choice
+
+
+def set_theme_choice(app, choice: str) -> None:
+    """고른 테마를 기억하고 Qt에 알린다 — 앱 색은 바꾸지 않는다(`apply_color_scheme()`이 한다) (#649).
+
+    `QStyleHints.setColorScheme()`까지 부르는 것은 OS가 그리는 제목 줄 · 네이티브 대화상자 때문이다. 이 호출은
+    `colorSchemeChanged`를 바로 낼 수 있어, 그동안 고정 값이 걸려 있게 해 팔로워가 색을 먼저 바꾸지 않게 한다.
+
+    Raises:
+        ValueError: 세 값 밖의 이름. 아무것도 바꾸지 않는다.
+    """
+    global _theme_choice
+    if choice == "system":
+        requested = Qt.ColorScheme.Unknown  # 고정을 풀고 OS 값을 따른다
+    else:
+        tokens_for(choice)  # 모르는 이름은 여기서 ValueError다
+        requested = Qt.ColorScheme.Dark if choice == "dark" else Qt.ColorScheme.Light
+        _theme_choice = choice
+    app.styleHints().setColorScheme(requested)
+    _theme_choice = choice
+
+
+def chosen_scheme(app) -> str:
+    """고른 테마가 뜻하는 스킴 — 고정이면 그 값, 「시스템」이면 OS에서 감지한 값 (#649).
+
+    OS 테마를 모르는 환경의 감지는 앱 팔레트 밝기를 본다(`detect_color_scheme`). 앱이 건 팔레트를 그대로 두면
+    직전에 고정한 테마를 OS 값으로 읽으므로, 감지하는 동안만 시스템 기본 팔레트로 되돌린다.
+    """
+    if _theme_choice != "system":
+        return _theme_choice
+    if app.styleHints().colorScheme() != Qt.ColorScheme.Unknown:
+        return detect_color_scheme(app)
+    own = app.palette()
+    app.setPalette(QPalette())
+    try:
+        return detect_color_scheme(app)
+    finally:
+        app.setPalette(own)
+
+
+def apply_theme_choice(app, choice: str) -> bool:
+    """실행 중에 고른 테마를 건다 — 설정 창 저장이 부른다 (#649).
+
+    이미 걸린 값이면 아무것도 하지 않는다. 스타일시트를 읽지 못하면 로그를 남기고 고르기 값 · 색 모두 전으로
+    되돌린다. `follow_os_color_scheme()`이 걸린 앱에서만 부른다 — 스타일시트 경로를 거기서 받는다.
+
+    Returns:
+        고른 테마가 걸려 있으면 참, 실패해 옛 테마가 남았으면 거짓.
+    """
+    if choice == _theme_choice:
+        return True
+    qss_path = _SCHEME_QSS_PATHS[id(app)]
+    before = _theme_choice
+    set_theme_choice(app, choice)
+    try:
+        apply_color_scheme(app, chosen_scheme(app), qss_path)
+    except (OSError, KeyError) as e:
+        logger.warning("theme choice failed (%s, %s): %s", choice, qss_path, e)
+        set_theme_choice(app, before)
+        return False
+    return True
+
+
 def follow_os_color_scheme(app, qss_path: str) -> Callable[[Qt.ColorScheme], None]:
     """OS 라이트/다크 설정이 바뀌면 `apply_color_scheme()`을 다시 태운다.
+
+    사용자가 「다크」 · 「라이트」로 고정했으면 신호를 무시한다(#649). 지금 스킴과 같은 신호도 넘긴다 — 「시스템」으로
+    돌아올 때 Qt가 같은 값을 늦게 한 번 더 알릴 수 있다.
 
     `QStyleHints.colorSchemeChanged`는 OS가 보내는 신호다 — offscreen QPA와
     CI에서는 오지 않으므로 테스트는 `QStyleHints.setColorScheme()`(Qt 6.8+,
@@ -1063,7 +1139,11 @@ def follow_os_color_scheme(app, qss_path: str) -> Callable[[Qt.ColorScheme], Non
         hints.colorSchemeChanged.disconnect(previous)
 
     def _on_changed(scheme) -> None:
+        if _theme_choice != "system":
+            return
         name = scheme_name(scheme) or detect_color_scheme(app)
+        if name == _current_scheme:
+            return
         try:
             apply_color_scheme(app, name, qss_path)
         except (OSError, KeyError) as e:
@@ -1071,6 +1151,7 @@ def follow_os_color_scheme(app, qss_path: str) -> Callable[[Qt.ColorScheme], Non
 
     hints.colorSchemeChanged.connect(_on_changed)
     _SCHEME_FOLLOWERS[id(app)] = _on_changed
+    _SCHEME_QSS_PATHS[id(app)] = qss_path
     return _on_changed
 
 
@@ -1078,6 +1159,7 @@ def unfollow_os_color_scheme(app, slot) -> None:
     """`follow_os_color_scheme()`이 돌려준 슬롯을 뗀다 — 테스트가 전역 배선을 남기지 않기 위한 짝."""
     if _SCHEME_FOLLOWERS.get(id(app)) is slot:
         del _SCHEME_FOLLOWERS[id(app)]
+        del _SCHEME_QSS_PATHS[id(app)]
         app.styleHints().colorSchemeChanged.disconnect(slot)
 
 

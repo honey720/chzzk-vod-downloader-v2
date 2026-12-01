@@ -315,7 +315,7 @@ SCHEMA: tuple[Setting, ...] = (
     # 마지막 창 크기·위치·최대화 상태 (#253). 빈 값 = 기록 없음(첫 실행) → 초기 크기 규칙
     # (app/views/mainWindow.py). 채워지면 {"x","y","width","height","maximized"}.
     Setting("window", {}, _window),
-    # 카드 화면(#554 — 설계 §12.1). 설정 창 화면 탭이 고른다(#645).
+    # 카드 화면(#554 — 설계 §12.1). 설정 창 화면 탭이 고른다(#645) — 애니메이션은 일반 탭(#649).
     # 키 이름은 app/viewmodels/card_display.py 한 곳에서 쓴다
     # 썸네일 줄이기 — 참이면 늘 「위 두 줄 옆」(68×38), 거짓이면 늘 큰 썸네일(110×62)
     Setting("cardCompactThumbnail", False, _boolean),
@@ -324,6 +324,8 @@ SCHEMA: tuple[Setting, ...] = (
     # 부드러운 애니메이션(막대 이어 움직임 · 중지 모션) — 거짓이면 바뀜이 바로 일어난다(설계 §8의 12).
     # null(행 없음 포함) = 사용자가 고르지 않음 → OS 애니메이션 설정을 따른다(#645, 설계 §14.4)
     Setting("animations", None, _optional_boolean),
+    # 앱 테마 — "system"은 OS 라이트/다크를 따르고 나머지 둘은 고정이다(#649). 설정 창 일반 탭이 고른다
+    Setting("theme", "system", _one_of(("system", "dark", "light"))),
 )
 
 
