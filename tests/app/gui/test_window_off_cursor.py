@@ -1,6 +1,9 @@
 """native 실행에서 테스트 창을 실제 커서 밖으로 옮기는 도우미 테스트 (#667)."""
 
 import os
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt
@@ -8,14 +11,21 @@ from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
+from app.viewmodels.data import ContentItem
+from app.viewmodels.model import ContentListModel
+from app.widgets import view as view_module
+from app.widgets.view import ContentListView
 from tests.app.gui import window_off_cursor
+from tests.app.gui.card_helpers import enter
 from tests.app.gui.window_off_cursor import (
     CURSOR_GAP,
     WindowOffCursor,
+    covering_windows,
     covers,
     expected_frame,
     grown_frame,
     os_hover_filter,
+    pointer_outside_filtered,
     spot_off_cursor,
     window_off_cursor_wanted,
 )
@@ -1018,3 +1028,491 @@ def test_placing_a_no_room_window_drops_the_filter_only_off_the_cursor(
         keeper.wrap_place(ORIGINAL_SET_GEOMETRY)(win, QRect(QPoint(5, 5), win.size()))
     assert _seen_by(win, _os_events()) == expected
     win.hide()
+
+
+@pytest.fixture
+def pushing(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
+    """키운 창을 OS가 미는지를 테스트가 정한다 — 도는 OS와 무관하게 잰다."""
+
+    def set_pushing(on: bool) -> None:
+        monkeypatch.setattr(window_off_cursor, "pushes_grown_windows", lambda: on)
+
+    return set_pushing
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"), [("darwin", True), ("win32", False), ("linux", False)]
+)
+def test_grown_windows_are_pushed_only_on_macos(
+    monkeypatch: pytest.MonkeyPatch, platform: str, expected: bool
+) -> None:
+    """키운 창을 OS가 미는 것으로 세는 것은 macOS에서만이어야 한다 (#699).
+
+    표의 `sys.platform` -> 표의 결과
+    """
+    monkeypatch.setattr(window_off_cursor.sys, "platform", platform)
+    assert window_off_cursor.pushes_grown_windows() is expected
+
+
+def _low_window(qapp: QApplication, keeper: WindowOffCursor) -> tuple[QWidget, QRect]:
+    """작업 영역 아래에서 10px 위에 프레임이 끝나는 보이는 200×150 창과 그 작업 영역."""
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry()
+    frame = win.frameGeometry()
+    # 왼쪽 끝에서 띄운다 — 작업 영역 폭으로 키우면 오른쪽이 넘는다
+    x = max(frame.x(), available.left() + 20)
+    ORIGINAL_MOVE(win, x, available.bottom() - 10 - frame.height() + 1)
+    QApplication.processEvents()
+    assert win.frameGeometry().bottom() == available.bottom() - 10, "전제: 아래에 가깝다"
+    return win, available
+
+
+@pytest.mark.parametrize("pushed", [True, False], ids=["macos", "others"])
+def test_grown_frame_past_the_bottom_is_pushed_up_only_where_the_os_pushes(
+    qapp: QApplication, keeper: WindowOffCursor, pushing: Callable[[bool], None], pushed: bool
+) -> None:
+    """아래가 작업 영역을 넘는 키운 프레임은 OS가 밀 때만 아래를 작업 영역 끝에 맞춘 자리여야 한다 (#699).
+
+    아래까지 10px인 창 · 높이 +60 -> 밀면 위로 50px, 밀지 않으면 위 그대로. x · 크기는 둘 다 같다
+    """
+    pushing(pushed)
+    win, _ = _low_window(qapp, keeper)
+    frame = win.frameGeometry()
+    grown = grown_frame(win, win.size() + QSize(0, 60))
+    top = frame.y() - 50 if pushed else frame.y()
+    assert grown == QRect(QPoint(frame.x(), top), frame.size() + QSize(0, 60))
+    win.hide()
+
+
+def test_grown_frame_past_the_right_edge_keeps_its_x(
+    qapp: QApplication, keeper: WindowOffCursor, pushing: Callable[[bool], None]
+) -> None:
+    """오른쪽이 작업 영역을 넘어도 OS가 미는 키운 프레임의 x는 그대로여야 한다 (#699).
+
+    아래까지 10px인 창 · 작업 영역 폭 · 높이 +60으로 키움 -> x 그대로 · 아래 = 작업 영역 끝
+    """
+    pushing(True)
+    win, available = _low_window(qapp, keeper)
+    frame = win.frameGeometry()
+    grown = grown_frame(win, QSize(available.width(), win.height() + 60))
+    assert grown.right() > available.right(), "전제: 오른쪽이 넘는다"
+    assert grown.x() == frame.x()
+    assert grown.bottom() == available.bottom()
+    win.hide()
+
+
+def test_grown_frame_inside_the_bottom_is_not_pushed(
+    qapp: QApplication, keeper: WindowOffCursor, pushing: Callable[[bool], None]
+) -> None:
+    """아래가 작업 영역 끝까지인 키운 프레임은 OS가 밀어도 왼쪽 위가 그대로여야 한다 (#699).
+
+    아래까지 10px인 창 · 높이 +10 -> 왼쪽 위 그대로
+    """
+    pushing(True)
+    win, available = _low_window(qapp, keeper)
+    grown = grown_frame(win, win.size() + QSize(0, 10))
+    assert grown.bottom() == available.bottom(), "전제: 끝에 닿는다"
+    assert grown.topLeft() == win.frameGeometry().topLeft()
+    win.hide()
+
+
+def test_grown_frame_taller_than_the_screen_is_pushed_to_its_top(
+    qapp: QApplication, keeper: WindowOffCursor, pushing: Callable[[bool], None]
+) -> None:
+    """최소 높이가 작업 영역보다 큰 키운 프레임은 OS가 밀면 위가 작업 영역 위여야 한다 (#699).
+
+    200×150 창(숨김) · 최소 높이 = 작업 영역 + 100 · 요청 = 그 최소 -> 위 = 작업 영역 위 · x 그대로
+    """
+    pushing(True)
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    available = win.screen().availableGeometry()
+    least = QSize(200, available.height() + 100)
+    x = win.frameGeometry().x()
+    win.hide()  # 보이는 창은 최소 크기를 걸 때 바로 커진다 — 키우기 전 크기로 잰다
+    win.setMinimumSize(least)
+    assert grown_frame(win, least).topLeft() == QPoint(x, available.top())
+
+
+@pytest.mark.parametrize("pushed", [True, False], ids=["macos", "others"])
+def test_a_window_that_would_be_pushed_over_the_cursor_is_moved_off_it(
+    qapp: QApplication, keeper: WindowOffCursor, pushing: Callable[[bool], None], pushed: bool
+) -> None:
+    """OS가 밀면 커서를 덮게 되는 창은 키우기 전에 옮겨야 하고, 밀지 않으면 그대로 두어야 한다 (#699).
+
+    아래까지 10px인 창 · 커서 = 창 위 GAP + 30px · 높이 +60(밀면 50px 위로) -> 밀면 grow_moved 1, 아니면 센 것 없음
+    """
+    pushing(pushed)
+    win, _ = _low_window(qapp, keeper)
+    # 테스트가 둔 자리를 도우미의 자리로 친다 — 감싸지 않은 move로 두었다
+    win.setProperty(window_off_cursor.SPOT_PROPERTY, win.pos())
+    frame = win.frameGeometry()
+    _FakeCursor.at = QPoint(frame.center().x(), frame.y() - CURSOR_GAP - 30)
+    assert not covers(frame, _FakeCursor.at), "전제: 밀리기 전에는 덮지 않는다"
+    _resize(keeper, win, win.width(), win.height() + 60)
+    assert keeper.take() == ({"grow_moved": 1} if pushed else {})
+    win.hide()
+
+
+def _pushed_at_resize(keeper: WindowOffCursor, win: QWidget, by: int, grow: int = 5) -> QPoint:
+    """`grow`px 높이며 OS가 `by`px 위로 민 것처럼 하고, 이벤트를 처리한 뒤 민 자리를 돌려준다."""
+    spot = win.pos() - QPoint(0, by)
+
+    def resize(widget: QWidget, *args: int) -> None:
+        ORIGINAL_RESIZE(widget, *args)
+        widget.windowHandle().setFramePosition(spot)
+
+    _FakeCursor.at = QPoint(-9999, -9999)
+    keeper.wrap_resize(resize)(win, win.width(), win.height() + grow)
+    QApplication.processEvents()
+    assert win.pos() == spot, "전제: 민 자리에 있다"
+    assert win.testAttribute(Qt.WidgetAttribute.WA_Moved), "전제: 자리를 정한 창이다"
+    return spot
+
+
+@pytest.mark.parametrize("pushes", [1, 2], ids=["once", "twice"])
+def test_the_helper_still_owns_the_spot_the_os_pushed_its_window_to(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    pushing: Callable[[bool], None],
+    pushes: int,
+) -> None:
+    """도우미가 옮긴 창을 OS가 커질 때 밀어도 다음에 커서를 덮게 커지면 다시 옮겨야 한다 (#699).
+
+    200×150 창(띄울 때 옮김) · 키우며 20px 위로 밀림 1 · 2번 · 커서 = 창 오른쪽 100px · 폭 +200
+    -> grow_moved 1 · 보지 않은 것 없음
+    """
+    pushing(True)
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    for _ in range(pushes):
+        _pushed_at_resize(keeper, win, 20)
+    _grow_over_the_cursor(keeper, win)
+    assert keeper.take() == {"grow_moved": 1}
+    assert keeper.take_skipped() == {}
+    win.hide()
+
+
+def test_a_pushed_window_is_still_owned_before_events_are_processed(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    pushing: Callable[[bool], None],
+) -> None:
+    """OS가 민 자리가 위젯에 닿기 전에 또 커져도 도우미의 창으로 보아야 한다 (#699).
+
+    밀린 창을 한 번 더 밀되 이벤트를 처리하지 않음(pos = 앞서 밀린 자리) · 키움 -> 보지 않은 것 없음
+    """
+    pushing(True)
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    first = _pushed_at_resize(keeper, win, 20)
+    # 이벤트를 처리하기 전의 낡은 `pos()` — 네이티브 창은 이미 더 위에 있다
+    monkeypatch.setattr(win, "pos", lambda: first)
+
+    def resize(widget: QWidget, *args: int) -> None:
+        ORIGINAL_RESIZE(widget, *args)
+        widget.windowHandle().setFramePosition(first - QPoint(0, 20))
+
+    keeper.wrap_resize(resize)(win, win.width(), win.height() + 5)
+    keeper.before_resize(win, win.size() + QSize(0, 5))
+    assert keeper.take_skipped() == {}
+    win.hide()
+
+
+def test_a_pushed_window_the_test_then_moved_is_left_alone(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    pushing: Callable[[bool], None],
+) -> None:
+    """OS가 민 창을 테스트가 민 자리 그대로 다시 정하면 키울 때 옮기지 않아야 한다 (#699).
+
+    밀린 창 · move(민 자리) · 커서 = 창 오른쪽 100px · 폭 +200 -> 센 것 없음 · placed_by_others 1
+    """
+    pushing(True)
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    spot = _pushed_at_resize(keeper, win, 20)
+    win.move(spot)
+    _grow_over_the_cursor(keeper, win)
+    assert keeper.take() == {}
+    assert keeper.take_skipped() == {"placed_by_others": 1}
+    win.hide()
+
+
+def test_a_window_placed_while_resizing_is_not_owned(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    pushing: Callable[[bool], None],
+) -> None:
+    """`resize` 도중 앱이 자리를 정한 창은 OS가 민 창으로 치지 않아야 한다 (#699).
+
+    200×150 창(띄울 때 옮김) · resize 안에서 감싼 move로 20px 위 · 커서 = 창 오른쪽 100px · 폭 +200
+    -> 센 것 없음 · placed_by_others 1
+    """
+    pushing(True)
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+
+    def resize(widget: QWidget, *args: int) -> None:
+        ORIGINAL_RESIZE(widget, *args)
+        widget.move(widget.pos() - QPoint(0, 20))
+
+    _FakeCursor.at = QPoint(-9999, -9999)
+    keeper.wrap_resize(resize)(win, win.width(), win.height() + 5)
+    QApplication.processEvents()
+    _grow_over_the_cursor(keeper, win)
+    assert keeper.take() == {}
+    assert keeper.take_skipped() == {"placed_by_others": 1}
+    win.hide()
+
+
+def test_a_window_moved_by_the_system_where_it_does_not_push_is_left_alone(
+    qapp: QApplication,
+    keeper: WindowOffCursor,
+    monkeypatch: pytest.MonkeyPatch,
+    pushing: Callable[[bool], None],
+) -> None:
+    """키운 창을 밀지 않는 OS에서는 도우미 자리를 벗어난 창을 자리를 정한 창으로 보아야 한다 (#699).
+
+    밀지 않는 OS · 키우며 20px 위로 옮겨진 창 · 커서 = 창 오른쪽 100px · 폭 +200 -> placed_by_others 1
+    """
+    pushing(False)
+    win = _moved_at_show(qapp, keeper, monkeypatch)
+    _pushed_at_resize(keeper, win, 20)
+    _grow_over_the_cursor(keeper, win)
+    assert keeper.take() == {}
+    assert keeper.take_skipped() == {"placed_by_others": 1}
+    win.hide()
+
+
+def test_the_pointer_is_over_nothing_in_a_window_with_no_room(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """키우다 자리가 없던 창의 위젯은 포인터 밑 위젯이 아니어야 하고, 필터를 떼면 다시 맞아야 한다 (#699).
+
+    grow_no_room 창의 자식 -> None, 커서를 밖으로 하고 5px 더 키움 -> 그 자식
+    """
+    win = _no_room_window(qapp, keeper)
+    child = QWidget(win)
+    under = pointer_outside_filtered(lambda: child)
+    assert under() is None
+    _FakeCursor.at = QPoint(-9999, -9999)
+    _resize(keeper, win, win.width() + 5, win.height())
+    assert under() is child
+    win.hide()
+
+
+def test_the_pointer_still_finds_widgets_of_other_windows(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """자리가 없던 창이 있어도 다른 창의 위젯 · 위젯 없음은 그대로여야 한다 (#699).
+
+    grow_no_room 창 하나 · 다른 보이는 창의 자식 -> 그 자식, 띄우지 않은 창 -> 그 창, None -> None
+    """
+    win = _no_room_window(qapp, keeper)
+    other = _window()
+    child = QWidget(other)
+    ORIGINAL_SHOW(other)
+    QApplication.processEvents()
+    hidden = _window()
+    assert pointer_outside_filtered(lambda: child)() is child
+    assert pointer_outside_filtered(lambda: hidden)() is hidden
+    assert pointer_outside_filtered(lambda: None)() is None
+    other.hide()
+    win.hide()
+
+
+def test_the_gui_fixture_wraps_the_pointer_lookup_exactly_in_native_runs() -> None:
+    """gui 공용 픽스처가 앱의 `widget_under_pointer`를 감싼 것은 native 실행일 때와 같아야 한다 (#699).
+
+    offscreen(스위치 없음) -> 원래 함수 그대로, native -> 감싼 함수
+    """
+    wrapped = view_module.widget_under_pointer.__name__ == "under_pointer_outside_filtered"
+    assert wrapped is window_off_cursor_wanted(os.environ)
+
+
+def _item(title: str) -> ContentItem:
+    """목록에 넣을 대기 카드 하나."""
+    info = {
+        "title": title,
+        "category": "",
+        "channelName": "채널",
+        "createdDate": "2026-10-26 10:00:00",
+        "duration": 3600,
+    }
+    url = "https://chzzk.naver.com/video/1"
+    return ContentItem(url, info, [[1080, "u1080"]], None, "", "", "video", None)
+
+
+def _no_room_list(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> tuple[ContentListView, QWidget, QWidget]:
+    """키우다 자리가 없던 카드 두 장짜리 목록 창과 두 카드."""
+    view = ContentListView()
+    model = ContentListModel()
+    view.setModel(model)
+    ORIGINAL_RESIZE(view, 500, 300)
+    items = [_item(f"제목{number}") for number in range(2)]
+    for item in items:
+        model.addItem(item)
+    _FakeCursor.at = view.screen().availableGeometry().topLeft()
+    _show(keeper, view)
+    available = view.screen().availableGeometry()
+    _FakeCursor.at = available.center()
+    _resize(keeper, view, available.width() - CURSOR_GAP, available.height() - CURSOR_GAP)
+    assert keeper.take() == {"grow_no_room": 1}, "전제: 자리가 없다"
+    return view, view.widgetFor(items[0]), view.widgetFor(items[1])
+
+
+def test_a_list_with_no_room_does_not_rehover_the_card_under_the_real_cursor(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """키우다 자리가 없던 목록은 다시 맞출 때 실제 커서 밑 카드를 호버로 켜지 않아야 한다 (#699).
+
+    grow_no_room 목록 · 실제 커서 밑 = 카드 0 · 다시 맞춤 -> 감싸면 호버 없음, 감싸지 않으면 카드 0
+    """
+    view, first, _ = _no_room_list(qapp, keeper)
+    monkeypatch.setattr(
+        view_module, "widget_under_pointer", pointer_outside_filtered(lambda: first)
+    )
+    view._rehover()
+    assert view.hoverCard() is None
+    monkeypatch.setattr(view_module, "widget_under_pointer", lambda: first)
+    view._rehover()
+    assert view.hoverCard() is first
+    view.hide()
+
+
+def test_the_lookup_a_test_puts_in_itself_wins_in_a_window_with_no_room(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """키우다 자리가 없던 목록에서도 테스트가 갈아 끼운 포인터 밑 카드로 호버가 옮겨야 한다 (#699).
+
+    grow_no_room 목록 · 감싼 뒤 테스트가 카드 1로 갈아 끼움 · 카드 0 호버 · 다시 맞춤 -> 호버 카드 = 카드 1
+    """
+    view, first, second = _no_room_list(qapp, keeper)
+    monkeypatch.setattr(
+        view_module, "widget_under_pointer", pointer_outside_filtered(lambda: first)
+    )
+    monkeypatch.setattr(view_module, "widget_under_pointer", lambda: second)
+    enter(first)
+    view._rehover()
+    assert view.hoverCard() is second
+    view.hide()
+
+
+@pytest.mark.parametrize("why", ["placed_by_others", "window_state", "type"])
+def test_growing_windows_that_are_not_looked_at_are_counted_by_reason(
+    qapp: QApplication, keeper: WindowOffCursor, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """커지지만 옮기면 안 되는 창은 까닭별로 세고, 센 것을 꺼내면 비어야 한다 (#699).
+
+    200×150 창 · 표의 까닭 하나 · 400×150으로 키움 -> 그 까닭 1, 다시 꺼내면 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    if why == "placed_by_others":
+        ORIGINAL_MOVE(win, win.pos())
+    elif why == "window_state":
+        monkeypatch.setattr(win, "windowState", lambda: Qt.WindowState.WindowMaximized)
+    else:
+        monkeypatch.setattr(win, "windowType", lambda: Qt.WindowType.Tool)
+    keeper.before_resize(win, QSize(200 + GROWN_BY, 150))
+    assert keeper.take_skipped() == {why: 1}
+    assert keeper.take_skipped() == {}
+    win.hide()
+
+
+def test_shrinking_is_not_counted_as_not_looked_at(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """줄어드는 창은 보지 않은 것으로 세지 않아야 한다 (#699).
+
+    테스트가 자리를 정한 200×150 창 · 150×100으로 줄임 -> 센 것 없음
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    ORIGINAL_MOVE(win, win.pos())
+    keeper.before_resize(win, QSize(150, 100))
+    assert keeper.take_skipped() == {}
+    win.hide()
+
+
+def test_covering_windows_counts_visible_windows_with_the_cursor_in_their_frame(
+    qapp: QApplication, keeper: WindowOffCursor
+) -> None:
+    """커서를 덮은 창 수는 커서를 프레임 안에 담은 보이는 창만큼 늘어야 한다 (#699).
+
+    200×150 창 · 커서 = 창 가운데 -> +1, 프레임 오른쪽 1px 밖 -> +0, 숨김 -> +0
+    """
+    win = _shown_left_of_the_cursor(qapp, keeper)
+    frame = win.frameGeometry()
+    inside, outside = frame.center(), QPoint(frame.right() + 1, frame.center().y())
+    win.hide()
+    # 앞 테스트가 남긴 창이 있을 수 있어 이 창이 숨어 있을 때와의 차이로 잰다
+    base = []
+    for at in (inside, outside):
+        _FakeCursor.at = at
+        base.append(covering_windows())
+    ORIGINAL_SHOW(win)
+    QApplication.processEvents()
+    now = []
+    for at in (inside, outside):
+        _FakeCursor.at = at
+        now.append(covering_windows())
+    assert [after - before for after, before in zip(now, base, strict=True)] == [1, 0]
+    win.hide()
+
+
+def test_covering_windows_leaves_out_popups(qapp: QApplication, keeper: WindowOffCursor) -> None:
+    """툴팁 창은 커서를 담아도 커서를 덮은 창으로 세지 않아야 한다 (#699).
+
+    200×150 툴팁 창 · 커서 = 창 가운데 -> 띄우기 전과 같은 수
+    """
+    tip = QWidget(None, Qt.WindowType.ToolTip)
+    tip.setGeometry(50, 50, 200, 150)
+    _FakeCursor.at = tip.geometry().center()
+    before = covering_windows()
+    ORIGINAL_SHOW(tip)
+    QApplication.processEvents()
+    assert covering_windows() == before
+    tip.hide()
+
+
+@pytest.mark.parametrize(
+    ("native", "count", "expected"),
+    [
+        ("1", 2, [("window_off_cursor_covering_at_end", 2)]),
+        ("1", 0, []),
+        ("0", 2, []),
+    ],
+    ids=["covering", "none", "offscreen"],
+)
+@pytest.mark.parametrize("fails", [False, True], ids=["passed", "failed"])
+def test_the_covering_count_is_recorded_when_the_body_ends_in_native_runs(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    native: str,
+    count: int,
+    expected: list[tuple[str, int]],
+    fails: bool,
+) -> None:
+    """본문이 끝나면(실패 포함) 커서를 덮은 창 수를 native 실행에서만, 0이 아닐 때만 남겨야 한다 (#699).
+
+    gui conftest의 본문 훅 · 표의 스위치와 창 수 -> 표의 속성. 본문의 반환 · 예외는 그대로 나온다
+    """
+    manager = request.config.pluginmanager
+    path = Path(__file__).with_name("conftest.py")
+    plugin = next(
+        found for found in manager.get_plugins() if getattr(found, "__file__", None) == str(path)
+    )
+    monkeypatch.setenv(NATIVE_SWITCH, native)
+    monkeypatch.setattr(plugin, "covering_windows", lambda: count)
+    item = SimpleNamespace(user_properties=[])
+    hook = plugin.pytest_runtest_call(item)
+    next(hook)
+    if fails:
+        with pytest.raises(ZeroDivisionError):
+            hook.throw(ZeroDivisionError())
+    else:
+        with pytest.raises(StopIteration) as stopped:
+            hook.send("결과")
+        assert stopped.value.value == "결과"
+    assert item.user_properties == expected

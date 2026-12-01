@@ -1,16 +1,22 @@
 """GUI 테스트 공통 픽스처."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 
 import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QWidget
 
 from app.widgets import tip_bubble
+from app.widgets import view as view_module
 from tests.app.gui.mouse_buttons import release_left_by
 from tests.app.gui.pointer_moves import PointerMoves
-from tests.app.gui.window_off_cursor import WindowOffCursor, window_off_cursor_wanted
+from tests.app.gui.window_off_cursor import (
+    WindowOffCursor,
+    covering_windows,
+    pointer_outside_filtered,
+    window_off_cursor_wanted,
+)
 
 # 프로세스 하나에 하나 — 마지막 자리를 테스트 사이에도 기억한다
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
@@ -63,7 +69,9 @@ def _window_off_cursor(
     않는다 — 까닭 · 방법과 옮기지 않는 창은 `tests/app/gui/window_off_cursor.py`. `QWidget.show` ·
     `QDialog.open` · `QWidget.resize`를 감싼다. 키울 때 자리가 없던 창은 OS Enter · Leave를 버린다(#681). 테스트가
     정한 자리를 가르려고 `QWidget.move` · `QWidget.setGeometry`도 감싼다. 그 테스트가 옮긴 창 수 · 자리가 없어 못 옮긴 창 수는 junit 속성
-    `window_off_cursor_<moved|no_room|grow_moved|grow_no_room>`으로 남긴다.
+    `window_off_cursor_<moved|no_room|grow_moved|grow_no_room>`으로, 커지지만 보지 않은 창 수는
+    `window_off_cursor_grow_skipped_<까닭>`으로 남긴다. 키울 때 자리가 없던 창에서는 앱이 포인터 밑 위젯으로 호버를
+    다시 맞추지 않게 `widget_under_pointer`도 감싼다 — 테스트가 스스로 갈아 끼운 것이 나중이라 그것이 쓰인다.
 
     offscreen · CI에서는 아무것도 하지 않는다 — 감싸지도 않고 다른 픽스처도 청하지 않는다.
     """
@@ -76,7 +84,29 @@ def _window_off_cursor(
     monkeypatch.setattr(QWidget, "resize", _WINDOW_OFF_CURSOR.wrap_resize(QWidget.resize))
     monkeypatch.setattr(QWidget, "move", _WINDOW_OFF_CURSOR.wrap_place(QWidget.move))
     monkeypatch.setattr(QWidget, "setGeometry", _WINDOW_OFF_CURSOR.wrap_place(QWidget.setGeometry))
+    monkeypatch.setattr(
+        view_module,
+        "widget_under_pointer",
+        pointer_outside_filtered(view_module.widget_under_pointer),
+    )
     _WINDOW_OFF_CURSOR.take()
+    _WINDOW_OFF_CURSOR.take_skipped()
     yield
     for kind, count in sorted(_WINDOW_OFF_CURSOR.take().items()):
         record(f"window_off_cursor_{kind}", count)
+    for why, count in sorted(_WINDOW_OFF_CURSOR.take_skipped().items()):
+        record(f"window_off_cursor_grow_skipped_{why}", count)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
+    """native 실행에서 본문이 끝난 때(실패 포함) 실제 커서를 덮은 창 수를 junit 속성으로 남긴다.
+
+    픽스처 정리가 창을 닫기 전이어야 해서 픽스처가 아니라 훅에서 센다. 0이면 남기지 않는다.
+    """
+    try:
+        return (yield)
+    finally:
+        count = covering_windows() if window_off_cursor_wanted(os.environ) else 0
+        if count:
+            item.user_properties.append(("window_off_cursor_covering_at_end", count))
