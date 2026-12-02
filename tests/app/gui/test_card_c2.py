@@ -305,25 +305,29 @@ class TestRows:
             assert head.mapTo(card, QPoint(0, 0)).x() == title_x, state
 
     def test_title_label_is_as_wide_as_its_text_and_has_no_tooltip(self, qapp) -> None:
-        """자리가 남는 카드의 제목 라벨 폭이 글자 폭이고 툴팁이 없어야 한다.
+        """자리가 남는 카드의 파일 이름 라벨 폭이 글자 폭이고 툴팁이 없어야 한다.
 
-        제목 "짧은 제목" · 카드 폭 700 -> 라벨 폭 = 글자 폭 + 4, 툴팁 ""
+        제목 "짧은 제목" · 1080p · 카드 폭 700 -> 보이는 글 "1 채널 짧은 제목 1080p", 라벨 폭 = 글자 폭 + 4, 툴팁 ""
         """
         card = _card(title="짧은 제목")
         label = card.titleLabel
-        expected = QFontMetrics(label.font()).horizontalAdvance("짧은 제목") + 4
+        assert (
+            label.text() == "1 채널 짧은 제목 1080p"
+        )  # 기본 템플릿 "{video_id} {channel} {title} {resolution}"
+        expected = QFontMetrics(label.font()).horizontalAdvance("1 채널 짧은 제목 1080p") + 4
         assert label.width() == expected
         assert label.toolTip() == ""
 
     def test_elided_title_tooltip_is_the_whole_title(self, qapp) -> None:
-        """잘린 제목의 툴팁은 제목 전체여야 한다 (#610).
+        """잘린 파일 이름의 툴팁은 확장자까지 붙은 전체 파일 이름이어야 한다 (#610 · #703).
 
-        제목 = "아주 긴 제목 " × 30 · 카드 폭 400 -> 보이는 글 ≠ 제목, 툴팁 = 제목
+        제목 = "아주 긴 제목 " × 30 · 1080p · 카드 폭 400 -> 잘림, 툴팁 = "1 채널 " + 정제한 제목 + " 1080p.mp4"
         """
         title = "아주 긴 제목 " * 30
         card = _card(title=title, width=400)
         assert card.titleLabel.isElided()
-        assert card.titleLabel.toolTip() == title
+        # 정제가 끝 공백을 지운다 — 이름은 "1 채널 …제목 1080p.mp4"
+        assert card.titleLabel.toolTip() == "1 채널 " + title.rstrip() + " 1080p.mp4"
 
     def test_path_shows_only_when_it_differs_from_the_default(self, qapp) -> None:
         """저장 위치가 기본 위치면 숨고, 다르면 마지막 폴더 이름과 전체 경로 툴팁으로 보여야 한다.
@@ -959,17 +963,18 @@ class TestTipBubbles:
         assert tip_bubble.current_bubble() is None or not tip_bubble.current_bubble().isVisible()
 
     def test_elided_title_shows_the_whole_title_after_the_delay(self, qapp, qtbot: QtBot) -> None:
-        """잘린 제목에 들어가면 지연 뒤 제목 전체가 말풍선으로 뜨고 Qt 툴팁은 뜨지 않아야 한다 (#610).
+        """잘린 파일 이름에 들어가면 지연 뒤 전체 파일 이름이 말풍선으로 뜨고 Qt 툴팁은 뜨지 않아야 한다.
 
-        제목 "아주 긴 제목 " × 300 · 카드 폭 WIDE · 카드 들어감 · 제목 들어감
-        -> 제목 잘림, 지연 뒤 말풍선 = 제목 전체, Qt 툴팁 안 보임
+        제목 "아주 긴 제목 " × 300 · 1080p · 카드 폭 WIDE · 카드 들어감 · 이름 들어감
+        -> 잘림, 지연 뒤 말풍선 = "1 채널 " + 정제한 제목 + " 1080p.mp4", Qt 툴팁 안 보임 (#610 · #703)
         """
         title = "아주 긴 제목 " * 300  # WIDE 폭에서도 잘린다
+        whole = "1 채널 " + title.rstrip() + " 1080p.mp4"  # 정제가 끝 공백을 지운다
         card = _card(title=title, width=WIDE)
         enter(card)
         enter(card.titleLabel)
         assert card.titleLabel.isElided()
-        qtbot.waitUntil(lambda: bubble_text_for(card.titleLabel) == title, timeout=2000)
+        qtbot.waitUntil(lambda: bubble_text_for(card.titleLabel) == whole, timeout=2000)
         assert not qt_tooltip_shown(card.titleLabel)
 
     def test_fitting_title_shows_nothing(self, qapp) -> None:

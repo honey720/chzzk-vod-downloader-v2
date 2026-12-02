@@ -567,12 +567,15 @@ class Ui_ContentItemWidget(object):
         self.topLayout.addStretch(1)
         self.bodyLayout.addWidget(self.topRow, 0, 1)
 
-        # ---- 2줄: 제목 — 라벨 폭은 글자 폭(그 너머는 누르는 자리가 아니다) ----
+        # ---- 2줄: 저장될 파일 이름 — 라벨 폭은 글자 폭(그 너머는 누르는 자리가 아니다) ----
         self.titleRow, self.titleLayout = _row(
             self.contentFrame, "titleRow", theme.METRICS["cardRow2Height"]
         )
-        # 제목은 잘렸을 때만 제목 전체를 툴팁으로 단다 — 잘린 채널명과 같은 방식(오너 2026-11-15, #610)
-        self.titleLabel = ElidingLabel(self.titleRow, tip_when_elided=True)
+        # 잘렸을 때만 전체 파일 이름을 툴팁으로 단다 — 잘린 채널명과 같은 방식(오너 2026-11-15, #610).
+        # 끝을 자른다 — 기본 템플릿이 id · 채널 · 제목 차례라 앞이 남아야 제목이 보인다(오너 2026-12-02, #703)
+        self.titleLabel = ElidingLabel(
+            self.titleRow, elide_mode=Qt.TextElideMode.ElideRight, tip_when_elided=True
+        )
         self.titleLabel.setObjectName("titleLabel")
         self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.titleLabel.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
