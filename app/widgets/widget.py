@@ -351,7 +351,13 @@ def _request_image(card: MainCall, kind: str, url: str, max_height: int) -> None
             waiting.append((card, kind, max_height))
             return
         _image_waiters[url] = [(card, kind, max_height)]
-    threading.Thread(target=_fetch_image, args=(url,), daemon=True).start()
+    try:
+        threading.Thread(target=_fetch_image, args=(url,), daemon=True).start()
+    except RuntimeError:
+        # 스레드를 못 띄우면 그 주소를 뺀다 — 남기면 뒤에 같은 주소를 부르는 카드가 기다리기만 한다
+        with _image_waiters_lock:
+            _image_waiters.pop(url, None)
+        raise
 
 
 class ContentItemWidget(QWidget, Ui_ContentItemWidget):

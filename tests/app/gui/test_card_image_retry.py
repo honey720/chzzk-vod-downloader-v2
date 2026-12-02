@@ -7,15 +7,17 @@
 import logging
 import threading
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 import requests
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel
 
 import app.widgets.widget as widget_module
+from app.system.thread_handoff import MainCall
 from app.viewmodels.data import ContentItem
 from app.widgets.widget import ContentItemWidget
 
@@ -210,6 +212,29 @@ def test_image_succeeding_first_sends_one_request(
     )
     assert session.count(THUMB) == 1
     assert session.count(AVATAR) == 1
+
+
+def test_image_thread_start_failure_leaves_no_waiting_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """이미지 받기 스레드를 띄우지 못하면 RuntimeError가 나고 받는 중 목록에 그 주소가 없어야 한다.
+
+    threading.Thread.start → RuntimeError
+    -> _request_image가 RuntimeError, _image_waiters에 THUMB 없음
+    """
+
+    class _NoThread:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(widget_module, "threading", SimpleNamespace(Thread=_NoThread))
+    owner = QObject()
+    with pytest.raises(RuntimeError):
+        widget_module._request_image(MainCall(owner), "thumbnail", THUMB, 62)
+    assert THUMB not in widget_module._image_waiters
 
 
 def test_same_image_for_two_cards_at_once_is_requested_once(
