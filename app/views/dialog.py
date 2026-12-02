@@ -8,7 +8,14 @@ import app.theme as theme
 from app.system import settings
 from app.viewmodels import card_display
 from app.viewmodels.data import ContentItem
-from app.viewmodels.name_template import preview_name
+from app.viewmodels.name_template import (
+    MAX_NAME_TEMPLATE,
+    NAME_TOKENS,
+    TEMPLATE_TOO_LONG,
+    TEMPLATE_UNKNOWN_TOKEN,
+    name_template_problem,
+    preview_name,
+)
 from app.viewmodels.path_gates import normalize_path
 from app.viewmodels.save_location import favorite_problem, folder_name, system_download_path
 from app.widgets.choice_combo import ChoiceCombo
@@ -19,13 +26,6 @@ from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
-from core.utils.paths import (
-    MAX_NAME_TEMPLATE,
-    NAME_TOKENS,
-    TEMPLATE_TOO_LONG,
-    TEMPLATE_UNKNOWN_TOKEN,
-    name_template_problem,
-)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,

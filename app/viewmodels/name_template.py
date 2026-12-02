@@ -9,7 +9,29 @@ from datetime import datetime
 
 from app.viewmodels.data import ContentItem
 from core.chzzk.url_parser import extract_content_no
-from core.utils.paths import NameFields, output_name, sanitize_filename, split_name_template
+from core.utils.paths import (
+    MAX_NAME_TEMPLATE,
+    NAME_TOKENS,
+    TEMPLATE_TOO_LONG,
+    TEMPLATE_UNKNOWN_TOKEN,
+    NameFields,
+    name_template_problem,
+    output_name,
+    sanitize_filename,
+    split_name_template,
+)
+
+# 설정 창(View)이 쓰는 템플릿 검사 이름은 이 모듈을 거쳐 내보낸다 — View는 core를 직접 부르지 않는다
+__all__ = [
+    "MAX_NAME_TEMPLATE",
+    "NAME_TOKENS",
+    "TEMPLATE_TOO_LONG",
+    "TEMPLATE_UNKNOWN_TOKEN",
+    "around_title",
+    "name_fields",
+    "name_template_problem",
+    "preview_name",
+]
 
 # 카드 날짜 글(`YYYY-MM-DD HH:MM:SS`)의 앞 — 모르는 꼴이면 {upload_date}는 빈 글이다
 _DATE_HEAD = re.compile(r"\d{4}-\d{2}-\d{2}")
