@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from app.download.logger import DownloadLogger
 from app.section_input.basis import SectionBasis
 from app.viewmodels import card_text
 from app.viewmodels.data import ContentItem
+from app.viewmodels.name_template import fill_file_name
 from app.views import mainWindow as mw_mod
 from app.views.mainWindow import VodDownloader
 from app.views.section_dialog import SectionEditDialog
@@ -160,7 +162,7 @@ def _make_item(download_path: str, title: str = "제목", content_type: str = "v
 
 
 def open_window(tmp_path, *items: ContentItem) -> VodDownloader:
-    """실제 메인 창에 카드를 넣는다."""
+    """실제 메인 창에 카드를 넣는다 — 이름이 빈 카드는 템플릿 "{title} {resolution}"으로 등록한 카드가 된다."""
     win = VodDownloader()
     win.resize(1000, win.height())
     win.show()
@@ -168,7 +170,15 @@ def open_window(tmp_path, *items: ContentItem) -> VodDownloader:
     for item in items:
         win.contentManager.model.addItem(item)
     _pump()
+    for item in items:
+        register_name(item)
     return win
+
+
+def register_name(item: ContentItem) -> None:
+    """이름이 빈 카드에 템플릿 "{title} {resolution}"으로 파일 이름을 채운다 — 카드가 해상도를 고른 뒤에 부른다(#648)."""
+    if not item.file_name:
+        fill_file_name(item, "{title} {resolution}", datetime(2026, 12, 2))
 
 
 def ask_section_editor(win: VodDownloader, item: ContentItem) -> None:
