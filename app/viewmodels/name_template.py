@@ -147,7 +147,9 @@ def card_file_name(item: ContentItem) -> tuple[str, str]:
     - 조회 중 카드(해상도를 모름)는 카드 제목(주소) 그대로다
     """
     if item.downloadState in _STARTED:
-        if item.section_paths:
+        # 구간 경로는 구간 다운로드만 쓰고 전체 다운로드는 지우지 않는다 — 구간을 모두 뺀 뒤 다시 받은 카드는
+        # 앞 실행의 구간 이름이 아니라 새 산출물 이름이어야 한다
+        if item.section_paths and item.selections:
             more = _MORE if len(item.section_paths) > 1 else ""
             return _named(os.path.basename(item.section_paths[0]), more)
         if item.output_path:

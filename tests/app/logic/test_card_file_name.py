@@ -105,6 +105,19 @@ def test_started_single_section_card_has_no_more_mark() -> None:
     assert card_file_name(item) == ("내 이름_1", "내 이름_1.mp4")
 
 
+def test_whole_download_after_sections_shows_the_new_output_name() -> None:
+    """구간을 모두 뺀 뒤 전체로 다시 받은 카드는 앞 실행의 구간 이름이 아니라 새 산출물 이름이어야 한다.
+
+    FINISHED · 구간 없음 · section_paths 「옛 이름_1.mp4」 · output_path 「새 이름.mp4」
+    -> ("새 이름", "새 이름.mp4")
+    """
+    item = _item()
+    item.downloadState = DownloadState.FINISHED
+    item.section_paths = ("/save/옛 이름_1.mp4",)
+    item.output_path = "/save/새 이름.mp4"
+    assert card_file_name(item) == ("새 이름", "새 이름.mp4")
+
+
 def test_waiting_card_ignores_an_old_output_path() -> None:
     """다시 시도해 대기로 돌아온 카드는 앞 실행의 산출물 이름이 아니라 카드의 파일 이름이어야 한다.
 
