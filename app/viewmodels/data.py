@@ -2,7 +2,7 @@
 
 from core.media.representations import file_tag, is_original, shown_frame_rate
 from core.models.download_state import DownloadState
-from core.utils.paths import sanitize_filename
+from core.utils.paths import NameFields, output_name
 
 # ContentItem.section_check의 값 — 해상도를 바꾼 뒤 새 해상도의 길이를 확인하는 조회의 상태
 SECTION_CHECK_PENDING = "pending"  # 조회 중 — 구간은 선언 프레임률로만 맞춰져 있다
@@ -113,14 +113,15 @@ class ContentItem:
         # 높은 것. 카드 위젯이 해상도 목록을 처음 정렬할 때 한 번 쓴다(#646)
         self.preferred_resolution: int | None = None
 
-        # 저장할 파일 이름(확장자 앞까지) — 등록할 때 파일명 템플릿으로 한 번 채우고, 그 뒤로는 편집 창의
-        # 파일명 칸이 고친다. 템플릿과는 더 묶이지 않는다. 빈 글이면 아직 채우지 않았다(#648)
+        # 저장할 파일 이름(확장자 앞까지) — 등록할 때 자동 이름으로 채우고, 편집 창의 파일명 칸이 고친다.
+        # 자동 이름(`auto_file_name`)과 같으면 자동, 다르면 사용자가 고친 이름이다. 빈 글이면 아직 채우지
+        # 않았다(#648)
         self.file_name = ""
-        # 이름 안의 해상도 글(「1080p」) — 해상도를 바꾸면 이 글을 새 해상도 글로 바꾼다(follow_resolution).
-        # 템플릿에 {resolution}이 없었거나 사용자가 그 글을 지웠으면 빈 글이고, 해상도를 바꿔도 이름은 그대로다
-        self.name_resolution = ""
-        # 그 해상도 글이 놓인 자리 — 이름 끝에서 그 글 끝까지의 글자 수. 앞쪽 제목을 고쳐도 변하지 않는다
-        self.name_resolution_spots: tuple[int, ...] = ()
+        # 등록할 때 쓴 파일명 템플릿 — 설정에서 템플릿을 바꿔도 이미 등록한 카드는 이 템플릿을 쓴다.
+        # 빈 글이면 아직 채우지 않았다(#648)
+        self.name_template = ""
+        # 등록할 때 카드에서 꺼낸 템플릿 토큰 값(제목 · 해상도 말고) — 자동 이름을 만들 때 쓴다
+        self.name_fields = NameFields()
 
         self.resolution = resolution
         self.total_size = ""
@@ -159,23 +160,36 @@ class ContentItem:
         """목록의 한 항목을 고른다 — 해상도·주소와 함께 그 스트림의 정체를 기억한다 (#318)."""
         if rep is None:
             return
+        auto = self.is_auto_name()
         self.resolution = rep[0]
         self.base_url = rep[1]
         self.stream = getattr(rep, "stream", None)
         self.selected_frame_rate = getattr(rep, "frame_rate", None)
         self.resolution_tag = file_tag(self.unique_reps, rep)
-        self._follow_resolution()
+        if auto:
+            # 자동 이름이었으면 새 해상도로 이름 전체를 다시 만든다. 고친 이름은 건드리지 않는다(#648)
+            self.file_name = self.auto_file_name()
 
-    def _follow_resolution(self) -> None:
-        """파일 이름 안의 해상도 글을 지금 고른 해상도로 바꾼다 — 사용자가 그 글을 지웠으면 그대로다(#648)."""
-        if not self.file_name or not self.name_resolution:
-            return  # 아직 채우지 않았거나 템플릿에 {resolution}이 없었다
-        shown = resolution_text(self.resolution, self.resolution_tag)
-        self.file_name, self.name_resolution_spots = follow_resolution(
-            self.file_name, self.name_resolution, shown, self.name_resolution_spots
-        )
-        # 자리를 잃었으면 더 따라가지 않는다 — 남겨 두면 다음 고르기가 제목 속 같은 글을 바꿀 수 있다
-        self.name_resolution = shown if self.name_resolution_spots else ""
+    def auto_file_name(self, resolution: int | str | None = None) -> str:
+        """자동 이름 — 등록 때 쓴 템플릿을 카드의 지금 값으로 푼 이름(확장자 앞까지, 길이를 맞추기 전)이다.
+
+        `{resolution}`은 「1080p」 꼴(해상도 숫자 + p)뿐이다 — 원본 · 프레임률 표시는 넣지 않는다(#648).
+        아직 채우지 않은 카드(템플릿이 빈 글)는 빈 글이다.
+
+        Args:
+            resolution: 이 해상도로 풀 때(편집 창이 드롭다운에서 고른 값). None이면 카드가 고른 해상도
+        """
+        if not self.name_template:
+            return ""
+        shown = self.resolution if resolution is None else resolution
+        return output_name(self.title, shown, "", self.name_template, self.name_fields)
+
+    def is_auto_name(self) -> bool:
+        """파일 이름이 자동 이름과 같은지 — 같으면 자동, 다르면 사용자가 고친 이름이다(#648).
+
+        따로 표지를 두지 않고 비교로 정한다 — 고쳤다가 같게 되돌리면 다시 자동이다.
+        """
+        return bool(self.name_template) and self.file_name == self.auto_file_name()
 
     @staticmethod
     def rep_is_original(rep) -> bool:
@@ -195,52 +209,3 @@ class ContentItem:
     def setDownloadState(self, state: DownloadState) -> None:
         if self.downloadState != state:
             self.downloadState = state
-
-
-def resolution_text(resolution, tag: str) -> str:
-    """파일명 템플릿의 ``{resolution}``이 풀리는 글 — 「1080p」 · 「1080p(원본)」. core의 풀기와 같은 모양이다."""
-    return sanitize_filename(f"{resolution}p{tag}")
-
-
-def locate_resolution(name: str, text: str, spots: tuple[int, ...]) -> tuple[int, ...]:
-    """이름 안에서 해상도 글 ``text``가 놓인 자리 — 이름 끝에서 그 글 끝까지의 글자 수, 끝에 가까운 것부터.
-
-    적어 둔 자리(``spots``)에 그 글이 그대로 있으면 그 자리들이다 — 제목에 같은 글(「1080p 다시보기」)이
-    있어도 고르지 않는다. 적어 둔 자리에 없으면(뒤쪽을 고쳤다) 이름에 그 글이 꼭 하나 있을 때만 그
-    자리다. 없거나 여럿이면 빈 튜플이다 — 사용자가 지웠거나 어느 것인지 모른다 (#648).
-    """
-    if not text:
-        return ()
-    size = len(name)
-    hits = sorted(
-        spot
-        for spot in set(spots)
-        if 0 <= spot <= size - len(text) and name[size - spot - len(text) : size - spot] == text
-    )
-    if hits:
-        return tuple(hits)
-    if name.count(text) != 1:
-        return ()
-    return (size - name.find(text) - len(text),)
-
-
-def follow_resolution(
-    name: str, old: str, new: str, spots: tuple[int, ...]
-) -> tuple[str, tuple[int, ...]]:
-    """이름 안의 해상도 글 ``old``를 ``new``로 바꾼 (이름, 새 자리)를 돌려준다 (#648).
-
-    바꿀 자리는 ``locate_resolution``이 고른다. 자리가 없으면 이름을 그대로 두고 빈 자리를 돌려준다 —
-    사용자가 해상도 글을 지운 이름은 해상도를 바꿔도 그대로다.
-    """
-    if old == new:
-        return name, locate_resolution(name, old, spots)
-    moved = []
-    grown = 0
-    for spot in locate_resolution(name, old, spots):
-        # 끝에 가까운 것부터 바꾼다 — 앞쪽 글의 자리는 뒤에서 늘어난 만큼 멀어진다
-        spot += grown
-        end = len(name) - spot
-        name = name[: end - len(old)] + new + name[end:]
-        moved.append(spot)
-        grown += len(new) - len(old)
-    return name, tuple(moved)

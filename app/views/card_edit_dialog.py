@@ -2,9 +2,10 @@
 
 창은 고친 값을 들고만 있다가 저장 때 카드에 한 번에 쓴다. 취소는 아무것도 쓰지 않는다.
 
-- 파일명 칸은 카드의 파일 이름 전체(확장자 앞까지 — `item.file_name`)다. 등록할 때 템플릿이 채운 이름을
-  어디든 자유롭게 고친다. 해상도를 바꾸면 이름 안의 해상도 글을 새 값으로 바꾼다 — 그 글을 지웠으면 그대로다.
-  칸이 비면(쓸 수 없는 글자만 남은 것 포함) 저장이 꺼진다(#648)
+- 파일명 칸은 카드의 파일 이름 전체(확장자 앞까지 — `item.file_name`)다. 어디든 자유롭게 고친다. 칸 글이
+  자동 이름(`ContentItem.auto_file_name`)과 같으면 자동이다 — 해상도를 바꾸면 칸 글을 새 자동 이름으로
+  바꾸고, 고친 이름이면 그대로 둔다. 칸을 비우면(쓸 수 없는 글자만 남은 것 포함) 자리표시 글로 자동 이름이
+  보이고, 그대로 저장하면 자동 이름으로 돌아간다(#648)
 - 해상도는 카드의 해상도 pill과 같은 목록이다. 크기는 카드가 조회한 값이고, 창이 열린 사이 도착한
   값은 `updateRepSize`로 고친다. 저장 때 해상도가 바뀌었고 구간이 있으면 구간을 새 해상도에 다시
   맞추게 한다(pill을 누른 것과 같다)
@@ -37,13 +38,7 @@ from PySide6.QtWidgets import (
 import app.theme as theme
 from app.section_input.basis import SECTION_CONTENT_TYPES
 from app.viewmodels import card_text
-from app.viewmodels.data import (
-    SECTION_CHECK_UNVERIFIED,
-    ContentItem,
-    follow_resolution,
-    locate_resolution,
-    resolution_text,
-)
+from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
 from app.viewmodels.name_template import ensure_file_name, usable_file_name
 from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
@@ -53,7 +48,6 @@ from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dia
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
-from core.media.representations import file_tag
 from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)
@@ -108,15 +102,11 @@ class CardEditDialog(QDialog):
         self._path = item.download_path
         # 등록을 거치지 않아 이름이 빈 카드는 사본에만 기본 이름을 채운다 — 취소는 카드에 아무것도 쓰지 않는다
         ensure_file_name(self._draft)
-        # 파일명 칸 이름 안의 해상도 글과 그 자리 — 드롭다운을 바꿀 때마다 따라간다(#648)
-        self._nameResolution = self._draft.name_resolution
-        self._nameSpots = self._draft.name_resolution_spots
         self.sectionDialog: SectionEditDialog | None = None  # 열린 구간 창(테스트가 본다)
         self.setObjectName("cardEditDialog")
         self.setModal(True)
         self._setupUi()
         self._retranslateUi()
-        self._refreshSave()
         self._refreshSections()
         self._refreshPath()
         # 툴팁은 모두 말풍선으로 뜬다 — 창의 위젯마다 필터를 건다(설계 §12.1 「툴팁」, #550). 버튼은 바로,
@@ -162,6 +152,9 @@ class CardEditDialog(QDialog):
             self.resolutionCombo.addItem(self._repText(rep), index)
             self._setRepMenuText(index, rep)
         self.resolutionCombo.setCurrentIndex(max(self._pickedIndex(), 0))
+        # 칸의 자동 이름이 따르는 해상도 — 드롭다운을 바꾸면 바꾸기 전 자동 이름을 이것으로 만든다
+        self._nameRep = self._chosenRep()
+        self.nameEdit.setPlaceholderText(self._autoName(self._nameRep))
         self.resolutionCombo.currentIndexChanged.connect(self._onResolutionChanged)
         self.resolutionRowLabel = QLabel(self)
         form.addRow(self.resolutionRowLabel, self.resolutionCombo)
@@ -215,7 +208,6 @@ class CardEditDialog(QDialog):
         self.cancelButton = self.buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
         self.buttonBox.accepted.connect(self.accept)
         self.buttonBox.rejected.connect(self.reject)
-        self.nameEdit.textChanged.connect(self._refreshSave)
         # 받는 중인 배치가 이 카드를 기다릴 때만 보이는 안내 — 구간 창과 같은 자리 · 같은 문구(#545)
         self.waitHintLabel = QLabel(self)
         self.waitHintLabel.setObjectName("cardEditWaitHintLabel")
@@ -340,23 +332,24 @@ class CardEditDialog(QDialog):
         self._followResolution()
         self._refreshMeta()
 
+    def _autoName(self, rep) -> str:
+        """그 해상도 항목으로 푼 자동 이름. 항목이 없으면 카드가 고른 해상도로 푼다."""
+        return self._draft.auto_file_name(rep[0] if rep is not None else None)
+
     def _followResolution(self) -> None:
-        """파일명 칸 이름 안의 해상도 글을 드롭다운에서 고른 해상도로 바꾼다 — 지운 글은 되살리지 않는다(#648)."""
+        """드롭다운에서 고른 해상도로 자동 이름을 바꾼다 — 칸 글이 자동 이름일 때만 칸 글도 바꾼다(#648).
+
+        칸 글이 바꾸기 전 자동 이름과 같으면 새 자동 이름을 넣는다. 칸이 비었으면(쓸 수 없는 글자만 남은 것
+        포함) 자리표시 글만 바뀐다. 그 밖은 사용자가 고친 이름이라 그대로 둔다.
+        """
         rep = self._chosenRep()
-        if rep is None:
-            return
-        shown = resolution_text(rep[0], file_tag(self._item.unique_reps, rep))
-        if not self._nameResolution:
-            return  # 템플릿에 {resolution}이 없었다
-        text, self._nameSpots = follow_resolution(
-            self.nameEdit.text(), self._nameResolution, shown, self._nameSpots
-        )
-        # 자리를 잃었으면(사용자가 지웠다) 더 따라가지 않는다 — ContentItem._follow_resolution과 같다
-        self._nameResolution = shown if self._nameSpots else ""
-        if text != self.nameEdit.text():
-            cursor = self.nameEdit.cursorPosition()
-            self.nameEdit.setText(text)
-            self.nameEdit.setCursorPosition(min(cursor, len(text)))
+        before = self._autoName(self._nameRep)
+        after = self._autoName(rep)
+        self._nameRep = rep
+        self.nameEdit.setPlaceholderText(after)
+        if self.nameEdit.text() == before and before != after:
+            self.nameEdit.setText(after)
+            self.nameEdit.setCursorPosition(0)  # 열 때처럼 이름의 처음이 보이게
 
     def _refreshMeta(self) -> None:
         """머리 줄 — 「채널 · 업로드 날짜 · 고른 해상도」. 해상도는 드롭다운에서 고른 것이다."""
@@ -366,10 +359,6 @@ class CardEditDialog(QDialog):
         self.metaLabel.setText(" · ".join(part for part in meta if part))
 
     # ---- 저장 켜짐 · 구간 · 저장 위치 표시 ----
-
-    def _refreshSave(self) -> None:
-        """파일명 칸이 비면(쓸 수 없는 글자만 남은 것 포함) 저장을 끈다 — 취소는 늘 켜져 있다(#648)."""
-        self.saveButton.setEnabled(bool(usable_file_name(self.nameEdit.text())))
 
     def _refreshSections(self) -> None:
         draft = self._draft
@@ -481,8 +470,6 @@ class CardEditDialog(QDialog):
 
     def accept(self) -> None:
         """고친 값을 카드에 한 번에 쓰고 닫는다. 쓸 수 없는 카드면 쓰지 않고 닫는다."""
-        if not usable_file_name(self.nameEdit.text()):
-            return  # 저장 버튼이 이미 꺼져 있다 — 부르는 길이 더 생겨도 빈 이름을 쓰지 않는다
         if not self.writable():
             logger.info("카드 편집 무시 — 창이 열린 사이 카드가 바뀜(%s)", self._item.downloadState)
             self._restoreHead()
@@ -508,23 +495,20 @@ class CardEditDialog(QDialog):
     def _write(self) -> None:
         item = self._item
         item.download_path = self._path
+        # 등록을 거치지 않은 카드는 사본에만 채운 템플릿 · 토큰 값을 이제 카드에 쓴다 — 채운 카드는 같은 값이다
+        item.name_template, item.name_fields = self._draft.name_template, self._draft.name_fields
         rep = self._chosenRep()
         changed = False
         if rep is not None:
             before = (item.resolution, item.base_url, item.stream)
-            # 해상도 pill을 누른 것과 같은 쓰기다(ContentItemWidget.setresolutionUrlSize)
-            item.resolution, item.base_url = rep[0], rep[1]
+            # 해상도 pill을 누른 것과 같은 쓰기다(ContentItemWidget._pick) — 고르기가 해상도 · 주소를 쓴다
             item.select_rep(rep)
             changed = (item.resolution, item.base_url, item.stream) != before
             if not item.is_segment_based and len(rep) > 2:
                 item.total_size = rep[-1]  # 카드가 해상도 항목 끝에 붙여 둔 크기 글
-        # 해상도를 고른 뒤에 쓴다 — 고르기(`select_rep`)가 카드에 든 앞 이름의 해상도 글을 따라 바꾸지만,
-        # 칸은 이미 따라간 이름이다(`_followResolution`)
-        file_name = usable_file_name(self.nameEdit.text())
-        item.file_name = file_name
-        spots = locate_resolution(file_name, self._nameResolution, self._nameSpots)
-        item.name_resolution = self._nameResolution if spots else ""
-        item.name_resolution_spots = spots
+        # 해상도를 고른 뒤에 쓴다 — 고르기(`select_rep`)가 자동 이름을 다시 만들지만, 칸 글이 이 창의 결정이다.
+        # 빈 칸(쓸 수 없는 글자만 남은 것 포함)은 자동 이름으로 돌아간다(#648)
+        item.file_name = usable_file_name(self.nameEdit.text()) or item.auto_file_name()
         if self._draftSections:
             for name in SECTION_FIELDS:
                 setattr(item, name, getattr(self._draft, name))

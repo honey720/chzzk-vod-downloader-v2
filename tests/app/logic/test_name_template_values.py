@@ -7,14 +7,15 @@ import pytest
 
 import app.system.settings as settings_module
 import scripts.headless_download as headless
-from app.viewmodels.data import ContentItem, follow_resolution, locate_resolution
+from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import (
     ensure_file_name,
     fill_file_name,
     name_fields,
     preview_name,
 )
-from core.utils.paths import NameFields
+from core.media.representations import StreamEntry
+from core.utils.paths import NameFields, build_section_output_paths, release_output_paths
 from tests.support.settings_db import write_settings
 
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
@@ -148,56 +149,59 @@ def test_unfilled_card_is_filled_with_the_default_template() -> None:
     assert ensure_file_name(item) == "1234567 채널 제목 1080p"
 
 
-# ================================================================ 해상도 따라가기
+# ================================================================ 자동 이름 · 고친 이름
 
 
-def test_picking_a_resolution_changes_the_resolution_in_the_name() -> None:
-    """해상도를 바꾸면 이름 안의 해상도 글이 새 값이어야 한다.
+def test_registered_name_is_automatic() -> None:
+    """등록한 카드는 이름이 자동 이름이고 등록 때 템플릿을 들고 있어야 한다.
 
-    "1234567 채널 제목 1080p" · 720 고름 -> "1234567 채널 제목 720p"
+    템플릿 "[{upload_date}] {title}" -> name_template 그 글, is_auto_name() 참
+    """
+    item = _filled("[{upload_date}] {title}")
+    assert item.name_template == "[{upload_date}] {title}"
+    assert item.file_name == item.auto_file_name() == "[2026-11-30] 제목"
+    assert item.is_auto_name()
+
+
+def test_automatic_name_is_rebuilt_when_the_resolution_changes() -> None:
+    """자동 이름이면 해상도를 바꿀 때 이름 전체를 새로 만들어야 한다.
+
+    "1234567 채널 제목 1080p" · 720 고름 -> "1234567 채널 제목 720p" · 1080 -> 처음 이름
     """
     item = _filled()
     _pick(item, 720)
     assert item.file_name == "1234567 채널 제목 720p"
+    _pick(item, 1080)
+    assert item.file_name == "1234567 채널 제목 1080p"
 
 
-def test_resolution_follows_after_the_name_is_edited() -> None:
-    """이름의 앞 · 뒤를 고친 뒤 해상도를 바꿔도 해상도 글만 새 값이어야 한다.
+def test_edited_name_stays_when_the_resolution_changes() -> None:
+    """고친 이름이면 해상도를 바꿔도 이름 안의 해상도 글까지 그대로여야 한다.
 
-    "새 1080p 편집" 꼴로 고침 · 720 고름 -> "새 720p 편집"
+    "새 1080p 편집"으로 고침 · 720 고름 -> "새 1080p 편집"
     """
     item = _filled()
     item.file_name = "새 1080p 편집"
+    assert not item.is_auto_name()
     _pick(item, 720)
-    assert item.file_name == "새 720p 편집"
+    assert item.file_name == "새 1080p 편집"
 
 
-def test_name_without_the_resolution_stays_when_the_resolution_changes() -> None:
-    """사용자가 해상도 글을 지웠으면 해상도를 바꿔도 이름이 그대로여야 한다.
+def test_name_edited_back_to_the_automatic_name_is_automatic_again() -> None:
+    """고쳤다가 자동 이름과 같게 되돌리면 다시 자동이어야 한다.
 
-    "1234567 채널 제목" · 720 고름 -> 그대로
+    "다른 이름" → "1234567 채널 제목 1080p" · 720 고름 -> "1234567 채널 제목 720p"
     """
     item = _filled()
-    item.file_name = "1234567 채널 제목"
+    item.file_name = "다른 이름"
+    item.file_name = "1234567 채널 제목 1080p"
+    assert item.is_auto_name()
     _pick(item, 720)
-    assert item.file_name == "1234567 채널 제목"
+    assert item.file_name == "1234567 채널 제목 720p"
 
 
-def test_deleted_resolution_is_not_followed_again() -> None:
-    """해상도 글을 지운 이름은 해상도를 두 번 바꿔도 제목 속 같은 글까지 그대로여야 한다.
-
-    제목 「720p 리뷰」 · 이름 "720p 리뷰 1080p"에서 끝 "1080p"를 지움 · 720 고름 · 1080 고름
-    -> "720p 리뷰" 그대로
-    """
-    item = _filled("{title} {resolution}", title="720p 리뷰")
-    item.file_name = "720p 리뷰"
-    _pick(item, 720)
-    _pick(item, 1080)
-    assert item.file_name == "720p 리뷰"
-
-
-def test_same_text_in_the_title_is_not_changed() -> None:
-    """제목에 해상도와 같은 글이 있어도 템플릿이 넣은 해상도 글만 바꿔야 한다.
+def test_same_text_in_the_title_is_not_touched() -> None:
+    """제목에 해상도와 같은 글이 있어도 자동 이름은 제목을 그대로 두고 템플릿 자리만 바뀌어야 한다.
 
     제목 「1080p 다시보기」 · 720 고름 -> "1234567 채널 1080p 다시보기 720p"
     """
@@ -206,16 +210,15 @@ def test_same_text_in_the_title_is_not_changed() -> None:
     assert item.file_name == "1234567 채널 1080p 다시보기 720p"
 
 
-def test_every_resolution_token_follows() -> None:
-    """템플릿에 {resolution}이 둘이면 둘 다 새 값이어야 하고 되돌리면 처음 이름이어야 한다.
+def test_card_keeps_the_template_it_was_registered_with(tmp_path: Path) -> None:
+    """등록한 뒤 설정 템플릿을 바꿔도 카드의 자동 이름은 등록 때 템플릿을 써야 한다.
 
-    "{resolution} {title} {resolution}" · 720 -> "720p 제목 720p" · 1080 -> "1080p 제목 1080p"
+    "{title} {resolution}"로 등록 → 설정 "{channel}" · 720 고름 -> "제목 720p"
     """
-    item = _filled("{resolution} {title} {resolution}")
+    item = _filled("{title} {resolution}")
+    write_settings({"fileNameTemplate": "{channel}"})
     _pick(item, 720)
-    assert item.file_name == "720p 제목 720p"
-    _pick(item, 1080)
-    assert item.file_name == "1080p 제목 1080p"
+    assert item.file_name == "제목 720p"
 
 
 def test_template_without_resolution_keeps_the_name() -> None:
@@ -228,42 +231,46 @@ def test_template_without_resolution_keeps_the_name() -> None:
     assert item.file_name == "1080p"
 
 
-def test_source_mark_follows_with_the_resolution() -> None:
-    """원본 표시가 붙은 해상도 글도 새 해상도 글로 바뀌어야 한다.
+# ================================================================ 이름 안 해상도 글
 
-    "… 1080p(원본)" · 720 고름 -> "… 720p"
+
+def _streams_item() -> ContentItem:
+    """1080p 둘(원본 60fps · 30fps)과 720p — 원본 60fps를 고른 채다."""
+    metadata = {"title": "제목", "channelName": "채널", "createdDate": "2026-11-30 18:00:00"}
+    reps = [
+        StreamEntry(720, "u7", frame_rate=30.0),
+        StreamEntry(1080, "u2", frame_rate=30.0),
+        StreamEntry(1080, "u1", frame_rate=59.94, original=True),
+    ]
+    item = ContentItem(
+        "https://chzzk.naver.com/video/1234567", metadata, reps, 1080, "u1", "", "video", None
+    )
+    item.select_rep(reps[2])
+    return item
+
+
+def test_resolution_in_the_name_has_no_source_or_frame_rate() -> None:
+    """원본 · 60fps 항목을 골라도 이름의 {resolution}은 「1080p」만이어야 한다.
+
+    1080p(원본) 60fps 고름 · "{title} {resolution}" -> "제목 1080p"
     """
-    item = _filled()
-    item.file_name, item.name_resolution = "제목 1080p(원본)", "1080p(원본)"
-    item.name_resolution_spots = (0,)
-    _pick(item, 720)
-    assert item.file_name == "제목 720p"
+    item = _streams_item()
+    assert item.resolution_tag, "전제 — 원본 표시가 붙는 항목이다"
+    fill_file_name(item, "{title} {resolution}")
+    assert item.file_name == "제목 1080p"
+    assert preview_name("{title} {resolution}", item) == "제목 1080p.mp4"
 
 
-@pytest.mark.parametrize(
-    ("name", "spots", "expected"),
-    [
-        ("a 1080p", (0,), (0,)),  # 적어 둔 자리 그대로
-        ("a 1080p b", (0,), (2,)),  # 자리를 잃음 · 하나뿐
-        ("1080p a 1080p b", (0,), ()),  # 자리를 잃음 · 둘
-        ("a b", (0,), ()),  # 지움
-        ("1080p a 1080p", (0, 8), (0, 8)),  # 둘 다 자리 그대로
-    ],
-)
-def test_resolution_spots_are_located(name: str, spots: tuple, expected: tuple) -> None:
-    """해상도 글의 자리는 적어 둔 자리에 있으면 그것, 없으면 이름에 하나일 때만 그 자리여야 한다.
+def test_section_files_of_a_source_stream_end_with_the_plain_resolution(tmp_path: Path) -> None:
+    """원본 · 60fps 항목의 구간 파일 이름도 해상도 글이 「1080p」만이어야 한다.
 
-    해상도 글 "1080p" -> 위 표
+    1080p(원본) 60fps · "{title} {resolution}" · 구간 둘 -> "제목 1080p_1.mp4" · "제목 1080p_2.mp4"
     """
-    assert locate_resolution(name, "1080p", spots) == expected
-
-
-def test_following_shifts_the_spot_of_an_earlier_resolution() -> None:
-    """두 해상도 글을 바꾸면 앞 글의 자리가 뒤 글이 늘어난 만큼 멀어져야 한다.
-
-    "720p a 720p" · 자리 (0, 7) · 720p -> 1080p -> "1080p a 1080p" · 자리 (0, 8)
-    """
-    assert follow_resolution("720p a 720p", "720p", "1080p", (0, 7)) == ("1080p a 1080p", (0, 8))
+    item = _streams_item()
+    fill_file_name(item, "{title} {resolution}")
+    paths = build_section_output_paths(str(tmp_path), item.file_name, item.resolution, 2, "{title}")
+    release_output_paths(paths)
+    assert [os.path.basename(path) for path in paths] == ["제목 1080p_1.mp4", "제목 1080p_2.mp4"]
 
 
 # ================================================================ 설정 · 헤드리스

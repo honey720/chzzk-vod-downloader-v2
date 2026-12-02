@@ -326,30 +326,46 @@ class TestSaveAndCancel:
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
-        item.file_name, item.name_resolution, item.name_resolution_spots = "", "", ()
+        item.file_name, item.name_template = "", ""
         dialog = _open(win, item)
         assert dialog.nameEdit.text() == "제목 채널 제목 1080p"
         dialog.cancelButton.click()
         _pump()
         assert item.file_name == ""
 
-    @pytest.mark.parametrize("text", ["", "   ", '/:*?"<>|'])
-    def test_empty_name_turns_save_off(self, qtbot, tmp_path, text: str) -> None:
-        """파일명 칸이 비거나 쓸 수 없는 글자만 남으면 저장이 꺼지고 Enter도 쓰지 않아야 한다(#648).
+    def test_empty_field_shows_the_automatic_name_as_placeholder(self, qtbot, tmp_path) -> None:
+        """파일명 칸을 비우면 자리표시 글이 자동 이름이고 저장 버튼이 켜져 있어야 한다(#648).
 
-        칸 "" · "   " · 금지 글자만 -> 저장 꺼짐, 저장 버튼 초점 Enter -> 창 보임 · 파일 이름 그대로
+        템플릿 "{title} {resolution}" · 1080p · 칸 "" -> 자리표시 "제목 1080p", 저장 켜짐
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        before = item.file_name
-        dialog.nameEdit.setText(text)
-        assert not dialog.saveButton.isEnabled()
-        dialog.accept()
-        _pump()
-        assert dialog.isVisible() and item.file_name == before
-        dialog.nameEdit.setText("다시")
+        dialog.nameEdit.setText("")
+        assert dialog.nameEdit.placeholderText() == "제목 1080p"
         assert dialog.saveButton.isEnabled()
+
+    @pytest.mark.parametrize("text", ["", "   ", '/:*?"<>|'])
+    def test_saving_an_empty_field_resets_to_the_automatic_name(
+        self, qtbot, tmp_path, text: str
+    ) -> None:
+        """파일명 칸이 비거나 쓸 수 없는 글자만 남은 채 저장하면 카드 이름이 자동 이름이어야 한다(#648).
+
+        카드 이름 "내 이름"(고친 이름) → 칸 "" · "   " · 금지 글자만 · 저장 -> item.file_name "제목 1080p",
+        그 뒤 480p를 고르면 -> "제목 480p"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        item.file_name = "내 이름"
+        dialog = _open(win, item)
+        assert dialog.nameEdit.text() == "내 이름", "전제 — 고친 이름이다"
+        dialog.nameEdit.setText(text)
+        dialog.saveButton.click()
+        _pump()
+        assert not dialog.isVisible()
+        assert item.file_name == "제목 1080p"
+        item.select_rep(next(rep for rep in item.unique_reps if rep[0] == 480))
+        assert item.file_name == "제목 480p"
 
     def test_forbidden_characters_are_taken_out_on_save(self, qtbot, tmp_path) -> None:
         """파일명 칸의 금지 글자는 빼고 저장해야 한다 — 카드 이름이 실제 파일 이름과 같다(#648).
@@ -507,30 +523,47 @@ class TestResolution:
         _pump()
         assert item.file_name == "제목 480p"
 
-    def test_edited_name_follows_the_resolution(self, qtbot, tmp_path) -> None:
-        """칸에서 고친 이름도 남은 해상도 글이 새 해상도를 따라야 한다(#648).
+    def test_edited_name_stays_when_the_resolution_changes(self, qtbot, tmp_path) -> None:
+        """칸에서 고친 이름은 해상도를 바꿔도 그대로여야 한다 — 이름 안의 해상도 글도 바꾸지 않는다(#648).
 
-        칸 "앞 1080p 뒤"로 고침 · 480p -> "앞 480p 뒤"
+        칸 "앞 1080p 뒤"로 고침 · 480p -> "앞 1080p 뒤", 자리표시 "제목 480p"
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
         dialog.nameEdit.setText("앞 1080p 뒤")
         _pick(dialog, 480)
-        assert dialog.nameEdit.text() == "앞 480p 뒤"
+        assert dialog.nameEdit.text() == "앞 1080p 뒤"
+        assert dialog.nameEdit.placeholderText() == "제목 480p"
 
-    def test_deleted_resolution_is_not_followed_in_the_title(self, qtbot, tmp_path) -> None:
-        """칸에서 해상도 글을 지우면 해상도를 두 번 바꿔도 제목 속 같은 글이 그대로여야 한다(#648).
+    def test_name_edited_back_to_the_automatic_name_follows_again(self, qtbot, tmp_path) -> None:
+        """칸을 고쳤다가 자동 이름과 같게 되돌리면 해상도를 바꿀 때 새 자동 이름이 들어가야 한다(#648).
 
-        칸 "480p 리뷰"(끝 "1080p"를 지움) · 480p · 1080p -> "480p 리뷰"
+        칸 "다른 이름" → "제목 1080p" · 480p -> "제목 480p"
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        dialog.nameEdit.setText("480p 리뷰")
+        dialog.nameEdit.setText("다른 이름")
+        dialog.nameEdit.setText("제목 1080p")
         _pick(dialog, 480)
-        _pick(dialog, 1080)
-        assert dialog.nameEdit.text() == "480p 리뷰"
+        assert dialog.nameEdit.text() == "제목 480p"
+
+    def test_empty_field_changes_only_the_placeholder(self, qtbot, tmp_path) -> None:
+        """빈 칸에서 해상도를 바꾸면 칸은 빈 채로 자리표시 글만 새 자동 이름이고 저장하면 그 이름이어야 한다(#648).
+
+        칸 "" · 480p -> 칸 "", 자리표시 "제목 480p", 저장 -> item.file_name "제목 480p"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText("")
+        _pick(dialog, 480)
+        assert dialog.nameEdit.text() == ""
+        assert dialog.nameEdit.placeholderText() == "제목 480p"
+        dialog.saveButton.click()
+        _pump()
+        assert item.file_name == "제목 480p"
 
     def test_name_without_resolution_stays(self, qtbot, tmp_path) -> None:
         """칸에서 해상도 글을 지웠으면 해상도를 바꿔도 이름이 그대로여야 한다(#648).
