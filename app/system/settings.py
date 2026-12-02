@@ -30,7 +30,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
-from core.utils.paths import DEFAULT_NAME_TEMPLATE, name_template_problem
+from core.utils.paths import name_template_problem
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +232,9 @@ FAVORITES_MAX = 10
 RECENT_PATHS_MAX = 10
 #: 기본 해상도 선택지 — "best"(가장 높은 것) 또는 해상도 정수(설정 창 다운로드 탭의 차례, #646).
 RESOLUTION_CHOICES = ("best", 1080, 720, 480, 360, 144)
+#: 기본 파일명 템플릿 — 같은 채널의 영상이 id · 채널 순으로 모인다(오너 2026-12-02, #648). 빈 템플릿도 이것이다.
+#: core의 `DEFAULT_NAME_TEMPLATE`(템플릿 없이 부르는 헤드리스 이름 — 파일명 계약 #647)와 따로 둔다
+DEFAULT_FILE_NAME_TEMPLATE = "{video_id} {channel} {title} {resolution}"
 #: 목록 정렬 — `<기준>:<방향>`. 기준은 추가된 순서 · 제목 · 채널명 · 업로드 · 상태(#495).
 SORT_ORDERS = tuple(
     f"{by}:{direction}"
@@ -293,12 +296,15 @@ def _resolution_choice(value: object) -> str | int:
 
 
 def _name_template(value: object) -> str:
-    """`fileNameTemplate` — 쓸 수 있는 템플릿 글만 통과한다(#648). 규칙은 core/utils/paths.py 하나다."""
+    """`fileNameTemplate` — 쓸 수 있는 템플릿 글만 통과한다(#648). 규칙은 core/utils/paths.py 하나다.
+
+    빈 글은 기본 템플릿으로 읽는다 — 설정에서 칸을 비우고 저장하면 기본 템플릿이 된다.
+    """
     template = _string(value)
     problem = name_template_problem(template)
     if problem is not None:
         raise InvalidSetting(problem[0])
-    return template
+    return template or DEFAULT_FILE_NAME_TEMPLATE
 
 
 #: 설정 키 표 — 새 키는 여기 한 줄로 끝난다. DB 버전은 키가 아니라 `PRAGMA user_version`이다.
@@ -319,8 +325,8 @@ SCHEMA: tuple[Setting, ...] = (
     # 기본 해상도 — 카드를 추가할 때 고르는 해상도. "best" = 가장 높은 것(2.11까지의 동작), 정수면 그
     # 해상도, 없으면 그보다 낮은 것 중 가장 높은 것(#646). 저장 뒤 추가하는 카드부터
     Setting("defaultResolution", "best", _resolution_choice),
-    # 파일명 템플릿 — 저장 뒤 추가하는 카드부터(#648). 기본값은 2.11까지의 이름과 같다
-    Setting("fileNameTemplate", DEFAULT_NAME_TEMPLATE, _name_template),
+    # 파일명 템플릿 — 카드를 등록할 때 파일 이름을 처음 채우는 양식. 저장 뒤 추가하는 카드부터(#648)
+    Setting("fileNameTemplate", DEFAULT_FILE_NAME_TEMPLATE, _name_template),
     # 최근 저장 위치 — 최근에 고른 것이 앞(#495). 즐겨찾기에 있는 경로는 넣지 않는다
     Setting("recentPaths", [], _path_list(RECENT_PATHS_MAX)),
     # 목록 정렬 — SORT_ORDERS 중 하나(#495). 보이는 순서이자 다운로드 차례다

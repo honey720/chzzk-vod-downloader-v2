@@ -91,9 +91,9 @@ def _pick(dialog: CardEditDialog, resolution: int) -> None:
 
 
 def _snapshot(item: ContentItem) -> tuple:
-    """편집 창이 쓰는 값 — 제목 · 저장 위치 · 해상도 · 주소 · 스트림 · 크기 · 원본 표시 · 구간."""
+    """편집 창이 쓰는 값 — 파일 이름 · 저장 위치 · 해상도 · 주소 · 스트림 · 크기 · 원본 표시 · 구간."""
     return (
-        item.title,
+        item.file_name,
         item.download_path,
         item.resolution,
         item.base_url,
@@ -145,12 +145,12 @@ class TestOpening:
     def test_edit_button_opens_the_dialog(self, qtbot, tmp_path) -> None:
         """대기 카드의 ✎를 누르면 그 카드의 편집 창이 열려야 한다.
 
-        ✎ 클릭 -> 편집 창 보임, 창의 파일명 칸 = 카드 제목
+        ✎ 클릭 -> 편집 창 보임, 파일명 칸 = 기본 템플릿 이름 "제목 채널 제목 1080p"(#648)
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        assert dialog.nameEdit.text() == "제목"
+        assert dialog.nameEdit.text() == "제목 채널 제목 1080p"
 
     @pytest.mark.parametrize("state", STATES, ids=IDS)
     def test_double_click_opens_the_dialog_only_on_waiting_cards(
@@ -268,7 +268,7 @@ class TestSaveAndCancel:
     def test_save_writes_all_four_values_at_once(self, qtbot, tmp_path, basis, folder) -> None:  # noqa: F811
         """저장을 누르면 파일명 · 해상도 · 저장 위치 · 구간이 한 번에 카드에 들어가야 한다.
 
-        제목 → "NewName", 1080p → 480p, 저장 위치 → other, 구간 → 1:00 ~ 2:00 한 개
+        파일 이름 → "NewName", 1080p → 480p, 저장 위치 → other, 구간 → 1:00 ~ 2:00 한 개
         """
         other = str(tmp_path / "other")
         os.makedirs(other)
@@ -276,12 +276,11 @@ class TestSaveAndCancel:
         win = _window(tmp_path, item)
         dialog = _open(win, item)
         self._change_everything(qtbot, dialog, folder, other)
-        assert _snapshot(item)[0] == "제목", "전제: 저장 전에는 카드가 그대로다"
+        assert _snapshot(item)[0] == "", "전제: 저장 전에는 카드가 그대로다"
         dialog.saveButton.click()
         _pump()
-        assert (item.title, item.resolution, item.download_path) == ("NewName", 480, other)
+        assert (item.file_name, item.resolution, item.download_path) == ("NewName", 480, other)
         assert item.selections == (TimeRange(60.0, 120.0),)
-        assert shown(win.listView.widgetFor(item).titleLabel) == "NewName"
 
     def test_cancel_writes_nothing(self, qtbot, tmp_path, basis, folder) -> None:  # noqa: F811
         """취소를 누르면 바꾼 것(구간 초안 포함)이 하나도 카드에 들어가지 않아야 한다.
@@ -318,19 +317,36 @@ class TestSaveAndCancel:
         _pump()
         assert item.selections == ()
 
-    def test_empty_name_saves_the_original_title(self, qtbot, tmp_path) -> None:
-        """파일명 칸을 비우거나 공백만 두고 저장하면 처음 제목이 저장되어야 한다(#543).
+    @pytest.mark.parametrize("text", ["", "   ", '/:*?"<>|'])
+    def test_empty_name_turns_save_off(self, qtbot, tmp_path, text: str) -> None:
+        """파일명 칸이 비거나 쓸 수 없는 글자만 남으면 저장이 꺼지고 Enter도 쓰지 않아야 한다(#648).
 
-        제목을 "Old"로 둔 카드 → 칸 "   " 저장 -> item.title == 처음 제목 "제목"
+        칸 "" · "   " · 금지 글자만 -> 저장 꺼짐, 저장 버튼 초점 Enter -> 창 보임 · 파일 이름 그대로
         """
         item = _make_item(str(tmp_path))
-        item.title = "Old"
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        dialog.nameEdit.setText("   ")
+        before = item.file_name
+        dialog.nameEdit.setText(text)
+        assert not dialog.saveButton.isEnabled()
+        dialog.accept()
+        _pump()
+        assert dialog.isVisible() and item.file_name == before
+        dialog.nameEdit.setText("다시")
+        assert dialog.saveButton.isEnabled()
+
+    def test_forbidden_characters_are_taken_out_on_save(self, qtbot, tmp_path) -> None:
+        """파일명 칸의 금지 글자는 빼고 저장해야 한다 — 카드 이름이 실제 파일 이름과 같다(#648).
+
+        칸 " a/b:c? " 저장 -> item.file_name "abc"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText(" a/b:c? ")
         dialog.saveButton.click()
         _pump()
-        assert item.title == "제목"
+        assert item.file_name == "abc"
 
     @pytest.mark.parametrize("change", ["running", "removed"])
     def test_save_writes_nothing_when_the_card_changed_while_open(
@@ -338,7 +354,7 @@ class TestSaveAndCancel:
     ) -> None:
         """창이 열린 사이 카드가 받기 시작했거나 지워졌으면 저장이 쓰지 않고 닫아야 한다.
 
-        열린 사이 RUNNING / 목록에서 지움 → 이름 "NewName" 저장 -> 제목 그대로, 창 닫힘
+        열린 사이 RUNNING / 목록에서 지움 → 이름 "NewName" 저장 -> 파일 이름 그대로(빈 글), 창 닫힘
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -350,7 +366,7 @@ class TestSaveAndCancel:
         dialog.nameEdit.setText("NewName")
         dialog.saveButton.click()
         _pump()
-        assert item.title == "제목"
+        assert item.file_name == ""
         assert not dialog.isVisible() and win._editDialog is None
 
 
@@ -457,25 +473,54 @@ class TestResolution:
         _pump()
         assert calls == [item]
 
-    def test_file_tail_follows_the_resolution_and_the_sections(self, qtbot, tmp_path) -> None:
-        """파일명 칸 뒤 꼬리 · 머리 줄 해상도가 고른 해상도와 구간 수를 따라야 한다.
+    def test_name_and_meta_follow_the_resolution(self, qtbot, tmp_path) -> None:
+        """해상도를 바꾸면 파일명 칸 이름 안의 해상도 글과 머리 줄 해상도가 따라야 한다(#648).
 
-        1080p 전체 -> " 1080p.mp4" · 머리 "채널 · 1080p", 480p로 바꿈 -> " 480p.mp4" · "채널 · 480p",
-        구간 2개 카드 -> " 1080p_1.mp4 …"
+        1080p -> "제목 채널 제목 1080p" · 머리 "채널 · 1080p", 480p로 바꿈 -> "… 480p" · "채널 · 480p",
+        저장 -> 카드 파일 이름 "제목 채널 제목 480p"
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        assert dialog.tailLabel.text() == " 1080p.mp4"
+        assert dialog.nameEdit.text() == "제목 채널 제목 1080p"
         assert dialog.metaLabel.text() == "채널 · 1080p"
         _pick(dialog, 480)
-        assert dialog.tailLabel.text() == " 480p.mp4"
+        assert dialog.nameEdit.text() == "제목 채널 제목 480p"
         assert dialog.metaLabel.text() == "채널 · 480p"
-        dialog.reject()
+        dialog.saveButton.click()
         _pump()
-        item.selections = (TimeRange(0.0, 60.0), TimeRange(120.0, 180.0))
+        assert item.file_name == "제목 채널 제목 480p"
+
+    def test_edited_name_follows_the_resolution(self, qtbot, tmp_path) -> None:
+        """칸에서 고친 이름도 남은 해상도 글이 새 해상도를 따라야 한다(#648).
+
+        칸 "앞 1080p 뒤"로 고침 · 480p -> "앞 480p 뒤"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
         dialog = _open(win, item)
-        assert dialog.tailLabel.text() == " 1080p_1.mp4 …"
+        dialog.nameEdit.setText("앞 1080p 뒤")
+        _pick(dialog, 480)
+        assert dialog.nameEdit.text() == "앞 480p 뒤"
+
+    def test_name_without_resolution_stays(self, qtbot, tmp_path) -> None:
+        """칸에서 해상도 글을 지웠으면 해상도를 바꿔도 이름이 그대로여야 한다(#648).
+
+        칸 "내 이름" · 480p · 저장 -> "내 이름", 다시 열어 1080p · 저장 -> "내 이름"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText("내 이름")
+        _pick(dialog, 480)
+        assert dialog.nameEdit.text() == "내 이름"
+        dialog.saveButton.click()
+        _pump()
+        dialog = _open(win, item)
+        _pick(dialog, 1080)
+        dialog.saveButton.click()
+        _pump()
+        assert item.file_name == "내 이름"
 
 
 # ---- 다운로드 차례 ----
@@ -510,7 +555,7 @@ class TestKeysAndButtons:
     def test_enter_in_a_field_does_not_close(self, qtbot, tmp_path) -> None:
         """파일명 칸에서 Enter를 치면 창이 닫히지 않아야 한다.
 
-        칸에 초점 · Enter -> 창 보임, 카드 제목 그대로
+        칸에 초점 · Enter -> 창 보임, 카드 파일 이름 그대로(빈 글)
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -519,12 +564,12 @@ class TestKeysAndButtons:
         dialog.nameEdit.setText("NewName")
         QTest.keyClick(dialog.nameEdit, Qt.Key.Key_Return)
         _pump()
-        assert dialog.isVisible() and item.title == "제목"
+        assert dialog.isVisible() and item.file_name == ""
 
     def test_enter_on_a_focused_button_presses_it(self, qtbot, tmp_path) -> None:
         """초점이 있는 저장 버튼에서 Enter를 치면 저장해야 한다.
 
-        이름 "NewName" · 저장 버튼 초점 · Enter -> 창 닫힘, 제목 "NewName"
+        이름 "NewName" · 저장 버튼 초점 · Enter -> 창 닫힘, 파일 이름 "NewName"
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -533,7 +578,7 @@ class TestKeysAndButtons:
         dialog.saveButton.setFocus()
         QTest.keyClick(dialog.saveButton, Qt.Key.Key_Return)
         _pump()
-        assert not dialog.isVisible() and item.title == "NewName"
+        assert not dialog.isVisible() and item.file_name == "NewName"
 
     def _open_sections(self, qtbot, dialog: CardEditDialog) -> QDialog:
         """Tab으로 「구간 편집…」에 초점을 두고 Space로 구간 창을 열어 조회가 끝난 구간 창을 돌려준다."""
@@ -688,7 +733,7 @@ class TestKeysAndButtons:
     def test_escape_cancels(self, qtbot, tmp_path) -> None:
         """Esc를 치면 아무것도 쓰지 않고 닫혀야 한다.
 
-        이름 "NewName" · Esc -> 창 닫힘, 제목 그대로
+        이름 "NewName" · Esc -> 창 닫힘, 파일 이름 그대로(빈 글)
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -696,7 +741,7 @@ class TestKeysAndButtons:
         dialog.nameEdit.setText("NewName")
         QTest.keyClick(dialog.nameEdit, Qt.Key.Key_Escape)
         _pump()
-        assert not dialog.isVisible() and item.title == "제목"
+        assert not dialog.isVisible() and item.file_name == ""
 
     @pytest.mark.parametrize("focused", [False, True], ids=["unfocused", "focused"])
     def test_wheel_changes_the_resolution_only_when_focused(

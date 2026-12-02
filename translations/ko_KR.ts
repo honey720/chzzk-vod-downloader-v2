@@ -20,10 +20,6 @@
         <translation>파일명</translation>
     </message>
     <message>
-        <source>Default</source>
-        <translation>기본값</translation>
-    </message>
-    <message>
         <source>Resolution</source>
         <translation>해상도</translation>
     </message>

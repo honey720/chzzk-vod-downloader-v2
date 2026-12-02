@@ -9,6 +9,7 @@ from app.system import settings
 from app.viewmodels import card_display
 from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import (
+    DEFAULT_FILE_NAME_TEMPLATE,
     MAX_NAME_TEMPLATE,
     NAME_TOKENS,
     TEMPLATE_TOO_LONG,
@@ -887,6 +888,8 @@ class SettingDialog(QDialog):
         self.nameTemplate = QLineEdit(self.nameTemplateBox)
         self.nameTemplate.setObjectName("fileNameTemplate")
         self.nameTemplate.setMaxLength(MAX_NAME_TEMPLATE)
+        # 빈 칸은 기본 템플릿이다 — 비우면 흐린 글로 그 템플릿이 보인다(#648)
+        self.nameTemplate.setPlaceholderText(DEFAULT_FILE_NAME_TEMPLATE)
         box.addWidget(self.nameTemplate)
         chips = QGridLayout()
         chips.setContentsMargins(0, 0, 0, 0)

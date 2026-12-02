@@ -20,10 +20,6 @@
         <translation>File name</translation>
     </message>
     <message>
-        <source>Default</source>
-        <translation>Default</translation>
-    </message>
-    <message>
         <source>Resolution</source>
         <translation>Resolution</translation>
     </message>

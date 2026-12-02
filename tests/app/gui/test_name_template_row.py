@@ -1,4 +1,4 @@
-"""파일명 템플릿 — 설정 창 행 · 새 카드만 적용 · 받는 이름 · 편집 창 앞뒤 글 (#648).
+"""파일명 템플릿 — 설정 창 행 · 등록 때 채우는 이름 · 받는 이름 · 편집 창 파일명 칸 (#648).
 
 실제 전역 QSS · 앱 스타일로 잰다. 설정 저장 · 등록 · 받기는 본 창의 실제 배선을 탄다. 기대값은 제품 상수를 읽지 않고
 이 파일의 숫자와 위젯 기하로 낸다.
@@ -44,7 +44,7 @@ pytestmark = pytest.mark.os_window
 ATTACHED = 4  # 입력 칸 ↔ 칩 ↔ 미리 보기, 칩 사이(px) — SPEC §10.1
 COLUMNS = 3  # 칩 열 수
 TOKENS = ["title", "resolution", "upload_date", "download_date", "video_id", "channel"]
-DEFAULT = "{title} {resolution}"
+DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
 LONG = "긴채널" * 60  # 카드 편집 창 기본 폭을 넘는 채널명
@@ -189,7 +189,8 @@ def test_field_takes_at_most_a_hundred_characters(opened: Opener) -> None:
 
     빈 칸에 "a" × 101 입력 -> 100글자
     """
-    dialog = opened("")
+    dialog = opened()
+    dialog.nameTemplate.clear()
     QTest.keyClicks(dialog.nameTemplate, "a" * (LIMIT + 1))
     assert dialog.nameTemplate.text() == "a" * LIMIT
 
@@ -397,11 +398,35 @@ def test_long_preview_is_elided_in_the_middle(opened: Opener) -> None:
     assert dialog.minimumSizeHint().width() == width
 
 
-# ================================================================ 새 카드만 · 받는 이름
+# ================================================================ 등록 때 채우는 이름 · 받는 이름
+
+
+def test_empty_template_shows_the_default_in_the_field_and_preview(opened: Opener) -> None:
+    """빈 템플릿을 저장해 두었으면 칸 · 미리 보기가 기본 템플릿이어야 하고, 비운 칸은 흐린 글로 기본 템플릿을 보여야 한다.
+
+    저장된 "" -> 칸 "{video_id} {channel} {title} {resolution}" · 미리 보기 「1234567 Channel Video title 1080p.mp4」,
+    칸 비움 -> 흐린 글 = 기본 템플릿 · 미리 보기 같음
+    """
+    dialog = opened("")
+    assert dialog.nameTemplate.text() == DEFAULT
+    expected = "1234567 Channel Video title 1080p.mp4"
+    assert dialog.namePreview.text().endswith(expected)
+    dialog.nameTemplate.clear()
+    assert dialog.nameTemplate.placeholderText() == DEFAULT
+    assert dialog.namePreview.text().endswith(expected)
 
 
 def _choose_template(value: str) -> Callable[[SettingDialog], None]:
     return lambda dialog: dialog.nameTemplate.setText(value)
+
+
+def _started(monkeypatch: pytest.MonkeyPatch) -> list:
+    """받기 시작을 엔진에 넘기지 않고 모은다 — 산출물 경로는 정해진 뒤다."""
+    started: list = []
+    monkeypatch.setattr(
+        "app.views.mainWindow.DownloadViewModel.start", lambda self, item: started.append(item)
+    )
+    return started
 
 
 @pytest.mark.usefixtures("fetch_streams")
@@ -413,13 +438,10 @@ def test_cards_added_after_saving_use_the_template(
 ) -> None:
     """템플릿을 저장하면 그 뒤 추가하는 카드만 새 템플릿 이름으로 받아야 한다.
 
-    카드 1 등록 → "{channel}_{video_id}" 저장 → 카드 2 등록 → 받기
-    -> 행 = 새 템플릿, 카드 1 "제목 1080p.mp4", 카드 2 "채널_2.mp4"
+    카드 1 등록(기본) → "{channel}_{video_id}" 저장 → 카드 2 등록 → 받기
+    -> 행 = 새 템플릿, 카드 1 "1 채널 제목 1080p.mp4", 카드 2 "채널_2.mp4"
     """
-    started: list = []
-    monkeypatch.setattr(
-        "app.views.mainWindow.DownloadViewModel.start", lambda self, item: started.append(item)
-    )
+    started = _started(monkeypatch)
     win = open_window()
     assert win.saveLocations.choose(folders("받기"))
     _register(qtbot, win, 1)
@@ -430,7 +452,24 @@ def test_cards_added_after_saving_use_the_template(
         win.contentManager.onDownload(win.contentManager.model.itemAt(row))
     _pump()
     names = [os.path.basename(item.output_path) for item in started]
-    assert names == ["제목 1080p.mp4", "채널_2.mp4"]
+    assert names == ["1 채널 제목 1080p.mp4", "채널_2.mp4"]
+
+
+@pytest.mark.usefixtures("fetch_streams")
+def test_registered_name_follows_the_default_resolution(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    folders: Callable[[str], str],  # noqa: F811
+) -> None:
+    """기본 해상도가 조회 결과의 가장 높은 것과 다르면 등록한 이름의 해상도 글이 기본 해상도여야 한다.
+
+    기본 해상도 720 · 조회 360/720/1080 · 등록 -> 카드 파일 이름 "1 채널 제목 720p"
+    """
+    write_settings({"defaultResolution": 720})
+    win = open_window()
+    assert win.saveLocations.choose(folders("받기"))
+    assert _register(qtbot, win, 1)[0] == 720, "전제 — 기본 해상도를 골랐다"
+    assert win.contentManager.model.itemAt(0).file_name == "1 채널 제목 720p"
 
 
 class _HeldFetchJob(QObject):
@@ -456,9 +495,9 @@ def test_template_is_taken_when_the_card_is_registered(
     folders: Callable[[str], str],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """조회 중에 템플릿을 저장하면 그 카드는 등록한 때의 템플릿이어야 한다.
+    """조회 중에 템플릿을 저장하면 그 카드는 등록한 때의 템플릿으로 채운 이름이어야 한다.
 
-    등록(기본 템플릿) → "{channel}" 저장 → 조회 끝 -> 카드 템플릿 "{title} {resolution}"
+    등록(기본 템플릿) → "{channel}" 저장 → 조회 끝 -> 카드 파일 이름 "1 채널 제목 1080p"
     """
     _HeldFetchJob.made = []
     monkeypatch.setattr(content_viewmodel_module, "FetchJob", _HeldFetchJob)
@@ -471,21 +510,27 @@ def test_template_is_taken_when_the_card_is_registered(
     metadata = {"title": "제목", "channelName": "채널", "createdDate": "", "duration": 60}
     job.finished.emit((job.vod_url, metadata, [[1080, "u"]], 1080, "u", job.path, None), "video")
     qtbot.waitUntil(lambda: not win.contentManager.isFetching(), timeout=WAIT_MS)
-    assert win.contentManager.model.itemAt(0).name_template == DEFAULT
+    assert win.contentManager.model.itemAt(0).file_name == "1 채널 제목 1080p"
     assert read_settings()["fileNameTemplate"] == "{channel}"
 
 
-def test_section_files_use_the_card_template(
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(1, ["채널 제목_1.mp4"]), (2, ["채널 제목_1.mp4", "채널 제목_2.mp4"])],
+)
+def test_section_files_use_the_card_name(
     open_window: Callable[[], VodDownloader],  # noqa: F811
     tmp_path: Path,
+    count: int,
+    expected: list[str],
 ) -> None:
-    """구간 카드를 받으면 구간 파일 이름이 카드의 템플릿 + _N이어야 한다.
+    """구간 카드를 받으면 구간 파일 이름이 카드의 파일 이름 + _N이어야 한다 — 구간 하나도 _1이다.
 
-    "{channel} {title}" · 구간 둘 · 받기 -> "채널 제목_1.mp4" · "채널 제목_2.mp4"
+    파일 이름 "채널 제목" · 구간 하나 · 둘 · 받기 -> 위 표
     """
     item = _make_item(str(tmp_path))
-    item.name_template = "{channel} {title}"
-    item.selections = (TimeRange(0.0, 60.0), TimeRange(120.0, 180.0))
+    item.file_name = "채널 제목"
+    item.selections = (TimeRange(0.0, 60.0), TimeRange(120.0, 180.0))[:count]
     win = open_window()
     win.contentManager.model.addItem(item)
     _pump()
@@ -495,61 +540,72 @@ def test_section_files_use_the_card_template(
     _pump()
     paths = engine.submissions[0]["content"].selection_paths
     release_output_paths(paths)
-    assert [os.path.basename(path) for path in paths] == ["채널 제목_1.mp4", "채널 제목_2.mp4"]
+    assert [os.path.basename(path) for path in paths] == expected
 
 
 # ================================================================ 카드 편집 창
 
 
-def test_edit_dialog_shows_the_template_around_the_title(
+@pytest.mark.usefixtures("fetch_streams")
+def test_edited_name_is_the_saved_file_name(
+    qtbot: QtBot,
     open_window: Callable[[], VodDownloader],  # noqa: F811
-    tmp_path: Path,
+    folders: Callable[[str], str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """편집 창은 칸에 제목만, 앞뒤에 카드 템플릿의 나머지를 보이고 저장하면 제목만 바꿔야 한다.
+    """편집 창 파일명 칸은 등록한 이름 전체이고, 어디든 고쳐 저장한 이름으로 받아야 한다.
 
-    "[{channel}] {title} {resolution}" -> 앞 "[채널] " · 칸 "제목" · 뒤 " 1080p.mp4", 「새 이름」 저장 -> item.title
+    "[{channel}] {title} {resolution}"으로 등록 -> 칸 "[채널] 제목 1080p",
+    "1 앞 [채널] 새 제목 1080p 뒤"로 고쳐 저장 · 받기 -> "1 앞 [채널] 새 제목 1080p 뒤.mp4"
     """
-    item = _make_item(str(tmp_path))
-    item.name_template = "[{channel}] {title} {resolution}"
+    started = _started(monkeypatch)
+    write_settings({"fileNameTemplate": "[{channel}] {title} {resolution}"})
     win = open_window()
-    win.contentManager.model.addItem(item)
-    _pump()
+    assert win.saveLocations.choose(folders("받기"))
+    _register(qtbot, win, 1)
+    item = win.contentManager.model.itemAt(0)
     dialog = _open_edit(win, item)
-    assert dialog.headLabel.isVisible() and dialog.tailLabel.isVisible()
-    shown = (dialog.headLabel.text(), dialog.nameEdit.text(), dialog.tailLabel.text())
-    assert shown == ("[채널] ", "제목", " 1080p.mp4")
-    dialog.nameEdit.setText("새 이름")
+    assert dialog.nameEdit.text() == "[채널] 제목 1080p"
+    dialog.nameEdit.setText("1 앞 [채널] 새 제목 1080p 뒤")
     dialog.saveButton.click()
     _pump()
-    assert (item.title, item.name_template) == ("새 이름", "[{channel}] {title} {resolution}")
-
-
-def test_edit_dialog_hides_the_empty_head(
-    open_window: Callable[[], VodDownloader],  # noqa: F811
-    tmp_path: Path,
-) -> None:
-    """기본 템플릿이면 편집 창의 앞 글이 숨고 뒤 글이 잘리지 않아야 한다.
-
-    "{title} {resolution}" -> 앞 글 숨음, 뒤 글 보임 · 말줄임 없음
-    """
-    item = _make_item(str(tmp_path))
-    win = open_window()
-    win.contentManager.model.addItem(item)
+    win.contentManager.onDownload(item)
     _pump()
-    dialog = _open_edit(win, item)
-    assert not dialog.headLabel.isVisible()
-    assert dialog.tailLabel.isVisible() and not dialog.tailLabel.isElided()
+    assert os.path.basename(started[0].output_path) == "1 앞 [채널] 새 제목 1080p 뒤.mp4"
 
 
-def test_long_channel_does_not_widen_the_edit_dialog(
+@pytest.mark.usefixtures("fetch_streams")
+def test_name_taken_on_disk_gets_a_number(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    folders: Callable[[str], str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """같은 이름의 파일이 이미 있으면 받는 이름에 「 (1)」이 붙어야 한다.
+
+    폴더에 "1 채널 제목 1080p.mp4"가 있음 · 등록 · 받기 -> "1 채널 제목 1080p (1).mp4"
+    """
+    started = _started(monkeypatch)
+    folder = folders("받기")
+    Path(folder, "1 채널 제목 1080p.mp4").write_bytes(b"")
+    win = open_window()
+    assert win.saveLocations.choose(folder)
+    _register(qtbot, win, 1)
+    win.contentManager.onDownload(win.contentManager.model.itemAt(0))
+    _pump()
+    assert os.path.basename(started[0].output_path) == "1 채널 제목 1080p (1).mp4"
+
+
+def test_long_name_does_not_widen_the_edit_dialog(
     open_window: Callable[[], VodDownloader],  # noqa: F811
     tmp_path: Path,
 ) -> None:
-    """앞뒤 글이 길면 말줄임되고 창 최소폭이 기본 템플릿일 때와 같아야 한다.
+    """파일 이름이 길어도 편집 창 최소폭이 짧은 이름일 때와 같고 칸 폭이 160 이상이어야 한다.
 
-    채널 180글자 · "{channel} {title} {channel}" -> 최소폭 그대로, 앞뒤 글 말줄임, 칸 폭 ≥ 160
+    파일 이름 「제목」 · 「긴채널」 × 60 -> 최소폭 그대로, 칸 폭 ≥ 160
     """
     item = _make_item(str(tmp_path))
+    item.file_name = "제목"
     win = open_window()
     win.contentManager.model.addItem(item)
     _pump()
@@ -557,9 +613,8 @@ def test_long_channel_does_not_widen_the_edit_dialog(
     width = dialog.minimumWidth()
     dialog.reject()
     _pump()
-    item.channel_name = LONG
-    item.name_template = "{channel} {title} {channel}"
+    item.file_name = LONG
     dialog = _open_edit(win, item)
+    assert dialog.nameEdit.text() == LONG, "전제 — 긴 이름이 칸에 들었다"
     assert dialog.minimumWidth() == width
-    assert dialog.headLabel.isElided() and dialog.tailLabel.isElided()
     assert dialog.nameEdit.width() >= 160
