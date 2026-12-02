@@ -10,7 +10,6 @@ import app.system.settings as settings_module
 import scripts.headless_download as headless
 from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import (
-    begin_file_name,
     ensure_file_name,
     fill_file_name,
     name_fields,
@@ -22,7 +21,7 @@ from tests.support.settings_db import write_settings
 
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 REGISTERED = date(2026, 12, 1)  # 카드를 등록한 날
-STARTED = date(2026, 12, 3)  # 받기를 시작한 날
+LATER = date(2026, 12, 3)  # 등록 뒤 다른 날 — 받기 · 해상도 바꿈을 하는 날
 
 
 def _item(
@@ -57,7 +56,7 @@ def test_fields_come_from_the_card() -> None:
     """
     assert name_fields(_item(), REGISTERED) == NameFields(
         live_date="2026-11-30",
-        download_date="2026-12-01",
+        added_date="2026-12-01",
         video_id="1234567",
         channel="채널",
     )
@@ -123,7 +122,7 @@ def test_default_template_fills_id_channel_title_resolution(template: str) -> No
     ("template", "expected"),
     [
         ("[{live_date}] {title}", "[2026-11-30] 제목"),
-        ("{title} {download_date}", "제목 2026-12-01"),
+        ("{title} {added_date}", "제목 2026-12-01"),
         ("{channel}", "채널"),
         ("{resolution} {title} {resolution}", "1080p 제목 1080p"),
     ],
@@ -341,44 +340,55 @@ def test_headless_ignores_the_template_setting(tmp_path: Path) -> None:
     assert os.path.basename(item.output_path) == "제목 1080p.mp4"
 
 
-# ================================================================ 받은 날짜 {download_date}
+# ================================================================ 추가한 날짜 {added_date}
 
 
-def test_download_date_is_the_day_the_download_starts() -> None:
-    """자동 이름 카드는 받기를 처음 시작한 날로 {download_date}를 다시 적어야 한다.
+class _Day(date):
+    """`date.today()`가 `_Day.current`인 날짜 — 테스트가 「오늘」을 정한다."""
 
-    "{title} {download_date}"로 12-01 등록 -> "제목 2026-12-01", 12-03 시작 -> "제목 2026-12-03"
+    current = REGISTERED
+
+    @classmethod
+    def today(cls) -> date:
+        return cls.current
+
+
+@pytest.fixture
+def later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """이름 모듈의 오늘을 LATER로 둔다."""
+    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
+    monkeypatch.setattr(_Day, "current", LATER)
+
+
+@pytest.mark.usefixtures("later")
+def test_name_keeps_the_added_date_when_the_download_starts_later() -> None:
+    """카드를 추가한 날 뒤에 받기를 시작해도 이름의 {added_date}는 추가한 날이어야 한다.
+
+    "{title} {added_date}"로 12-01 등록, 오늘 12-03 · 받을 이름 -> "제목 2026-12-01"
     """
-    item = _filled("{title} {download_date}")
-    assert item.file_name == "제목 2026-12-01", "전제 — 등록한 날로 미리 채운다"
-    assert begin_file_name(item, STARTED) == "제목 2026-12-03"
+    item = _filled("{title} {added_date}")
+    assert ensure_file_name(item) == "제목 2026-12-01"
     assert item.is_auto_name()
 
 
-def test_edited_name_keeps_its_text_when_the_download_starts() -> None:
-    """고친 이름 카드는 받기를 시작해도 이름이 그대로여야 한다.
+@pytest.mark.usefixtures("later")
+def test_rebuilt_name_keeps_the_added_date() -> None:
+    """해상도를 바꿔 자동 이름을 다시 만들어도 {added_date}는 추가한 날이어야 한다.
 
-    "{title} {download_date}"로 12-01 등록 · 이름 "내 이름" · 12-03 시작 -> "내 이름"
+    "{title} {resolution} {added_date}"로 12-01 등록, 오늘 12-03 · 720p 고름 -> "제목 720p 2026-12-01"
     """
-    item = _filled("{title} {download_date}")
+    item = _filled("{title} {resolution} {added_date}")
+    _pick(item, 720)
+    assert item.file_name == "제목 720p 2026-12-01"
+
+
+@pytest.mark.usefixtures("later")
+def test_edited_name_with_added_date_template_stays() -> None:
+    """{added_date} 템플릿 카드의 고친 이름은 다른 날 해상도를 바꾸고 받아도 그대로여야 한다.
+
+    "{title} {added_date}"로 12-01 등록 · 이름 "내 이름", 오늘 12-03 · 720p 고름 · 받을 이름 -> "내 이름"
+    """
+    item = _filled("{title} {added_date}")
     item.file_name = "내 이름"
-    assert begin_file_name(item, STARTED) == "내 이름"
-
-
-def test_second_start_keeps_the_first_download_date() -> None:
-    """다시 시작(다시 시도 · 이어받기)하면 처음 시작한 날이 그대로여야 한다.
-
-    12-03 시작 -> "제목 2026-12-03", 12-05 다시 시작 -> "제목 2026-12-03"
-    """
-    item = _filled("{title} {download_date}")
-    begin_file_name(item, STARTED)
-    assert begin_file_name(item, date(2026, 12, 5)) == "제목 2026-12-03"
-
-
-def test_name_without_download_date_is_the_same_after_the_start() -> None:
-    """{download_date}가 없는 템플릿의 자동 이름은 받기를 시작해도 같아야 한다.
-
-    기본 템플릿 등록 -> "1234567 채널 제목 1080p", 12-03 시작 -> 같은 이름
-    """
-    item = _filled()
-    assert begin_file_name(item, STARTED) == "1234567 채널 제목 1080p"
+    _pick(item, 720)
+    assert ensure_file_name(item) == "내 이름"

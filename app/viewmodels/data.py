@@ -122,8 +122,6 @@ class ContentItem:
         self.name_template = ""
         # 등록할 때 카드에서 꺼낸 템플릿 토큰 값(제목 · 해상도 말고) — 자동 이름을 만들 때 쓴다
         self.name_fields = NameFields()
-        # 받기를 처음 시작하며 {download_date}를 그날로 적었는지 — 두 번째 시작부터는 적지 않는다(#648)
-        self.name_dated = False
 
         self.resolution = resolution
         self.total_size = ""

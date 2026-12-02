@@ -708,8 +708,8 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Live date</translation>
     </message>
     <message>
-        <source>Download date</source>
-        <translation>Download date</translation>
+        <source>Date added</source>
+        <translation>Date added</translation>
     </message>
     <message>
         <source>Video ID</source>
@@ -718,6 +718,30 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Channel</source>
         <translation>Channel</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>The video&apos;s original title</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>The chosen resolution, like 1080p</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>The day the stream went live</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>The day the video was added to the list</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>The number at the end of the video address</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>The channel name</translation>
     </message>
     <message>
         <source>Theme</source>

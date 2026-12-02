@@ -39,11 +39,7 @@ from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
 from app.viewmodels.model import ContentListModel
-from app.viewmodels.name_template import (
-    AS_IS_TEMPLATE,
-    begin_file_name,
-    fill_file_name,
-)
+from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name, fill_file_name
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
 from app.system import settings
@@ -638,10 +634,9 @@ class ContentViewModel(QObject):
         if item:
             # 조립·중복 회피는 core가 단일 지점으로 담당한다 — 같은 제목이
             # 이미 있으면 " (n)"이 붙은 새 경로를 받는다 (#105)
-            # 처음 받기 시작이면 {download_date}가 그날이 된다 — 구간 다운로드도 여기를 거친다
             item.output_path = build_output_path(
                 item.download_path,
-                begin_file_name(item),
+                ensure_file_name(item),
                 item.resolution,
                 item.resolution_tag,
                 AS_IS_TEMPLATE,

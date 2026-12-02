@@ -22,7 +22,7 @@ KNOWN = (
     "title",
     "resolution",
     "live_date",
-    "download_date",
+    "added_date",
     "video_id",
     "channel",
 )  # 아는 토큰 이름

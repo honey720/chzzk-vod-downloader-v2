@@ -707,8 +707,8 @@ Check your connection and cookies, then open this window again.</source>
         <translation>라이브 날짜</translation>
     </message>
     <message>
-        <source>Download date</source>
-        <translation>받은 날짜</translation>
+        <source>Date added</source>
+        <translation>추가한 날짜</translation>
     </message>
     <message>
         <source>Video ID</source>
@@ -717,6 +717,30 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Channel</source>
         <translation>채널</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>영상의 원래 제목</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>고른 해상도(예: 1080p)</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>방송이 켜진 날</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>영상을 목록에 추가한 날</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>영상 주소 끝의 번호</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>채널 이름</translation>
     </message>
     <message>
         <source>Theme</source>

@@ -89,7 +89,7 @@ TAB_ORDER = {
         "fileNameChip_title",
         "fileNameChip_resolution",
         "fileNameChip_live_date",
-        "fileNameChip_download_date",
+        "fileNameChip_added_date",
         "fileNameChip_video_id",
         "fileNameChip_channel",
     ],

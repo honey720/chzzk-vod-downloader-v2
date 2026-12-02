@@ -948,16 +948,26 @@ class SettingDialog(QDialog):
         self.defaultResolutionLabel.setText(self.tr("Default resolution"))
         self.nameTemplateLabel.setText(self.tr("File name template"))
         self.nameTemplate.setAccessibleName(self.tr("File name template"))
+        # 토큰 → (칩 글, 툴팁) — 칩 글은 토큰 이름과 같은 말이다. 토큰 이름 · 칩 글 · 툴팁을 이 표 한 곳에서
+        # 함께 정한다(오너 2026-12-03, #648)
         chip_texts = {
-            "title": self.tr("Title"),
-            "resolution": self.tr("Resolution"),
-            "live_date": self.tr("Live date"),
-            "download_date": self.tr("Download date"),
-            "video_id": self.tr("Video ID"),
-            "channel": self.tr("Channel"),
+            "title": (self.tr("Title"), self.tr("The video's original title")),
+            "resolution": (self.tr("Resolution"), self.tr("The chosen resolution, like 1080p")),
+            "live_date": (self.tr("Live date"), self.tr("The day the stream went live")),
+            "added_date": (
+                self.tr("Date added"),
+                self.tr("The day the video was added to the list"),
+            ),
+            "video_id": (
+                self.tr("Video ID"),
+                self.tr("The number at the end of the video address"),
+            ),
+            "channel": (self.tr("Channel"), self.tr("The channel name")),
         }
         for token, chip in self.nameChips.items():
-            chip.setText("+ " + chip_texts[token])
+            text, tip = chip_texts[token]
+            chip.setText("+ " + text)
+            chip.setToolTip(tip)
         self.themeLabel.setText(self.tr("Theme"))
         display_texts = {
             card_display.STATE_TINT_KEY: self.tr("Tint finished and failed cards"),

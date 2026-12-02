@@ -18,12 +18,14 @@ from pytestqt.qtbot import QtBot
 
 import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
+from app.viewmodels.data import ContentItem
 from app.views.dialog import TAB_KEYS, SettingDialog
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from core.utils.paths import release_output_paths
 from tests.app.gui.test_card_edit_dialog import _open as _open_edit
+from tests.app.gui.test_card_edit_dialog import _pick as _pick_edit
 from tests.app.gui.test_download_tab import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _drop_windows,
     _in_settings,
@@ -36,6 +38,7 @@ from tests.app.gui.test_download_tab import (  # noqa: F401 — 픽스처는 이
 )
 from tests.app.gui.test_section_edit_resume import _Engine
 from tests.app.gui.test_section_editor import _make_item
+from tests.app.gui.test_setting_check_rows import language  # noqa: F401 — 픽스처
 from tests.support.settings_db import read_rows, read_settings, write_settings
 
 # 설정 창을 활성으로 만드는 테스트가 있다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
@@ -43,11 +46,30 @@ pytestmark = pytest.mark.os_window
 
 ATTACHED = 4  # 입력 칸 ↔ 칩 ↔ 미리 보기, 칩 사이(px) — SPEC §10.1
 COLUMNS = 3  # 칩 열 수
-TOKENS = ["title", "resolution", "live_date", "download_date", "video_id", "channel"]
+TOKENS = ["title", "resolution", "live_date", "added_date", "video_id", "channel"]
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
 LONG = "긴채널" * 60  # 카드 편집 창 기본 폭을 넘는 채널명
+# 언어 → 토큰 → (칩 글, 툴팁) — 오너 2026-12-03
+CHIP_NAMES = {
+    "ko_KR": {
+        "title": ("원래 제목", "영상의 원래 제목"),
+        "resolution": ("해상도", "고른 해상도(예: 1080p)"),
+        "live_date": ("라이브 날짜", "방송이 켜진 날"),
+        "added_date": ("추가한 날짜", "영상을 목록에 추가한 날"),
+        "video_id": ("영상 ID", "영상 주소 끝의 번호"),
+        "channel": ("채널", "채널 이름"),
+    },
+    "en_US": {
+        "title": ("Title", "The video's original title"),
+        "resolution": ("Resolution", "The chosen resolution, like 1080p"),
+        "live_date": ("Live date", "The day the stream went live"),
+        "added_date": ("Date added", "The day the video was added to the list"),
+        "video_id": ("Video ID", "The number at the end of the video address"),
+        "channel": ("Channel", "The channel name"),
+    },
+}
 
 Opener = Callable[..., SettingDialog]
 
@@ -123,6 +145,22 @@ def test_chips_share_one_width_and_the_edges_of_the_field(opened: Opener, extra:
     assert first[0].top() - field.bottom() - 1 == ATTACHED
     assert second[0].top() - first[0].bottom() - 1 == ATTACHED
     assert _rect(dialog.namePreview, box).top() - second[0].bottom() - 1 == ATTACHED
+
+
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
+def test_chips_show_the_token_names_and_tips(
+    opened: Opener,
+    language: Callable[[str], None],  # noqa: F811
+    code: str,
+) -> None:
+    """넣기 칩의 글이 「+ 칩 이름」이고 툴팁이 그 토큰의 뜻이어야 한다.
+
+    ko_KR · en_US -> CHIP_NAMES 표
+    """
+    language(code)
+    dialog = opened()
+    shown = {token: (chip.text(), chip.toolTip()) for token, chip in dialog.nameChips.items()}
+    assert shown == {token: ("+ " + text, tip) for token, (text, tip) in CHIP_NAMES[code].items()}
 
 
 def test_preview_starts_on_the_left_of_the_field(opened: Opener) -> None:
@@ -383,10 +421,10 @@ def test_error_bubble_closes_when_the_tab_changes(qtbot: QtBot, opened: Opener) 
 def test_preview_shows_the_fixed_sample_without_a_waiting_card(opened: Opener) -> None:
     """대기 카드가 없으면 미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
-    "{live_date} {video_id} {resolution} {download_date}"
-    -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD.mp4」(받은 날짜는 오늘)
+    "{live_date} {video_id} {resolution} {added_date}"
+    -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD.mp4」(추가한 날짜는 오늘)
     """
-    dialog = opened("{live_date} {video_id} {resolution} {download_date}")
+    dialog = opened("{live_date} {video_id} {resolution} {added_date}")
     today = date.today().isoformat()
     assert dialog.namePreview.text().endswith(f"2026-01-01 1234567 1080p {today}.mp4")
 
@@ -623,7 +661,7 @@ def test_edited_name_is_the_saved_file_name(
 
 
 class _Day(date):
-    """`date.today()`가 `_Day.current`인 날짜 — 등록한 날과 받기 시작한 날을 테스트가 정한다."""
+    """`date.today()`가 `_Day.current`인 날짜 — 카드를 추가한 날과 그 뒤의 날을 테스트가 정한다."""
 
     current = date(2026, 12, 1)
 
@@ -632,30 +670,96 @@ class _Day(date):
         return cls.current
 
 
+ADDED = date(2026, 12, 1)  # 카드를 추가한 날
+LATER = date(2026, 12, 3)  # 그 뒤 받기 · 해상도 바꿈을 하는 날
+
+
+def _register_on_the_added_day(
+    qtbot: QtBot,
+    win: VodDownloader,
+    monkeypatch: pytest.MonkeyPatch,
+) -> ContentItem:
+    """ADDED에 카드 하나를 등록하고 오늘을 LATER로 넘긴 뒤 그 카드를 돌려준다."""
+    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
+    monkeypatch.setattr(_Day, "current", ADDED)
+    _register(qtbot, win, 1)
+    monkeypatch.setattr(_Day, "current", LATER)
+    return win.contentManager.model.itemAt(0)
+
+
 @pytest.mark.usefixtures("fetch_streams")
-def test_download_date_is_the_day_the_download_starts(
+def test_added_date_stays_when_the_download_starts_on_a_later_day(
     qtbot: QtBot,
     open_window: Callable[[], VodDownloader],  # noqa: F811
     folders: Callable[[str], str],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """{download_date}는 등록한 날로 미리 보이다가 받기를 시작한 날이어야 한다.
+    """{added_date}는 카드를 추가한 날이고 다른 날 받아도 그 날이어야 한다.
 
-    "{title} {download_date}"로 12-01에 등록 -> 이름 "제목 2026-12-01", 12-03에 받기 -> "제목 2026-12-03.mp4"
+    "{title} {added_date}"로 12-01에 등록 -> 이름 "제목 2026-12-01", 12-03에 받기 -> "제목 2026-12-01.mp4"
     """
     started = _started(monkeypatch)
-    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
-    monkeypatch.setattr(_Day, "current", date(2026, 12, 1))
-    write_settings({"fileNameTemplate": "{title} {download_date}"})
+    write_settings({"fileNameTemplate": "{title} {added_date}"})
     win = open_window()
     assert win.saveLocations.choose(folders("받기"))
-    _register(qtbot, win, 1)
-    item = win.contentManager.model.itemAt(0)
+    item = _register_on_the_added_day(qtbot, win, monkeypatch)
     assert item.file_name == "제목 2026-12-01"
-    monkeypatch.setattr(_Day, "current", date(2026, 12, 3))
     win.contentManager.onDownload(item)
     _pump()
-    assert os.path.basename(started[0].output_path) == "제목 2026-12-03.mp4"
+    assert os.path.basename(started[0].output_path) == "제목 2026-12-01.mp4"
+
+
+@pytest.mark.usefixtures("fetch_streams")
+def test_name_rebuilt_for_a_new_resolution_keeps_the_added_date(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    folders: Callable[[str], str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """다른 날 편집 창에서 해상도를 바꿔 다시 만든 자동 이름도 {added_date}가 추가한 날이어야 한다.
+
+    "{title} {resolution} {added_date}"로 12-01에 등록, 12-03에 편집 창 720p · 저장 · 받기
+    -> 칸 "제목 720p 2026-12-01" · "제목 720p 2026-12-01.mp4"
+    """
+    started = _started(monkeypatch)
+    write_settings({"fileNameTemplate": "{title} {resolution} {added_date}"})
+    win = open_window()
+    assert win.saveLocations.choose(folders("받기"))
+    item = _register_on_the_added_day(qtbot, win, monkeypatch)
+    assert item.file_name == "제목 1080p 2026-12-01", "전제 — 등록한 이름"
+    dialog = _open_edit(win, item)
+    _pick_edit(dialog, 720)
+    assert dialog.nameEdit.text() == "제목 720p 2026-12-01"
+    dialog.saveButton.click()
+    _pump()
+    win.contentManager.onDownload(item)
+    _pump()
+    assert os.path.basename(started[0].output_path) == "제목 720p 2026-12-01.mp4"
+
+
+@pytest.mark.usefixtures("fetch_streams")
+def test_edited_name_stays_when_a_later_download_starts(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    folders: Callable[[str], str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """{added_date} 템플릿 카드의 이름을 고치면 다른 날 받아도 고친 이름이어야 한다.
+
+    "{title} {added_date}"로 12-01에 등록, 12-03에 "내 이름"으로 고쳐 저장 · 받기 -> "내 이름.mp4"
+    """
+    started = _started(monkeypatch)
+    write_settings({"fileNameTemplate": "{title} {added_date}"})
+    win = open_window()
+    assert win.saveLocations.choose(folders("받기"))
+    item = _register_on_the_added_day(qtbot, win, monkeypatch)
+    dialog = _open_edit(win, item)
+    dialog.nameEdit.setText("내 이름")
+    dialog.saveButton.click()
+    _pump()
+    win.contentManager.onDownload(item)
+    _pump()
+    assert os.path.basename(started[0].output_path) == "내 이름.mp4"
 
 
 @pytest.mark.usefixtures("fetch_streams")
