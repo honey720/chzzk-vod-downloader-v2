@@ -1125,7 +1125,8 @@ class SettingDialog(QDialog):
             "downloadPath": self._downloadPath,
             "favoritePaths": [dict(entry) for entry in self._favorites],
             "defaultResolution": self.defaultResolution.currentData(),
-            "fileNameTemplate": self.nameTemplate.text(),
+            # 빈 칸은 자리표시 글로 보이는 기본 템플릿을 저장한다(#648)
+            "fileNameTemplate": self.nameTemplate.text() or DEFAULT_FILE_NAME_TEMPLATE,
             "theme": self.theme.currentData(),
             card_display.ANIMATIONS_KEY: self.animations.isChecked(),
             **{key: check.isChecked() for key, check in self.displayChecks.items()},

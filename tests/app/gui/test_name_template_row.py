@@ -415,6 +415,20 @@ def test_empty_template_shows_the_default_in_the_field_and_preview(opened: Opene
     assert dialog.namePreview.text().endswith(expected)
 
 
+@pytest.mark.usefixtures("fetch_streams")
+def test_saving_an_empty_template_saves_the_default(
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+) -> None:
+    """템플릿 칸을 비우고 저장하면 설정에 기본 템플릿이 저장되어야 한다.
+
+    저장된 "{channel}" → 칸 비움 · 저장 -> 설정 fileNameTemplate "{video_id} {channel} {title} {resolution}"
+    """
+    write_settings({"fileNameTemplate": "{channel}"})
+    win = open_window()
+    _in_settings(win, _choose_template(""))
+    assert read_settings()["fileNameTemplate"] == DEFAULT
+
+
 def _choose_template(value: str) -> Callable[[SettingDialog], None]:
     return lambda dialog: dialog.nameTemplate.setText(value)
 
