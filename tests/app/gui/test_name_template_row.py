@@ -6,6 +6,7 @@
 
 import os
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ pytestmark = pytest.mark.os_window
 
 ATTACHED = 4  # 입력 칸 ↔ 칩 ↔ 미리 보기, 칩 사이(px) — SPEC §10.1
 COLUMNS = 3  # 칩 열 수
-TOKENS = ["title", "resolution", "upload_date", "video_id", "channel"]
+TOKENS = ["title", "resolution", "live_date", "download_date", "video_id", "channel"]
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
@@ -99,7 +100,7 @@ def _click_chip(dialog: SettingDialog, token: str) -> None:
 def test_chips_share_one_width_and_the_edges_of_the_field(opened: Opener, extra: int) -> None:
     """넣기 칩이 3열 같은 폭이고 두 끝이 입력 칸과 같으며 사이가 4여야 한다.
 
-    칩 다섯(3 + 2)
+    칩 여섯(3 + 3)
     최소폭 + 0 · + 10 -> 열마다 왼쪽 끝 하나, 첫 열 왼쪽 = 칸 왼쪽, 끝 열 오른쪽 = 칸 오른쪽,
     폭 차 ≤ 1(나머지 px), 칸 ↔ 칩 · 칩 줄 사이 · 칩 열 사이 · 칩 ↔ 미리 보기 = 4
     """
@@ -382,10 +383,12 @@ def test_error_bubble_closes_when_the_tab_changes(qtbot: QtBot, opened: Opener) 
 def test_preview_shows_the_fixed_sample_without_a_waiting_card(opened: Opener) -> None:
     """대기 카드가 없으면 미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
-    "{upload_date} {video_id} {resolution}" -> 「… 2026-01-01 1234567 1080p.mp4」
+    "{live_date} {video_id} {resolution} {download_date}"
+    -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD.mp4」(받은 날짜는 오늘)
     """
-    dialog = opened("{upload_date} {video_id} {resolution}")
-    assert dialog.namePreview.text().endswith("2026-01-01 1234567 1080p.mp4")
+    dialog = opened("{live_date} {video_id} {resolution} {download_date}")
+    today = date.today().isoformat()
+    assert dialog.namePreview.text().endswith(f"2026-01-01 1234567 1080p {today}.mp4")
 
 
 def test_preview_uses_the_first_waiting_card(
@@ -617,6 +620,42 @@ def test_edited_name_is_the_saved_file_name(
     win.contentManager.onDownload(item)
     _pump()
     assert os.path.basename(started[0].output_path) == "1 앞 [채널] 새 제목 1080p 뒤.mp4"
+
+
+class _Day(date):
+    """`date.today()`가 `_Day.current`인 날짜 — 등록한 날과 받기 시작한 날을 테스트가 정한다."""
+
+    current = date(2026, 12, 1)
+
+    @classmethod
+    def today(cls) -> date:
+        return cls.current
+
+
+@pytest.mark.usefixtures("fetch_streams")
+def test_download_date_is_the_day_the_download_starts(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    folders: Callable[[str], str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """{download_date}는 등록한 날로 미리 보이다가 받기를 시작한 날이어야 한다.
+
+    "{title} {download_date}"로 12-01에 등록 -> 이름 "제목 2026-12-01", 12-03에 받기 -> "제목 2026-12-03.mp4"
+    """
+    started = _started(monkeypatch)
+    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
+    monkeypatch.setattr(_Day, "current", date(2026, 12, 1))
+    write_settings({"fileNameTemplate": "{title} {download_date}"})
+    win = open_window()
+    assert win.saveLocations.choose(folders("받기"))
+    _register(qtbot, win, 1)
+    item = win.contentManager.model.itemAt(0)
+    assert item.file_name == "제목 2026-12-01"
+    monkeypatch.setattr(_Day, "current", date(2026, 12, 3))
+    win.contentManager.onDownload(item)
+    _pump()
+    assert os.path.basename(started[0].output_path) == "제목 2026-12-03.mp4"
 
 
 @pytest.mark.usefixtures("fetch_streams")

@@ -1,6 +1,7 @@
 """카드에서 꺼내는 파일명 템플릿 값 · 등록 때 채우는 파일 이름 · 해상도 따라가기 · 설정 값 · 헤드리스 (#648)."""
 
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import app.system.settings as settings_module
 import scripts.headless_download as headless
 from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import (
+    begin_file_name,
     ensure_file_name,
     fill_file_name,
     name_fields,
@@ -19,6 +21,8 @@ from core.utils.paths import NameFields, build_section_output_paths, release_out
 from tests.support.settings_db import write_settings
 
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
+REGISTERED = date(2026, 12, 1)  # 카드를 등록한 날
+STARTED = date(2026, 12, 3)  # 받기를 시작한 날
 
 
 def _item(
@@ -34,9 +38,9 @@ def _item(
 
 
 def _filled(template: str = DEFAULT, **values: object) -> ContentItem:
-    """그 템플릿으로 등록한 카드."""
+    """그 템플릿으로 REGISTERED에 등록한 카드."""
     item = _item(**values)
-    fill_file_name(item, template)
+    fill_file_name(item, template, REGISTERED)
     return item
 
 
@@ -46,13 +50,14 @@ def _pick(item: ContentItem, resolution: int) -> None:
 
 
 def test_fields_come_from_the_card() -> None:
-    """카드의 날짜 · URL 번호 · 채널명이 토큰 값이어야 한다.
+    """카드의 날짜 · URL 번호 · 채널명과 넘긴 날이 토큰 값이어야 한다.
 
-    2026-11-30 18:00:00 · video/1234567 · 「채널」
-    -> 2026-11-30 · 1234567 · 채널
+    2026-11-30 18:00:00 · video/1234567 · 「채널」 · 2026-12-01
+    -> 2026-11-30 · 2026-12-01 · 1234567 · 채널
     """
-    assert name_fields(_item()) == NameFields(
-        upload_date="2026-11-30",
+    assert name_fields(_item(), REGISTERED) == NameFields(
+        live_date="2026-11-30",
+        download_date="2026-12-01",
         video_id="1234567",
         channel="채널",
     )
@@ -73,7 +78,7 @@ def test_unknown_date_is_empty(date: object) -> None:
 
     "Unknown Date" · "" · None · 다른 꼴 -> ""
     """
-    assert name_fields(_item(date=date)).upload_date == ""
+    assert name_fields(_item(date=date)).live_date == ""
 
 
 @pytest.mark.parametrize("channel", ["Unknown Channel", "", None])
@@ -96,9 +101,9 @@ def test_unrecognised_url_has_no_video_id() -> None:
 def test_preview_is_the_file_name_of_a_whole_download() -> None:
     """미리 보기는 그 카드를 받을 때의 파일 이름이어야 한다.
 
-    "[{upload_date}] {channel} {title} {resolution}" -> "[2026-11-30] 채널 제목 1080p.mp4"
+    "[{live_date}] {channel} {title} {resolution}" -> "[2026-11-30] 채널 제목 1080p.mp4"
     """
-    shown = preview_name("[{upload_date}] {channel} {title} {resolution}", _item())
+    shown = preview_name("[{live_date}] {channel} {title} {resolution}", _item())
     assert shown == "[2026-11-30] 채널 제목 1080p.mp4"
 
 
@@ -117,7 +122,8 @@ def test_default_template_fills_id_channel_title_resolution(template: str) -> No
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
-        ("[{upload_date}] {title}", "[2026-11-30] 제목"),
+        ("[{live_date}] {title}", "[2026-11-30] 제목"),
+        ("{title} {download_date}", "제목 2026-12-01"),
         ("{channel}", "채널"),
         ("{resolution} {title} {resolution}", "1080p 제목 1080p"),
     ],
@@ -155,10 +161,10 @@ def test_unfilled_card_is_filled_with_the_default_template() -> None:
 def test_registered_name_is_automatic() -> None:
     """등록한 카드는 이름이 자동 이름이고 등록 때 템플릿을 들고 있어야 한다.
 
-    템플릿 "[{upload_date}] {title}" -> name_template 그 글, is_auto_name() 참
+    템플릿 "[{live_date}] {title}" -> name_template 그 글, is_auto_name() 참
     """
-    item = _filled("[{upload_date}] {title}")
-    assert item.name_template == "[{upload_date}] {title}"
+    item = _filled("[{live_date}] {title}")
+    assert item.name_template == "[{live_date}] {title}"
     assert item.file_name == item.auto_file_name() == "[2026-11-30] 제목"
     assert item.is_auto_name()
 
@@ -333,3 +339,46 @@ def test_headless_ignores_the_template_setting(tmp_path: Path) -> None:
     item = headless._build_item(result, "video", None)
     assert item is not None
     assert os.path.basename(item.output_path) == "제목 1080p.mp4"
+
+
+# ================================================================ 받은 날짜 {download_date}
+
+
+def test_download_date_is_the_day_the_download_starts() -> None:
+    """자동 이름 카드는 받기를 처음 시작한 날로 {download_date}를 다시 적어야 한다.
+
+    "{title} {download_date}"로 12-01 등록 -> "제목 2026-12-01", 12-03 시작 -> "제목 2026-12-03"
+    """
+    item = _filled("{title} {download_date}")
+    assert item.file_name == "제목 2026-12-01", "전제 — 등록한 날로 미리 채운다"
+    assert begin_file_name(item, STARTED) == "제목 2026-12-03"
+    assert item.is_auto_name()
+
+
+def test_edited_name_keeps_its_text_when_the_download_starts() -> None:
+    """고친 이름 카드는 받기를 시작해도 이름이 그대로여야 한다.
+
+    "{title} {download_date}"로 12-01 등록 · 이름 "내 이름" · 12-03 시작 -> "내 이름"
+    """
+    item = _filled("{title} {download_date}")
+    item.file_name = "내 이름"
+    assert begin_file_name(item, STARTED) == "내 이름"
+
+
+def test_second_start_keeps_the_first_download_date() -> None:
+    """다시 시작(다시 시도 · 이어받기)하면 처음 시작한 날이 그대로여야 한다.
+
+    12-03 시작 -> "제목 2026-12-03", 12-05 다시 시작 -> "제목 2026-12-03"
+    """
+    item = _filled("{title} {download_date}")
+    begin_file_name(item, STARTED)
+    assert begin_file_name(item, date(2026, 12, 5)) == "제목 2026-12-03"
+
+
+def test_name_without_download_date_is_the_same_after_the_start() -> None:
+    """{download_date}가 없는 템플릿의 자동 이름은 받기를 시작해도 같아야 한다.
+
+    기본 템플릿 등록 -> "1234567 채널 제목 1080p", 12-03 시작 -> 같은 이름
+    """
+    item = _filled()
+    assert begin_file_name(item, STARTED) == "1234567 채널 제목 1080p"

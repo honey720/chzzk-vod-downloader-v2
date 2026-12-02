@@ -951,7 +951,8 @@ class SettingDialog(QDialog):
         chip_texts = {
             "title": self.tr("Title"),
             "resolution": self.tr("Resolution"),
-            "upload_date": self.tr("Live date"),
+            "live_date": self.tr("Live date"),
+            "download_date": self.tr("Download date"),
             "video_id": self.tr("Video ID"),
             "channel": self.tr("Channel"),
         }

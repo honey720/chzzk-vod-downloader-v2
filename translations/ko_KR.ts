@@ -707,6 +707,10 @@ Check your connection and cookies, then open this window again.</source>
         <translation>라이브 날짜</translation>
     </message>
     <message>
+        <source>Download date</source>
+        <translation>받은 날짜</translation>
+    </message>
+    <message>
         <source>Video ID</source>
         <translation>영상 ID</translation>
     </message>

@@ -708,6 +708,10 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Live date</translation>
     </message>
     <message>
+        <source>Download date</source>
+        <translation>Download date</translation>
+    </message>
+    <message>
         <source>Video ID</source>
         <translation>Video ID</translation>
     </message>

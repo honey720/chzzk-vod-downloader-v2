@@ -18,7 +18,14 @@ import CVDv2 as main_module
 from app.widgets.template_field import TemplateField
 from tests.app.gui.card_helpers import hold_style
 
-KNOWN = ("title", "resolution", "upload_date", "video_id", "channel")  # 아는 토큰 이름
+KNOWN = (
+    "title",
+    "resolution",
+    "live_date",
+    "download_date",
+    "video_id",
+    "channel",
+)  # 아는 토큰 이름
 WAIT_MS = 2000  # 미룬 칠하기를 기다리는 한도(ms)
 EDGE = 2  # 픽셀을 보지 않는 위아래 줄 수 — 테두리 1px + 여유 1px
 
