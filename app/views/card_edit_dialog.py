@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -52,6 +51,7 @@ from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
 from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
+from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
 from core.media.representations import file_tag
@@ -149,7 +149,7 @@ class CardEditDialog(QDialog):
         form = QFormLayout()
         root.addLayout(form)
 
-        self.nameEdit = QLineEdit(self._draft.file_name, self)
+        self.nameEdit = TextField(self._draft.file_name, self)
         self.nameEdit.setObjectName("cardEditName")
         self.nameEdit.setMinimumWidth(NAME_MIN_WIDTH)
         self.nameEdit.setCursorPosition(0)  # 열 때 이름의 처음이 보이게

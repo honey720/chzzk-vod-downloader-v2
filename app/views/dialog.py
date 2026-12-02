@@ -25,6 +25,7 @@ from app.widgets.favorite_list import NO_SELECTION, FavoriteList
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
+from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
 from PySide6.QtWidgets import (
@@ -40,7 +41,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -769,13 +769,13 @@ class SettingDialog(QDialog):
         self.cookieHeader = self.accountRows.header("cookie")
         self.nidautLabel = _option_label(account)
         self.nidautLabel.setObjectName("nidautLabel")
-        self.nidaut = QLineEdit(account)
+        self.nidaut = TextField(parent=account)
         self.nidaut.setObjectName("nidaut")
         self.nidaut.setClearButtonEnabled(True)
         self.accountRows.row(self.nidautLabel, self.nidaut, wide=True)
         self.nidsesLabel = _option_label(account)
         self.nidsesLabel.setObjectName("nidsesLabel")
-        self.nidses = QLineEdit(account)
+        self.nidses = TextField(parent=account)
         self.nidses.setObjectName("nidses")
         self.nidses.setClearButtonEnabled(True)
         self.accountRows.row(self.nidsesLabel, self.nidses, wide=True)
@@ -885,7 +885,7 @@ class SettingDialog(QDialog):
         box = QVBoxLayout(self.nameTemplateBox)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(ATTACHED_GAP)
-        self.nameTemplate = QLineEdit(self.nameTemplateBox)
+        self.nameTemplate = TextField(parent=self.nameTemplateBox)
         self.nameTemplate.setObjectName("fileNameTemplate")
         self.nameTemplate.setMaxLength(MAX_NAME_TEMPLATE)
         # 빈 칸은 기본 템플릿이다 — 비우면 흐린 글로 그 템플릿이 보인다(#648)
@@ -1450,15 +1450,13 @@ class SettingDialog(QDialog):
     def _refreshNameTemplate(self) -> None:
         """입력 칸의 템플릿으로 미리 보기를 다시 쓰고 오류를 켜고 끈다.
 
-        오류면 테두리가 빨강이고(전역 QSS `QLineEdit[invalid="true"]`) 등록 오류와 같은 말풍선이 뜨며 미리 보기는
+        오류면 테두리가 빨강이고(`TextField.setInvalid` — 전역 QSS 오류 테두리 규칙) 등록 오류와 같은 말풍선이 뜨며 미리 보기는
         빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
         """
         template = self.nameTemplate.text()
         problem = name_template_problem(template)
         invalid = problem is not None
-        if (self.nameTemplate.property("invalid") is True) is not invalid:
-            self.nameTemplate.setProperty("invalid", invalid)
-            theme.repolish(self.nameTemplate)
+        self.nameTemplate.setInvalid(invalid)
         if invalid:
             self.namePreview.setText("")
             self.nameError.show(self._nameProblemText(*problem))

@@ -1032,7 +1032,7 @@ class SectionEditDialog(QDialog):
                 for part, widget in ((PART_CLOCK, edit.clockEdit), (PART_FRAME, edit.frameEdit)):
                     # 오류가 난 칸만 붉게 — 초 · 분 넘침은 시분초 칸, 프레임 넘침은 프레임 칸,
                     # 시각 전체의 오류는 그 시각의 두 칸
-                    self._setFlag(widget, "invalid", (column, part) in flagged)
+                    widget.setInvalid((column, part) in flagged)
                 # 묶음에도 적어 둔다 — 그 시각의 어느 칸이든 칠해졌는지(스타일에는 쓰지 않는다)
                 edit.setProperty("invalid", any(key[0] == column for key in flagged))
             row.infoLabel.setText(viewmodel.lengthText(index))
@@ -1084,13 +1084,6 @@ class SectionEditDialog(QDialog):
         typed = self._rows[index].edit(self._typing[1])
         parts = ((PART_CLOCK, typed.clockEdit), (PART_FRAME, typed.frameEdit))
         return frozenset(name for name, part in parts if part.isFull())
-
-    @staticmethod
-    def _setFlag(widget: QWidget, name: str, on: bool) -> None:
-        """동적 속성을 바꾸고 스타일을 다시 입힌다 — 색은 전역 QSS가 고른다."""
-        if widget.property(name) != on:
-            widget.setProperty(name, on)
-            theme.repolish(widget)
 
     # ---- 순서 바꾸기(#586) ----
 

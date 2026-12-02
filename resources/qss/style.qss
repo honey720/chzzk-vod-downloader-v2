@@ -760,10 +760,11 @@ QToolButton[role="drop"]::menu-indicator {
 
 /* ---------- 구간 편집 창 (#309) ---------- */
 
-/* 틀린 칸 — `invalid`는 app/views/section_dialog.py가 검증 결과에 맞춰 심는다.
+/* 틀린 칸 — 공용 입력 칸 TextField(app/widgets/text_field.py)의 `invalid`. 구간 창 · URL 칸 · 파일명 템플릿이
+ * 검증 결과에 맞춰 setInvalid로 켠다. `errorEdge`가 거짓인 칸은 오류여도 이 규칙이 걸리지 않는다.
  * :focus 규칙보다 뒤에 두어 입력 중에도 오류 색이 남는다. */
-QLineEdit[invalid="true"],
-QLineEdit[invalid="true"]:focus {
+QLineEdit[invalid="true"][errorEdge="true"],
+QLineEdit[invalid="true"][errorEdge="true"]:focus {
     border-color: @stateFailed;
 }
 
