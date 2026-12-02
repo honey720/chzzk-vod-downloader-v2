@@ -519,6 +519,19 @@ class TestResolution:
         _pick(dialog, 480)
         assert dialog.nameEdit.text() == "앞 480p 뒤"
 
+    def test_deleted_resolution_is_not_followed_in_the_title(self, qtbot, tmp_path) -> None:
+        """칸에서 해상도 글을 지우면 해상도를 두 번 바꿔도 제목 속 같은 글이 그대로여야 한다(#648).
+
+        칸 "480p 리뷰"(끝 "1080p"를 지움) · 480p · 1080p -> "480p 리뷰"
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText("480p 리뷰")
+        _pick(dialog, 480)
+        _pick(dialog, 1080)
+        assert dialog.nameEdit.text() == "480p 리뷰"
+
     def test_name_without_resolution_stays(self, qtbot, tmp_path) -> None:
         """칸에서 해상도 글을 지웠으면 해상도를 바꿔도 이름이 그대로여야 한다(#648).
 

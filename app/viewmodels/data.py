@@ -117,7 +117,7 @@ class ContentItem:
         # 파일명 칸이 고친다. 템플릿과는 더 묶이지 않는다. 빈 글이면 아직 채우지 않았다(#648)
         self.file_name = ""
         # 이름 안의 해상도 글(「1080p」) — 해상도를 바꾸면 이 글을 새 해상도 글로 바꾼다(follow_resolution).
-        # 템플릿에 {resolution}이 없었으면 빈 글이고, 해상도를 바꿔도 이름은 그대로다
+        # 템플릿에 {resolution}이 없었거나 사용자가 그 글을 지웠으면 빈 글이고, 해상도를 바꿔도 이름은 그대로다
         self.name_resolution = ""
         # 그 해상도 글이 놓인 자리 — 이름 끝에서 그 글 끝까지의 글자 수. 앞쪽 제목을 고쳐도 변하지 않는다
         self.name_resolution_spots: tuple[int, ...] = ()
@@ -174,7 +174,8 @@ class ContentItem:
         self.file_name, self.name_resolution_spots = follow_resolution(
             self.file_name, self.name_resolution, shown, self.name_resolution_spots
         )
-        self.name_resolution = shown
+        # 자리를 잃었으면 더 따라가지 않는다 — 남겨 두면 다음 고르기가 제목 속 같은 글을 바꿀 수 있다
+        self.name_resolution = shown if self.name_resolution_spots else ""
 
     @staticmethod
     def rep_is_original(rep) -> bool:

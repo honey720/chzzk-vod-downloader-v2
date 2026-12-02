@@ -352,7 +352,8 @@ class CardEditDialog(QDialog):
         text, self._nameSpots = follow_resolution(
             self.nameEdit.text(), self._nameResolution, shown, self._nameSpots
         )
-        self._nameResolution = shown
+        # 자리를 잃었으면(사용자가 지웠다) 더 따라가지 않는다 — ContentItem._follow_resolution과 같다
+        self._nameResolution = shown if self._nameSpots else ""
         if text != self.nameEdit.text():
             cursor = self.nameEdit.cursorPosition()
             self.nameEdit.setText(text)
@@ -522,10 +523,9 @@ class CardEditDialog(QDialog):
         # 칸은 이미 따라간 이름이다(`_followResolution`)
         file_name = usable_file_name(self.nameEdit.text())
         item.file_name = file_name
-        item.name_resolution = self._nameResolution
-        item.name_resolution_spots = locate_resolution(
-            file_name, self._nameResolution, self._nameSpots
-        )
+        spots = locate_resolution(file_name, self._nameResolution, self._nameSpots)
+        item.name_resolution = self._nameResolution if spots else ""
+        item.name_resolution_spots = spots
         if self._draftSections:
             for name in SECTION_FIELDS:
                 setattr(item, name, getattr(self._draft, name))

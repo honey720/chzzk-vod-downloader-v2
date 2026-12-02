@@ -189,6 +189,19 @@ def test_name_without_the_resolution_stays_when_the_resolution_changes() -> None
     assert item.file_name == "1234567 채널 제목"
 
 
+def test_deleted_resolution_is_not_followed_again() -> None:
+    """해상도 글을 지운 이름은 해상도를 두 번 바꿔도 제목 속 같은 글까지 그대로여야 한다.
+
+    제목 「720p 리뷰」 · 이름 "720p 리뷰 1080p"에서 끝 "1080p"를 지움 · 720 고름 · 1080 고름
+    -> "720p 리뷰" 그대로
+    """
+    item = _filled("{title} {resolution}", title="720p 리뷰")
+    item.file_name = "720p 리뷰"
+    _pick(item, 720)
+    _pick(item, 1080)
+    assert item.file_name == "720p 리뷰"
+
+
 def test_same_text_in_the_title_is_not_changed() -> None:
     """제목에 해상도와 같은 글이 있어도 템플릿이 넣은 해상도 글만 바꿔야 한다.
 
