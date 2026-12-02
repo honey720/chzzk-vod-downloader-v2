@@ -156,6 +156,31 @@ def test_chip_inserts_its_token_at_the_cursor(opened: Opener, token: str) -> Non
     assert dialog.nameTemplate.hasFocus()
 
 
+def test_token_inserted_by_a_chip_is_painted(qtbot: QtBot, opened: Opener) -> None:
+    """칩으로 넣은 토큰이면 그 토큰 범위에 accent 면이 있어야 한다.
+
+    "ab", 커서 1 · 제목 칩 -> 「{title}」 범위(1 ~ 8) 가운데 세로 줄에 accent 픽셀
+    """
+    dialog = opened("ab")
+    field = dialog.nameTemplate
+    field.setFocus()
+    field.setCursorPosition(1)
+    _click_chip(dialog, "title")
+    accent = QColor(theme.current_tokens()["accent"])
+
+    def painted() -> bool:
+        field.setCursorPosition(1)
+        left = field.cursorRect().center().x()
+        field.setCursorPosition(8)
+        right = field.cursorRect().center().x()
+        image = field.grab().toImage()
+        x = (left + right) // 2
+        # 위아래 테두리 두 줄(초점이면 accent)은 보지 않는다
+        return any(image.pixelColor(x, y) == accent for y in range(2, image.height() - 2))
+
+    qtbot.waitUntil(painted, timeout=WAIT_MS)
+
+
 def test_chip_replaces_the_selected_text(opened: Opener) -> None:
     """고른 글이 있으면 칩이 그 글을 토큰으로 바꿔야 한다.
 
@@ -206,20 +231,27 @@ def test_field_takes_at_most_a_hundred_characters(opened: Opener) -> None:
 def test_invalid_template_turns_the_field_red_and_save_off(
     qtbot: QtBot, opened: Opener, template: str
 ) -> None:
-    """쓸 수 없는 템플릿이면 테두리가 빨강이고 오류 글이 뜨며 저장이 꺼지고 미리 보기가 비어야 한다.
+    """쓸 수 없는 템플릿이면 오류 글이 뜨고 저장이 꺼지며 미리 보기가 비고 테두리는 평소 색이어야 한다.
 
-    금지 문자 · 모르는 토큰 · 제어 문자 -> 테두리 stateFailed, 말풍선 글 있음, 저장 꺼짐, 미리 보기 ""
+    금지 문자 · 모르는 토큰 · 제어 문자 -> invalid 참, 테두리 ≠ stateFailed(초점 테두리 accent 그대로),
+    툴팁 글 있음, 저장 꺼짐, 미리 보기 ""
     """
     dialog = opened()
+    dialog.nameTemplate.setFocus()
+    _pump()
+    image = dialog.nameTemplate.grab().toImage()
+    normal = image.pixelColor(0, image.height() // 2)
     dialog.nameTemplate.setText(template)
     qtbot.waitUntil(dialog.nameError.isShowing, timeout=WAIT_MS)
     assert dialog.nameError.text()
     assert not _save(dialog).isEnabled()
     assert dialog.isDirty()
     assert dialog.namePreview.text() == ""
+    assert dialog.nameTemplate.isInvalid()
     image = dialog.nameTemplate.grab().toImage()
     edge = image.pixelColor(0, image.height() // 2)
-    assert edge == QColor(theme.current_tokens()["stateFailed"])
+    assert edge == normal
+    assert edge != QColor(theme.current_tokens()["stateFailed"])
 
 
 def test_fixing_the_template_clears_the_error(qtbot: QtBot, opened: Opener) -> None:

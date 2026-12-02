@@ -24,6 +24,7 @@ from app.widgets.favorite_list import NO_SELECTION, FavoriteList
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
+from app.widgets.template_field import TemplateField
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
@@ -883,7 +884,8 @@ class SettingDialog(QDialog):
         box = QVBoxLayout(self.nameTemplateBox)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(ATTACHED_GAP)
-        self.nameTemplate = TextField(parent=self.nameTemplateBox)
+        # 토큰을 색으로 보이고 한 덩어리로 다룬다 — 오류는 칸 테두리가 아니라 모르는 토큰의 면 · 아래 글로 보인다
+        self.nameTemplate = TemplateField(NAME_TOKENS, self.nameTemplateBox)
         self.nameTemplate.setObjectName("fileNameTemplate")
         self.nameTemplate.setMaxLength(MAX_NAME_TEMPLATE)
         # 빈 칸은 기본 템플릿이다 — 비우면 흐린 글로 그 템플릿이 보인다(#648)
@@ -1448,8 +1450,8 @@ class SettingDialog(QDialog):
     def _refreshNameTemplate(self) -> None:
         """입력 칸의 템플릿으로 미리 보기를 다시 쓰고 오류를 켜고 끈다.
 
-        오류면 테두리가 빨강이고(`TextField.setInvalid` — 전역 QSS 오류 테두리 규칙) 등록 오류와 같은 말풍선이 뜨며 미리 보기는
-        빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
+        오류면 칸이 오류 상태이고(`setInvalid` — 템플릿 칸은 테두리를 칠하지 않는다. 모르는 토큰은 오류색 면이다)
+        등록 오류와 같은 툴팁이 뜨며 미리 보기는 빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
         """
         template = self.nameTemplate.text()
         problem = name_template_problem(template)
