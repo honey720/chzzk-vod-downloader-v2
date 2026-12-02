@@ -2,7 +2,6 @@
 
 import sys
 from collections.abc import Callable
-from datetime import datetime
 
 import app.theme as theme
 from app.system import settings
@@ -587,7 +586,6 @@ class SettingDialog(QDialog):
 
         self.worker = None
         self._sample = sample
-        self._openedAt = datetime.now()  # 미리 보기의 {download_date} 견본
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
         )
@@ -951,8 +949,7 @@ class SettingDialog(QDialog):
         chip_texts = {
             "title": self.tr("Title"),
             "resolution": self.tr("Resolution"),
-            "upload_date": self.tr("Upload date"),
-            "download_date": self.tr("Download date"),
+            "upload_date": self.tr("Live date"),
             "video_id": self.tr("Video ID"),
             "channel": self.tr("Channel"),
         }
@@ -1463,7 +1460,7 @@ class SettingDialog(QDialog):
             return
         self.nameError.hide()
         sample = self._sample or self._fixedSample()
-        shown = preview_name(template, sample, self._openedAt)
+        shown = preview_name(template, sample)
         self.namePreview.setText(self.tr("Preview: {}").format(shown))
 
     def _nameProblemText(self, kind: str, found: str) -> str:

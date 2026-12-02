@@ -23,7 +23,6 @@ mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadVie
 import os
 import re
 from collections.abc import Iterator
-from datetime import datetime
 
 import pytest
 from PySide6.QtCore import QObject
@@ -196,7 +195,7 @@ class _Card:
         self.item.total_size = "595.34 MB"
         self.item.selections = tuple(selections)
         # 템플릿 "{title} {resolution}"으로 등록한 카드 — 파일 이름 "구간 시험 1080p"(#648)
-        fill_file_name(self.item, "{title} {resolution}", datetime(2026, 12, 2))
+        fill_file_name(self.item, "{title} {resolution}")
         self.transfer_seconds = TRANSFER_SECONDS  # 전송이 끝나기까지 시계가 가는 양
         self.fraction = 0.0  # 마지막으로 알린 전송의 진행
         self._started_at = _Clock.now  # 다운로드를 시작한 때의 시계

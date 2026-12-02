@@ -85,11 +85,10 @@ TAB_ORDER = {
         "favoriteDown",
         "favoriteRemove",
         "defaultResolution",
-        "fileNameTemplate",  # 입력 칸 → 넣기 칩 여섯(#648)
+        "fileNameTemplate",  # 입력 칸 → 넣기 칩 다섯(#648)
         "fileNameChip_title",
         "fileNameChip_resolution",
         "fileNameChip_upload_date",
-        "fileNameChip_download_date",
         "fileNameChip_video_id",
         "fileNameChip_channel",
     ],

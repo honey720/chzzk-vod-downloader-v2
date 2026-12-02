@@ -1,7 +1,6 @@
 """카드에서 꺼내는 파일명 템플릿 값 · 등록 때 채우는 파일 이름 · 해상도 따라가기 · 설정 값 · 헤드리스 (#648)."""
 
 import os
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -17,9 +16,6 @@ from app.viewmodels.name_template import (
 )
 from core.utils.paths import NameFields
 from tests.support.settings_db import write_settings
-
-NOW = datetime(2026, 12, 1, 20, 15, 59)
-
 
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 
@@ -39,7 +35,7 @@ def _item(
 def _filled(template: str = DEFAULT, **values: object) -> ContentItem:
     """그 템플릿으로 등록한 카드."""
     item = _item(**values)
-    fill_file_name(item, template, NOW)
+    fill_file_name(item, template)
     return item
 
 
@@ -49,14 +45,13 @@ def _pick(item: ContentItem, resolution: int) -> None:
 
 
 def test_fields_come_from_the_card() -> None:
-    """카드의 날짜 · URL 번호 · 채널명과 시각이 토큰 값이어야 한다.
+    """카드의 날짜 · URL 번호 · 채널명이 토큰 값이어야 한다.
 
-    2026-11-30 18:00:00 · video/1234567 · 「채널」 · 2026-12-01 20:15:59
-    -> 2026-11-30 · 2026-12-01 20-15 · 1234567 · 채널
+    2026-11-30 18:00:00 · video/1234567 · 「채널」
+    -> 2026-11-30 · 1234567 · 채널
     """
-    assert name_fields(_item(), NOW) == NameFields(
+    assert name_fields(_item()) == NameFields(
         upload_date="2026-11-30",
-        download_date="2026-12-01 20-15",
         video_id="1234567",
         channel="채널",
     )
@@ -68,7 +63,7 @@ def test_clip_id_is_the_video_id() -> None:
     www.chzzk.naver.com/clips/AbC12?x=1 -> "AbC12"
     """
     item = _item(url="https://www.chzzk.naver.com/clips/AbC12?x=1")
-    assert name_fields(item, NOW).video_id == "AbC12"
+    assert name_fields(item).video_id == "AbC12"
 
 
 @pytest.mark.parametrize("date", ["Unknown Date", "", None, "30.11.2026"])
@@ -77,7 +72,7 @@ def test_unknown_date_is_empty(date: object) -> None:
 
     "Unknown Date" · "" · None · 다른 꼴 -> ""
     """
-    assert name_fields(_item(date=date), NOW).upload_date == ""
+    assert name_fields(_item(date=date)).upload_date == ""
 
 
 @pytest.mark.parametrize("channel", ["Unknown Channel", "", None])
@@ -86,7 +81,7 @@ def test_unknown_channel_is_empty(channel: object) -> None:
 
     조회 기본값 "Unknown Channel" · "" · None -> ""
     """
-    assert name_fields(_item(channel=channel), NOW).channel == ""
+    assert name_fields(_item(channel=channel)).channel == ""
 
 
 def test_unrecognised_url_has_no_video_id() -> None:
@@ -94,7 +89,7 @@ def test_unrecognised_url_has_no_video_id() -> None:
 
     "https://example.com/1" -> ""
     """
-    assert name_fields(_item(url="https://example.com/1"), NOW).video_id == ""
+    assert name_fields(_item(url="https://example.com/1")).video_id == ""
 
 
 def test_preview_is_the_file_name_of_a_whole_download() -> None:
@@ -102,7 +97,7 @@ def test_preview_is_the_file_name_of_a_whole_download() -> None:
 
     "[{upload_date}] {channel} {title} {resolution}" -> "[2026-11-30] 채널 제목 1080p.mp4"
     """
-    shown = preview_name("[{upload_date}] {channel} {title} {resolution}", _item(), NOW)
+    shown = preview_name("[{upload_date}] {channel} {title} {resolution}", _item())
     assert shown == "[2026-11-30] 채널 제목 1080p.mp4"
 
 
@@ -122,15 +117,14 @@ def test_default_template_fills_id_channel_title_resolution(template: str) -> No
     ("template", "expected"),
     [
         ("[{upload_date}] {title}", "[2026-11-30] 제목"),
-        ("{title} {download_date}", "제목 2026-12-01 20-15"),
         ("{channel}", "채널"),
         ("{resolution} {title} {resolution}", "1080p 제목 1080p"),
     ],
 )
 def test_user_template_fills_the_name(template: str, expected: str) -> None:
-    """사용자 템플릿으로 등록하면 파일 이름이 그 템플릿을 등록한 때의 값으로 푼 것이어야 한다.
+    """사용자 템플릿으로 등록하면 파일 이름이 그 템플릿을 카드 값으로 푼 것이어야 한다.
 
-    등록 시각 2026-12-01 20:15:59 -> 위 표
+    위 표
     """
     assert _filled(template).file_name == expected
 
@@ -151,7 +145,7 @@ def test_unfilled_card_is_filled_with_the_default_template() -> None:
     """
     item = _item()
     assert item.file_name == ""
-    assert ensure_file_name(item, NOW) == "1234567 채널 제목 1080p"
+    assert ensure_file_name(item) == "1234567 채널 제목 1080p"
 
 
 # ================================================================ 해상도 따라가기

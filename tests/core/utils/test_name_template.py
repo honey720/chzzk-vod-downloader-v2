@@ -26,7 +26,6 @@ MAX_PATH_UNITS = 240  # 산출물 전체 경로 상한(UTF-16 단위) — SPEC �
 MAX_NAME_BYTES = 240  # 파일명 상한(UTF-8 바이트) — SPEC §9.1
 FIELDS = NameFields(
     upload_date="2026-11-30",
-    download_date="2026-12-01 20-15",
     video_id="1234567",
     channel="채널",
 )
@@ -75,7 +74,6 @@ def _assert_within_limits(name: str) -> None:
         ("{title}", "제목.mp4"),
         ("{resolution}", "1080p(원본).mp4"),
         ("{upload_date}", "2026-11-30.mp4"),
-        ("{download_date}", "2026-12-01 20-15.mp4"),
         ("{video_id}", "1234567.mp4"),
         ("{channel}", "채널.mp4"),
         ("[{upload_date}] {channel} - {title}", "[2026-11-30] 채널 - 제목.mp4"),
@@ -328,7 +326,7 @@ def test_cut_section_names_keep_their_numbers(reserved: list[str]) -> None:
     "template",
     [
         "{title} {resolution}",
-        "{title}{resolution}{upload_date}{download_date}{video_id}{channel}",
+        "{title}{resolution}{upload_date}{video_id}{channel}",
         "",
         "녹화",
         "{title",
@@ -354,7 +352,9 @@ def test_forbidden_character_is_a_problem(character: str) -> None:
     assert name_template_problem("{title}" + character) == ("characters", character)
 
 
-@pytest.mark.parametrize("token", ["{foo}", "{}", "{Title}", "{ title }", "{title:>3}", "{a/b}"])
+@pytest.mark.parametrize(
+    "token", ["{foo}", "{}", "{Title}", "{ title }", "{title:>3}", "{a/b}", "{download_date}"]
+)
 def test_unknown_token_is_a_problem(token: str) -> None:
     """모르는 {이름}이 있으면 그 글이 까닭이어야 한다.
 

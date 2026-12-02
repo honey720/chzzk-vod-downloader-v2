@@ -10,7 +10,6 @@
 """
 
 import re
-from datetime import datetime
 
 from app.system.settings import DEFAULT_FILE_NAME_TEMPLATE
 from app.viewmodels.data import ContentItem, resolution_text
@@ -51,16 +50,15 @@ _DATE_HEAD = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SPOT_MARK = ""
 
 
-def name_fields(item: ContentItem, now: datetime) -> NameFields:
+def name_fields(item: ContentItem) -> NameFields:
     """카드에서 템플릿 토큰 값을 꺼낸다 — 모르는 값은 빈 글이다.
 
-    Args:
-        now: {download_date}로 적을 시각(로컬) — 카드를 등록하는 때
+    {upload_date}는 카드 날짜(`live_open_date`)의 날짜 부분이다. 그 값은 조회 응답의 라이브 시작 시각
+    (`liveOpenDate`)이고, 다시 보기가 아닌 업로드 영상은 공개 시각(`publishDate`)이다(app/network.py).
     """
     date = _DATE_HEAD.match(str(item.live_open_date or ""))
     return NameFields(
         upload_date=date.group(0) if date else "",
-        download_date=now.strftime("%Y-%m-%d %H-%M"),
         video_id=extract_content_no(item.vod_url)[1] or "",
         channel=_known(item.channel_name),
     )
@@ -76,7 +74,7 @@ def effective_template(template: str) -> str:
     return template or DEFAULT_FILE_NAME_TEMPLATE
 
 
-def preview_name(template: str, item: ContentItem, now: datetime) -> str:
+def preview_name(template: str, item: ContentItem) -> str:
     """카드 하나를 그 템플릿으로 등록할 때의 파일 이름 — 길이를 맞추기 전 · 중복 표시 없음."""
     return (
         output_name(
@@ -84,20 +82,20 @@ def preview_name(template: str, item: ContentItem, now: datetime) -> str:
             item.resolution,
             item.resolution_tag,
             effective_template(template),
-            name_fields(item, now),
+            name_fields(item),
         )
         + ".mp4"
     )
 
 
-def fill_file_name(item: ContentItem, template: str, now: datetime) -> None:
+def fill_file_name(item: ContentItem, template: str) -> None:
     """등록할 때 카드의 파일 이름을 템플릿으로 채운다 — 해상도 글의 자리도 함께 적는다.
 
     카드를 목록에 넣기 전에 한 번 부른다. 해상도는 카드가 지금 든 값이다 — 뒤에 기본 해상도를 고르면
     `ContentItem.select_rep`가 이름 안의 해상도 글을 따라 바꾼다.
     """
     template = effective_template(template)
-    fields = name_fields(item, now)
+    fields = name_fields(item)
     shown = resolution_text(item.resolution, item.resolution_tag)
     name = output_name(item.title, item.resolution, item.resolution_tag, template, fields)
     # 해상도 자리에 표지를 넣어 푼 이름에서 자리를 센다 — 자리는 이름 끝에서 세므로 그 뒤에 있는 해상도
@@ -120,10 +118,10 @@ def fill_file_name(item: ContentItem, template: str, now: datetime) -> None:
         item.name_resolution, item.name_resolution_spots = shown, ()
 
 
-def ensure_file_name(item: ContentItem, now: datetime) -> str:
+def ensure_file_name(item: ContentItem) -> str:
     """카드의 파일 이름 — 아직 채우지 않은 카드(등록을 거치지 않고 만든 카드)는 기본 템플릿으로 채운다."""
     if not item.file_name:
-        fill_file_name(item, DEFAULT_FILE_NAME_TEMPLATE, now)
+        fill_file_name(item, DEFAULT_FILE_NAME_TEMPLATE)
     return item.file_name
 
 

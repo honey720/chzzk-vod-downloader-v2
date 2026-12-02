@@ -32,7 +32,6 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 from typing import Protocol
@@ -220,7 +219,7 @@ class DownloadViewModel(QObject):
             kept = [number for number in range(len(selections)) if number not in unfit]
             self._excluded = len(unfit)
             received = tuple(selections[number] for number in kept)
-            ensure_file_name(item, datetime.now())  # 이어받기 열쇠에 파일 이름이 든다
+            ensure_file_name(item)  # 이어받기 열쇠에 파일 이름이 든다
             self._resume_key = _resume_key(item)
             resume = _usable_resume(item, received)
             if resume is not None:
@@ -237,7 +236,7 @@ class DownloadViewModel(QObject):
                 # _1 · _3). 번호를 당기면 유저가 정한 순서와 파일 이름이 어긋난다
                 numbered = build_section_output_paths(
                     item.download_path,
-                    ensure_file_name(item, datetime.now()),
+                    ensure_file_name(item),
                     item.resolution,
                     len(selections),
                     AS_IS_TEMPLATE,
@@ -861,7 +860,7 @@ def _resume_for_edited_sections(
     # 새로 생긴 번호의 이름만 얻는다 — 배정은 예약까지 하므로 곧바로 풀고, 시작할 때 다시 예약한다
     numbered = build_section_output_paths(
         item.download_path,
-        ensure_file_name(item, datetime.now()),
+        ensure_file_name(item),
         item.resolution,
         len(selections),
         AS_IS_TEMPLATE,

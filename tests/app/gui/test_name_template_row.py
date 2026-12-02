@@ -5,7 +5,6 @@
 """
 
 import os
-import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -43,7 +42,7 @@ pytestmark = pytest.mark.os_window
 
 ATTACHED = 4  # 입력 칸 ↔ 칩 ↔ 미리 보기, 칩 사이(px) — SPEC §10.1
 COLUMNS = 3  # 칩 열 수
-TOKENS = ["title", "resolution", "upload_date", "download_date", "video_id", "channel"]
+TOKENS = ["title", "resolution", "upload_date", "video_id", "channel"]
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
@@ -100,6 +99,7 @@ def _click_chip(dialog: SettingDialog, token: str) -> None:
 def test_chips_share_one_width_and_the_edges_of_the_field(opened: Opener, extra: int) -> None:
     """넣기 칩이 3열 같은 폭이고 두 끝이 입력 칸과 같으며 사이가 4여야 한다.
 
+    칩 다섯(3 + 2)
     최소폭 + 0 · + 10 -> 열마다 왼쪽 끝 하나, 첫 열 왼쪽 = 칸 왼쪽, 끝 열 오른쪽 = 칸 오른쪽,
     폭 차 ≤ 1(나머지 px), 칸 ↔ 칩 · 칩 줄 사이 · 칩 열 사이 · 칩 ↔ 미리 보기 = 4
     """
@@ -111,12 +111,14 @@ def test_chips_share_one_width_and_the_edges_of_the_field(opened: Opener, extra:
     field = _rect(dialog.nameTemplate, box)
     chips = [_rect(dialog.nameChips[token], box) for token in TOKENS]
     first, second = chips[:COLUMNS], chips[COLUMNS:]
-    assert [c.left() for c in first] == [c.left() for c in second]
+    assert [c.left() for c in first[: len(second)]] == [c.left() for c in second]
     assert (first[0].left(), first[-1].right()) == (field.left(), field.right())
     widths = [c.width() for c in chips]
     assert max(widths) - min(widths) <= 1, widths
     for row in (first, second):
-        assert [b.left() - a.right() - 1 for a, b in zip(row, row[1:])] == [ATTACHED] * 2
+        assert [b.left() - a.right() - 1 for a, b in zip(row, row[1:])] == [ATTACHED] * (
+            len(row) - 1
+        )
     assert first[0].top() - field.bottom() - 1 == ATTACHED
     assert second[0].top() - first[0].bottom() - 1 == ATTACHED
     assert _rect(dialog.namePreview, box).top() - second[0].bottom() - 1 == ATTACHED
@@ -348,13 +350,10 @@ def test_error_bubble_closes_when_the_tab_changes(qtbot: QtBot, opened: Opener) 
 def test_preview_shows_the_fixed_sample_without_a_waiting_card(opened: Opener) -> None:
     """대기 카드가 없으면 미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
-    "{upload_date} {video_id} {resolution} {download_date}"
-    -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD HH-MM.mp4」
+    "{upload_date} {video_id} {resolution}" -> 「… 2026-01-01 1234567 1080p.mp4」
     """
-    dialog = opened("{upload_date} {video_id} {resolution} {download_date}")
-    assert re.search(
-        r"2026-01-01 1234567 1080p \d{4}-\d{2}-\d{2} \d{2}-\d{2}\.mp4$", dialog.namePreview.text()
-    )
+    dialog = opened("{upload_date} {video_id} {resolution}")
+    assert dialog.namePreview.text().endswith("2026-01-01 1234567 1080p.mp4")
 
 
 def test_preview_uses_the_first_waiting_card(

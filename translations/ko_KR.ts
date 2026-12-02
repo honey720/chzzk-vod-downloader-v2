@@ -703,12 +703,8 @@ Check your connection and cookies, then open this window again.</source>
         <translation>해상도</translation>
     </message>
     <message>
-        <source>Upload date</source>
-        <translation>업로드 시간</translation>
-    </message>
-    <message>
-        <source>Download date</source>
-        <translation>다운로드 시간</translation>
+        <source>Live date</source>
+        <translation>라이브 날짜</translation>
     </message>
     <message>
         <source>Video ID</source>

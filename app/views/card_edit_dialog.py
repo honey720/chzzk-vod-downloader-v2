@@ -19,7 +19,6 @@
 import copy
 import logging
 from collections.abc import Callable
-from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import (
@@ -108,7 +107,7 @@ class CardEditDialog(QDialog):
         self._heldHead = getattr(item, "section_head", None)
         self._path = item.download_path
         # 등록을 거치지 않아 이름이 빈 카드는 사본에만 기본 이름을 채운다 — 취소는 카드에 아무것도 쓰지 않는다
-        ensure_file_name(self._draft, datetime.now())
+        ensure_file_name(self._draft)
         # 파일명 칸 이름 안의 해상도 글과 그 자리 — 드롭다운을 바꿀 때마다 따라간다(#648)
         self._nameResolution = self._draft.name_resolution
         self._nameSpots = self._draft.name_resolution_spots

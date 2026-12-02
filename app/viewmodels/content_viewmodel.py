@@ -31,7 +31,6 @@ import os
 import tempfile
 import threading
 import time
-from datetime import datetime
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
@@ -368,7 +367,7 @@ class ContentViewModel(QObject):
         )
         item.preferred_resolution = preferred
         # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
-        fill_file_name(item, template or "", datetime.now())
+        fill_file_name(item, template or "")
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -637,7 +636,7 @@ class ContentViewModel(QObject):
             # 이미 있으면 " (n)"이 붙은 새 경로를 받는다 (#105)
             item.output_path = build_output_path(
                 item.download_path,
-                ensure_file_name(item, datetime.now()),
+                ensure_file_name(item),
                 item.resolution,
                 item.resolution_tag,
                 AS_IS_TEMPLATE,

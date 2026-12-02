@@ -704,12 +704,8 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Resolution</translation>
     </message>
     <message>
-        <source>Upload date</source>
-        <translation>Upload date</translation>
-    </message>
-    <message>
-        <source>Download date</source>
-        <translation>Download date</translation>
+        <source>Live date</source>
+        <translation>Live date</translation>
     </message>
     <message>
         <source>Video ID</source>

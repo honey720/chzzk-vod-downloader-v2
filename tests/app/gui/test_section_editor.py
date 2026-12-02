@@ -15,7 +15,6 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
@@ -178,7 +177,7 @@ def open_window(tmp_path, *items: ContentItem) -> VodDownloader:
 def register_name(item: ContentItem) -> None:
     """이름이 빈 카드에 템플릿 "{title} {resolution}"으로 파일 이름을 채운다 — 카드가 해상도를 고른 뒤에 부른다(#648)."""
     if not item.file_name:
-        fill_file_name(item, "{title} {resolution}", datetime(2026, 12, 2))
+        fill_file_name(item, "{title} {resolution}")
 
 
 def ask_section_editor(win: VodDownloader, item: ContentItem) -> None:
