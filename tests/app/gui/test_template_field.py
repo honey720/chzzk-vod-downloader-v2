@@ -174,6 +174,33 @@ def test_shift_arrow_selects_the_whole_token(qtbot: QtBot) -> None:
     assert field.cursorPosition() == 8
 
 
+def test_shift_arrow_back_releases_the_token(qtbot: QtBot) -> None:
+    """토큰 전체를 Shift+→로 고른 뒤 Shift+←를 치면 선택이 풀려야 한다.
+
+    "{title}" · 커서 0 · Shift+→ -> 선택 "{title}", Shift+← -> 선택 없음 · 커서 0
+    """
+    field = _field(qtbot, "{title}")
+    field.setCursorPosition(0)
+    _key(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert field.selectedText() == "{title}", "전제 — 토큰 전체를 골랐다"
+    _key(field, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+    assert (field.selectedText(), field.cursorPosition()) == ("", 0)
+
+
+def test_shift_arrow_back_shrinks_by_the_whole_token(qtbot: QtBot) -> None:
+    """글자와 토큰을 고른 뒤 Shift+←를 치면 토큰만 선택에서 빠져야 한다.
+
+    "a{title}b" · 커서 0 · Shift+→ 두 번 -> "a{title}", Shift+← -> "a" · 커서 1
+    """
+    field = _field(qtbot, "a{title}b")
+    field.setCursorPosition(0)
+    _key(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    _key(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert field.selectedText() == "a{title}", "전제 — 글자와 토큰을 골랐다"
+    _key(field, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+    assert (field.selectedText(), field.cursorPosition()) == ("a", 1)
+
+
 def test_double_click_word_inside_a_token_selects_the_token(qtbot: QtBot) -> None:
     """토큰 안 낱말을 선택하면 선택이 토큰 전체로 넓어져야 한다.
 

@@ -172,9 +172,41 @@ class TemplateField(TextField):
             self._snapping = False
         self._lastCursor = self.cursorPosition()
 
+    def _extendSelection(self, step: int) -> None:
+        """Shift+화살표로 선택의 커서 쪽 끝을 한 칸 옮긴다 — 토큰 안으로 들어가면 가던 쪽 끝까지 간다.
+
+        선택 넓힘(`_snapSelection`)은 두 끝을 토큰 밖으로 넓히므로, 반대 방향 키로 줄인 선택이 다시 토큰 전체로
+        돌아가 해제할 수 없었다. 커서 쪽 끝은 여기서 가던 쪽으로 맞춘다(#648).
+
+        Args:
+            step: -1(왼쪽) 또는 1(오른쪽)
+        """
+        start = self.selectionStart()
+        end = start + _units(self.selectedText())
+        cursor = self.cursorPosition()
+        anchor = end if cursor == start else start
+        target = min(max(cursor + step, 0), _units(self.text()))
+        span = self._spanAround(target)
+        if span is not None:
+            target = span[1] if step > 0 else span[0]
+        self._snapping = True
+        try:
+            self.setSelection(anchor, target - anchor)
+        finally:
+            self._snapping = False
+        self._lastCursor = self.cursorPosition()
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """토큰 바로 뒤 Backspace · 바로 앞 Delete는 토큰 전체를 지운다 — 실행 취소 한 번으로 돌아온다."""
         key = event.key()
+        if (
+            event.modifiers() == Qt.KeyboardModifier.ShiftModifier
+            and key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+            and self.hasSelectedText()
+        ):
+            self._extendSelection(-1 if key == Qt.Key.Key_Left else 1)
+            event.accept()
+            return
         plain = event.modifiers() in (
             Qt.KeyboardModifier.NoModifier,
             Qt.KeyboardModifier.KeypadModifier,
