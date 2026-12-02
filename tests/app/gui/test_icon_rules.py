@@ -256,6 +256,8 @@ def test_pick_mark_check_scales_the_status_line_width_with_its_diameter(
 _SYMBOL_BLOCKS = ((0x2190, 0x21FF), (0x2300, 0x23FF), (0x25A0, 0x25FF), (0x2700, 0x27BF))
 # 아이콘이 아니라 키 이름을 적는 글 — 구간 창 순서 바꾸기 안내의 macOS 키(⌥ = Option)
 _KEY_TEXTS = {"⌥↑↓"}
+# 아이콘이 아니라 글의 일부 — 파일명 칸 뒤 「 → 」는 「칸 글 대신 이 이름이 된다」를 읽히는 글(#701)
+_TEXT_MARKS = {" → "}
 
 
 def _symbolic(char: str) -> bool:
@@ -279,6 +281,7 @@ def _glyph_strings() -> list[str]:
                     len(text.strip()) <= 4
                     and any(_symbolic(c) for c in text)
                     and text not in _KEY_TEXTS
+                    and text not in _TEXT_MARKS
                 ):
                     found.append(f"{path.relative_to(REPO).as_posix()}:{node.lineno} {text!r}")
     return found
@@ -288,7 +291,7 @@ def test_no_icon_is_drawn_with_a_glyph_character() -> None:
     """앱 코드에 기호 글자로 아이콘을 그리는 짧은 문자열이 없어야 한다 — 아이콘은 icons.py의 선 그림이다.
 
     app/ 아래 파이썬 문자열 상수(f-string 조각 포함) 가운데 화살표 · 기술 기호 · 도형 · 딩벳 · 그림 문자가 든
-    4자 이하 -> 없음(키 이름 「⌥↑↓」 제외)
+    4자 이하 -> 없음(키 이름 「⌥↑↓」 · 파일명 칸 뒤 글 「 → 」 제외)
     """
     assert _glyph_strings() == []
 
