@@ -33,10 +33,18 @@ KNOWN_FACE, KNOWN_TEXT = "accent", "onAccent"
 UNKNOWN_FACE, UNKNOWN_TEXT = "stateFailed", "onAccent"
 
 
+def _units(text: str) -> int:
+    """글의 UTF-16 단위 수 — Qt의 커서 · 선택 · 서식 자리는 이 단위다(이모지 하나가 2)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def token_spans(text: str, known: Iterable[str]) -> list[tuple[int, int, bool]]:
-    """글 안 토큰의 (시작, 끝, 아는 토큰인지) — 끝은 닫는 중괄호 바로 뒤다."""
+    """글 안 토큰의 (시작, 끝, 아는 토큰인지) — 끝은 닫는 중괄호 바로 뒤다. 자리는 UTF-16 단위다."""
     names = set(known)
-    return [(m.start(), m.end(), m.group(1) in names) for m in _TOKEN.finditer(text)]
+    return [
+        (_units(text[: m.start()]), _units(text[: m.end()]), m.group(1) in names)
+        for m in _TOKEN.finditer(text)
+    ]
 
 
 class TemplateField(TextField):
@@ -142,14 +150,17 @@ class TemplateField(TextField):
         if self._snapping or not self.hasSelectedText():
             return
         low = self.selectionStart()
-        high = low + len(self.selectedText())
+        high = low + _units(self.selectedText())
         cursor_at_low = self.cursorPosition() == low
         for start, end, _known in self.tokenSpans():
             if start < low < end:
                 low = start
             if start < high < end:
                 high = end
-        if (low, high) == (self.selectionStart(), self.selectionStart() + len(self.selectedText())):
+        if (low, high) == (
+            self.selectionStart(),
+            self.selectionStart() + _units(self.selectedText()),
+        ):
             return
         self._snapping = True
         try:

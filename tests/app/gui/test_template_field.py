@@ -191,6 +191,18 @@ def test_backspace_after_a_token_removes_the_whole_token(qtbot: QtBot) -> None:
     assert field.text() == "a{title}b"
 
 
+def test_backspace_after_a_token_past_an_emoji_removes_the_whole_token(qtbot: QtBot) -> None:
+    """이모지 뒤의 토큰도 바로 뒤 Backspace에 토큰 전체가 지워져야 한다 — 자리는 UTF-16 단위다.
+
+    "😀{title}" · 커서 끝(UTF-16 9) · Backspace -> "😀"
+    """
+    field = _field(qtbot, "😀{title}")
+    field.end(False)
+    assert field.cursorPosition() == 9, "전제 — 이모지가 UTF-16 둘이다"
+    _key(field, Qt.Key.Key_Backspace)
+    assert field.text() == "😀"
+
+
 def test_delete_before_a_token_removes_the_whole_token(qtbot: QtBot) -> None:
     """토큰 바로 앞에서 Delete를 치면 토큰 전체가 지워져야 한다.
 
