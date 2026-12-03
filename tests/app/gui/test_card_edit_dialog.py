@@ -15,6 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QStyle
 
 import app.views.card_edit_dialog as dialog_mod
+import app.widgets.view as view_module
 from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
 from app.views.card_edit_dialog import CardEditDialog
 from app.views.mainWindow import VodDownloader
@@ -60,12 +61,21 @@ def _hover(card) -> None:
 
 
 def _open(win: VodDownloader, item: ContentItem) -> CardEditDialog:
-    """카드에 호버해 ✎를 실제로 눌러 편집 창을 연다."""
+    """카드에 호버해 ✎를 실제로 눌러 편집 창을 연다.
+
+    누르는 동안 앱의 포인터 밑 위젯을 그 카드로 둔다 — 합성 들어감과 맞춘다. 등록 뒤 늦게 온 조회 결과가 목록의
+    호버 다시 맞추기를 걸어 두면, 실제 포인터 밑(카드 밖)으로 호버가 꺼져 ✎가 숨는다(#648 macOS CI).
+    """
     card = win.listView.widgetFor(item)
-    _hover(card)
-    assert card.editButton.isVisible(), "전제: 호버한 대기 카드에 ✎가 보인다"
-    QTest.mouseClick(card.editButton, Qt.MouseButton.LeftButton)
-    _pump()
+    under_pointer = view_module.widget_under_pointer
+    view_module.widget_under_pointer = lambda: card
+    try:
+        _hover(card)
+        assert card.editButton.isVisible(), "전제: 호버한 대기 카드에 ✎가 보인다"
+        QTest.mouseClick(card.editButton, Qt.MouseButton.LeftButton)
+        _pump()
+    finally:
+        view_module.widget_under_pointer = under_pointer
     dialog = win._editDialog
     assert dialog is not None and dialog.isVisible(), "✎를 눌렀는데 편집 창이 열리지 않았다"
     return dialog
