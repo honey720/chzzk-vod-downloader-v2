@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence
+from PySide6.QtGui import QColor, QFontMetrics, QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QPushButton, QWidget
 from pytestqt.qtbot import QtBot
 
 import app.theme as theme
@@ -23,6 +23,8 @@ from app.views.dialog import TAB_KEYS, SettingDialog
 from app.views.mainWindow import VodDownloader
 from core.models.plan import TimeRange
 from core.utils.paths import release_output_paths
+from app.widgets import tip_bubble
+from tests.app.gui.card_helpers import bubble_text_for, send_enter
 from tests.app.gui.test_card_edit_dialog import _open as _open_edit
 from tests.app.gui.test_card_edit_dialog import _pick as _pick_edit
 from tests.app.gui.test_download_tab import (  # noqa: F401 — 픽스처는 이름으로 쓴다
@@ -37,6 +39,7 @@ from tests.app.gui.test_download_tab import (  # noqa: F401 — 픽스처는 이
 )
 from tests.app.gui.test_section_edit_resume import _Engine
 from tests.app.gui.test_section_editor import _make_item
+from tests.app.gui.test_dialog_tip_delay import _hide_bubble  # noqa: F401 — 픽스처
 from tests.app.gui.test_setting_check_rows import language  # noqa: F401 — 픽스처
 from tests.support.settings_db import read_rows, read_settings, write_settings
 
@@ -47,8 +50,10 @@ ATTACHED = 4  # 입력 칸 ↔ 칩 ↔ 미리 보기, 칩 사이(px) — SPEC §
 COLUMNS = 3  # 칩 열 수
 TOKENS = ["title", "resolution", "live_date", "added_date", "video_id", "channel"]
 DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
+SHORT = "{video_id}"  # 미리 보기가 어느 창 폭에서나 한 줄인 템플릿
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
+MAX_WINDOW = 584  # 설정 창 최대 폭(px) — 칸 560 + 바깥 여백 12 × 2(SPEC §10.1)
 LONG = "긴채널" * 60  # 카드 편집 창 기본 폭을 넘는 채널명
 # 언어 → 토큰 → (칩 글, 툴팁) — 오너 2026-12-03
 CHIP_NAMES = {
@@ -554,20 +559,154 @@ def test_preview_ignores_the_waiting_cards(
     assert "나" not in seen[0] and "다" not in seen[0]
 
 
-def test_long_preview_is_elided_in_the_middle(opened: Opener) -> None:
-    """미리 보기가 칸보다 길면 가운데가 말줄임되고 확장자가 보이며 창 최소폭이 그대로여야 한다.
+def _shown_lines(preview: QLabel) -> list[str]:
+    """미리 보기에 보이는 줄 목록 — 라벨이 실제로 그리는 글."""
+    return QLabel.text(preview).split("\n")
 
-    "W" × 100 -> 보이는 글 가운데 「…」, 끝 ".mp4", 최소폭 그대로
+
+def _line_height(preview: QLabel) -> int:
+    return QFontMetrics(preview.font()).lineSpacing()
+
+
+def _just_over(dialog: SettingDialog, unit: str, width: int) -> str:
+    """`unit`을 이어 붙여 미리 보기 전체 이름이 `width`를 처음 넘는 템플릿을 넣고 돌려준다."""
+    preview = dialog.namePreview
+    metrics = QFontMetrics(preview.font())
+    template = unit
+    while len(template) + len(unit) <= LIMIT:
+        dialog.nameTemplate.setText(template)
+        _pump()
+        if metrics.horizontalAdvance(preview.text()) > width:
+            return template
+        template += unit
+    raise AssertionError(f"전제 — {LIMIT}자 안에 폭 {width}을 넘는 이름이 없다")
+
+
+def _width_to(dialog: SettingDialog, width: int) -> None:
+    """창 폭을 바꾸고 실제 폭이 요청과 같은지 단언한다."""
+    dialog.resize(width, dialog.height())
+    _pump()
+    assert dialog.width() == width, f"전제 — 요청 폭 {width}, 실제 {dialog.width()}"
+
+
+def test_short_preview_is_one_line(opened: Opener) -> None:
+    """짧은 템플릿이면 미리 보기가 한 줄 · 잘리지 않음 · 툴팁 없음이어야 한다.
+
+    창 최소폭 · "{video_id}" -> 보이는 줄 하나 = 전체 글, 높이 한 줄, 툴팁 ""
+    """
+    dialog = opened(SHORT)
+    _width_to(dialog, dialog.minimumSizeHint().width())
+    preview = dialog.namePreview
+    assert preview.isVisible()
+    assert _shown_lines(preview) == [preview.text()]
+    assert preview.height() == _line_height(preview)
+    assert not preview.isElided() and preview.toolTip() == ""
+
+
+@pytest.mark.parametrize("unit", ["{title} ", "{video_id}"], ids=["spaces", "no-spaces"])
+def test_long_preview_wraps_and_shows_the_whole_name(opened: Opener, unit: str) -> None:
+    """한 줄을 넘는 미리 보기면 줄 바꿈으로 전체 이름이 보이고 행 높이가 줄 수만큼 늘어야 한다.
+
+    창 최소폭 · 이름이 한 줄을 처음 넘는 템플릿(「{title} 」 반복 · 띄어쓰기 없는 「{video_id}」 반복)
+    -> 보이는 줄 2 ~ 3, 줄을 이으면 전체 글, 잘리지 않음, 툴팁 "", 미리 보기 높이 = 줄 수 × 줄 높이,
+    템플릿 상자가 그만큼 높아짐, 창 최소폭 그대로
     """
     dialog = opened()
-    width = dialog.minimumSizeHint().width()
+    least = dialog.minimumSizeHint().width()
+    _width_to(dialog, least)
+    preview = dialog.namePreview
+    dialog.nameTemplate.setText(SHORT)
+    _pump()
+    assert len(_shown_lines(preview)) == 1, "전제 — 짧은 템플릿은 한 줄"
+    box_before = dialog.nameTemplateBox.height()
+    _just_over(dialog, unit, preview.width())
+    lines = _shown_lines(preview)
+    assert preview.isVisible()
+    assert 2 <= len(lines) <= 3, lines
+    assert "".join(lines) == preview.text()
+    if unit == "{video_id}":
+        assert " " not in preview.text().split(" ", 1)[1]
+    assert not preview.isElided() and preview.toolTip() == ""
+    assert preview.height() == len(lines) * _line_height(preview)
+    assert dialog.nameTemplateBox.height() - box_before == (len(lines) - 1) * _line_height(preview)
+    assert dialog.minimumSizeHint().width() == least
+
+
+@pytest.mark.usefixtures("_hide_bubble")
+def test_very_long_preview_elides_the_end_and_tips_the_whole_name(
+    qtbot: QtBot, opened: Opener
+) -> None:
+    """세 줄을 넘는 미리 보기면 셋째 줄 끝이 말줄임이고 머문 뒤 툴팁이 전체 이름이어야 한다.
+
+    창 최소폭 · "W" × 100 -> 세 줄, 셋째 줄 끝 「…」, 잘림, 툴팁 = 전체 글, 창 최소폭 그대로
+    미리 보기 들어감 -> 바로는 툴팁 없음 · 기다리는 위젯 = 미리 보기, 600ms 뒤 툴팁 글 = 전체 이름
+    """
+    dialog = opened()
+    least = dialog.minimumSizeHint().width()
+    _width_to(dialog, least)
     dialog.nameTemplate.setText("W" * LIMIT)
     _pump()
     preview = dialog.namePreview
-    assert preview.isVisible() and preview.isElided()
-    shown = super(type(preview), preview).text()
-    assert "…" in shown[1:-1] and shown.endswith("mp4")
-    assert dialog.minimumSizeHint().width() == width
+    metrics = QFontMetrics(preview.font())
+    assert metrics.horizontalAdvance(preview.text()) > 3 * preview.width(), "전제 — 세 줄을 넘는다"
+    lines = _shown_lines(preview)
+    assert preview.isVisible()
+    assert len(lines) == 3 and lines[-1].endswith("…")
+    assert preview.text().startswith("".join(lines)[:-1])
+    assert preview.isElided() and preview.toolTip() == preview.text()
+    assert preview.height() == 3 * _line_height(preview)
+    assert dialog.minimumSizeHint().width() == least
+    send_enter(preview)
+    assert bubble_text_for(preview) is None
+    assert tip_bubble.tip_filter().pending() is preview
+    qtbot.waitUntil(lambda: bubble_text_for(preview) == preview.text(), timeout=WAIT_MS)
+
+
+def test_preview_lines_follow_the_window_width(opened: Opener) -> None:
+    """창을 넓히고 좁히면 미리 보기 줄 수 · 높이가 폭에 맞춰 바뀌어야 한다.
+
+    창 최소폭에서 이름이 한 줄을 처음 넘는 템플릿("W" 반복) -> 두 줄, 창 최대 폭(584) -> 한 줄, 다시 최소폭 -> 두 줄,
+    높이는 늘 줄 수 × 줄 높이
+    """
+    dialog = opened()
+    least = dialog.minimumSizeHint().width()
+    _width_to(dialog, least)
+    preview = dialog.namePreview
+    _just_over(dialog, "W", preview.width())
+    assert len(_shown_lines(preview)) == 2, "전제 — 최소폭에서 두 줄"
+    _width_to(dialog, MAX_WINDOW)
+    metrics = QFontMetrics(preview.font())
+    assert metrics.horizontalAdvance(preview.text()) <= preview.width(), (
+        "전제 — 최대 폭에서 한 줄에 든다"
+    )
+    assert _shown_lines(preview) == [preview.text()]
+    assert preview.height() == _line_height(preview)
+    _width_to(dialog, least)
+    assert len(_shown_lines(preview)) == 2
+    assert preview.height() == 2 * _line_height(preview)
+
+
+def test_changing_the_template_redoes_the_lines_and_the_tip(opened: Opener) -> None:
+    """템플릿을 바꾸면 미리 보기 줄 수 · 잘림 · 툴팁이 새 이름으로 다시 맞춰져야 한다.
+
+    창 최소폭 · "W" × 100(세 줄 · 툴팁 있음) -> "{video_id}" -> 한 줄 · 툴팁 "" · 높이 한 줄
+    -> 다시 "W" × 100 -> 세 줄 · 툴팁 = 전체 글
+    """
+    dialog = opened()
+    _width_to(dialog, dialog.minimumSizeHint().width())
+    preview = dialog.namePreview
+    dialog.nameTemplate.setText("W" * LIMIT)
+    _pump()
+    assert preview.isElided(), "전제 — 잘림"
+    dialog.nameTemplate.setText(SHORT)
+    _pump()
+    assert _shown_lines(preview) == [preview.text()]
+    assert not preview.isElided() and preview.toolTip() == ""
+    assert preview.height() == _line_height(preview)
+    dialog.nameTemplate.setText("W" * LIMIT)
+    _pump()
+    assert len(_shown_lines(preview)) == 3
+    assert preview.toolTip() == preview.text()
 
 
 # ================================================================ 등록 때 채우는 이름 · 받는 이름

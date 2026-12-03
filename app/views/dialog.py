@@ -84,6 +84,7 @@ COLUMN_GAP = 16  # 라벨 열 ↔ 칸 열(px)
 GROUP_TOP = 24  # 둘째 묶음부터 머리글 위 여백(px) — 구분선 없이 묶음 경계가 보이는 거리
 ROWS_MAX_WIDTH = 560  # 행 칸 최대 폭(px, 띠 좌우 여백 제외) — 창 최대 폭 = 이 값 + 24(#673)
 # 560 안에 가장 넓을 칸 줄(템플릿 칩, en 542 추정)이 든다
+PREVIEW_MAX_LINES = 3  # 파일명 미리 보기 최대 줄 수 — 넘으면 마지막 줄 끝을 줄인다(#648)
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
 MIN_ROWS = 3  # 창 최소 높이에서 탭 쪽이 보이는 한 줄 행 수(#676)
 # 화면 · 고급 탭이 스크롤 없이 다 보인다
@@ -602,6 +603,8 @@ class SettingDialog(QDialog):
         clear_focus_on_blank(self, (_CheckText,))
         # 툴팁은 모두 말풍선으로 뜬다 — 카드 편집 창과 같다(#629). 지금은 버튼 툴팁만 있어 바로 뜬다
         install_tips(self)
+        # 잘린 미리 보기의 전체 이름은 카드 글처럼 머문 뒤에 뜬다(#610 · #648)
+        install_tips(self.namePreview, delayed=True, text=True)
         self._fitMaxWidth()  # 창 최대 폭 — 보일 때 · 레이아웃 요청마다 다시 맞춘다
 
     def setupUi(self, dialog: QDialog) -> None:
@@ -908,8 +911,9 @@ class SettingDialog(QDialog):
             chips.setColumnStretch(column, 1)
         self._chipWidth = _SameWidth(self, list(self.nameChips.values()), fixed=False)
         box.addLayout(chips)
+        # 긴 이름은 글자 단위로 줄 바꿈해 다 보이고, 그래도 넘치면 마지막 줄 끝을 줄이고 툴팁에 전체 이름(#648)
         self.namePreview = ElidingLabel(
-            self.nameTemplateBox, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
+            self.nameTemplateBox, tip_when_elided=True, max_lines=PREVIEW_MAX_LINES
         )
         self.namePreview.setObjectName("fileNamePreview")
         self.namePreview.setTextFormat(Qt.TextFormat.PlainText)
@@ -1437,7 +1441,7 @@ class SettingDialog(QDialog):
         """입력 칸의 템플릿으로 미리 보기를 다시 쓰고 오류를 켜고 끈다.
 
         오류면 칸이 오류 상태이고(`setInvalid` — 공용 칸의 오류 테두리. 모르는 토큰은 오류색 면도 있다)
-        등록 오류와 같은 툴팁이 뜨며 미리 보기는 빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
+        등록 오류와 같은 툴팁이 뜨며 미리 보기는 빈 줄 하나다. 미리 보기 줄 수가 바뀌면 행 높이가 따라 바뀐다.
         """
         template = self.nameTemplate.text()
         problem = name_template_problem(template)
