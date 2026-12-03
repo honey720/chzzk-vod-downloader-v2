@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QInputMethodEvent, QTextCharFormat
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from pytestqt.qtbot import QtBot
 
 import app.theme as theme
@@ -69,10 +69,16 @@ def _edge_x(field: TemplateField, position: int) -> int:
 
 
 def _x_has(field: TemplateField, x: int, color: str) -> bool:
-    """칸 그림의 x 세로 줄에 그 색 픽셀이 있는지 — 위아래 테두리(초점이면 accent)는 뺀다."""
+    """칸 그림의 x(위젯 좌표) 세로 줄에 그 색 픽셀이 있는지 — 위아래 테두리(초점이면 accent)는 뺀다.
+
+    그림은 기기 픽셀이라 위젯 좌표 · 테두리 폭을 배율만큼 늘려 읽는다(Retina 배율 2).
+    """
     image = field.grab().toImage()
+    ratio = image.devicePixelRatio()
+    edge = round(EDGE * ratio)
     target = QColor(color)
-    return any(image.pixelColor(x, y) == target for y in range(EDGE, image.height() - EDGE))
+    column = int(x * ratio)
+    return any(image.pixelColor(column, y) == target for y in range(edge, image.height() - edge))
 
 
 def _column_has(field: TemplateField, start: int, end: int, color: str) -> bool:
@@ -94,13 +100,14 @@ def _face(name: str) -> str:
 
 
 def _face_pixels(field: TemplateField, color: str) -> int:
-    """칸 그림 안에서 그 색 픽셀 수 — 위아래 테두리 줄은 뺀다."""
+    """칸 그림 안에서 그 색 픽셀 수 — 위아래 테두리 줄은 뺀다(기기 픽셀, 배율만큼 늘림)."""
     image = field.grab().toImage()
+    edge = round(EDGE * image.devicePixelRatio())
     target = QColor(color)
     return sum(
         image.pixelColor(x, y) == target
         for x in range(image.width())
-        for y in range(EDGE, image.height() - EDGE)
+        for y in range(edge, image.height() - edge)
     )
 
 
@@ -462,24 +469,55 @@ def test_composition_does_not_enter_the_undo_history(qtbot: QtBot) -> None:
     assert not field.isUndoAvailable()
 
 
-def test_focus_out_while_composing_keeps_painting(qtbot: QtBot) -> None:
-    """조합 중 초점을 잃은 뒤에 칸 글을 바꾸면 새 토큰이 칠해지고 옛 조합 글이 다시 나타나지 않아야 한다.
+def test_focus_out_while_composing_does_not_bring_back_the_composition(qtbot: QtBot) -> None:
+    """조합 중 초점이 다른 칸으로 가면 다시 칠해도 옛 조합 글이 칸에 그려지지 않아야 한다.
 
-    "{title}" 끝 조합 「ㄱ」 · 초점 나감 · setText("{channel}") -> text "{channel}", 0 ~ 9 accent 0.2 면
+    한 창에 칸 둘, 앞 칸 "{title}" 끝 조합 「ㄱ」 · 뒤 칸에 초점 -> 앞 칸 토큰 끝 + 3px 뒤 ~ 칸 끝에 text 색 픽셀 없음
+    """
+    window = QWidget()
+    qtbot.addWidget(window)
+    layout = QVBoxLayout(window)
+    field = TemplateField(KNOWN, window)
+    other = TemplateField(KNOWN, window)
+    layout.addWidget(field)
+    layout.addWidget(other)
+    window.resize(400, window.sizeHint().height())
+    window.show()
+    qtbot.waitExposed(window)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow, timeout=WAIT_MS)
+    field.setText("{title}")
+    field.setFocus()
+    qtbot.waitUntil(field.hasFocus, timeout=WAIT_MS)
+    field.setCursorPosition(7)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
+    right = _edge_x(field, 7)
+    _compose(field, "ㄱ")
+    other.setFocus()
+    qtbot.waitUntil(other.hasFocus, timeout=WAIT_MS)
+    for _ in range(4):
+        QApplication.processEvents()
+    ink = _token("text")
+    assert not any(_x_has(field, x, ink) for x in range(right + 3, field.width() - 4))
+
+
+def test_text_set_while_composing_drops_the_composition(qtbot: QtBot) -> None:
+    """조합 중 칸 글을 새로 넣으면(초점 나감 없음) 새 토큰이 칠해지고 옛 조합 글이 남지 않아야 한다.
+
+    "{title}" 끝 조합 「ㄱ」 · setText("{channel}") -> text · displayText "{channel}", 0 ~ 9 accent 0.2 면,
+    토큰 끝 + 3px 뒤 ~ 칸 끝에 text 색 픽셀 없음
     """
     field = _field(qtbot, "{title}")
-    other = TemplateField(KNOWN)
-    qtbot.addWidget(other)
-    other.show()
-    field.setFocus()
     field.setCursorPosition(7)
     _compose(field, "ㄱ")
-    field.clearFocus()
-    QApplication.processEvents()
     field.setText("{channel}")
+    for _ in range(4):
+        QApplication.processEvents()
+    assert field.text() == "{channel}" and field.displayText() == "{channel}"
     qtbot.waitUntil(lambda: _column_has(field, 0, 9, _face("accent")), timeout=WAIT_MS)
-    assert field.text() == "{channel}"
-    assert field.displayText() == "{channel}"
+    right = _edge_x(field, 9)
+    ink = _token("text")
+    assert not any(_x_has(field, x, ink) for x in range(right + 3, field.width() - 4))
 
 
 def test_chip_insert_is_one_undo_step(qtbot: QtBot) -> None:

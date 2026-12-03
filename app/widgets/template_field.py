@@ -63,6 +63,7 @@ class TemplateField(TextField):
         self._preedit = ""  # 입력기가 들고 있는 조합 글 — 칠할 때 그대로 다시 보낸다
         self._preeditAttributes: list[QInputMethodEvent.Attribute] = []  # 그 조합 글의 입력기 서식
         self._painting = False  # 칠하는 입력기 이벤트를 보내는 중이다
+        self._typing = False  # 입력기 이벤트를 넣는 중이다 — 그동안 바뀐 글은 입력기가 바꾼 것이다
         self._snapping = False  # 커서 · 선택을 토큰 끝으로 옮기는 중이다
         self._lastCursor = 0  # 마지막으로 본 커서 자리 — 화살표가 가던 쪽을 안다
         # 칠하기는 이벤트 루프로 미룬다 — 글을 바꾸는 처리(입력기 이벤트 포함) 도중에 입력기 이벤트를 보내지 않는다
@@ -70,7 +71,7 @@ class TemplateField(TextField):
         self._paintTimer.setSingleShot(True)
         self._paintTimer.setInterval(0)
         self._paintTimer.timeout.connect(self._paintTokens)
-        self.textChanged.connect(self._paintTimer.start)
+        self.textChanged.connect(self._onTextChanged)
         self.cursorPositionChanged.connect(self._snapCursor)
         self.selectionChanged.connect(self._snapSelection)
         # 스타일을 다시 입혀 changeEvent가 온다 — 칠하기 타이머를 만든 뒤에 부른다
@@ -114,9 +115,14 @@ class TemplateField(TextField):
         조합 글 · 입력기 서식을 기억해 칠할 때 그대로 다시 보낸다. 같은 조합 글을 다시 보내는 것은 글을 넣는
         입력이 아니라서 글 · 실행 취소 기록이 바뀌지 않는다.
         """
-        super().inputMethodEvent(event)
         if self._painting:
+            super().inputMethodEvent(event)
             return
+        self._typing = True
+        try:
+            super().inputMethodEvent(event)
+        finally:
+            self._typing = False
         self._preedit = event.preeditString()
         self._preeditAttributes = [
             QInputMethodEvent.Attribute(item.type, item.start, item.length, item.value)
@@ -129,8 +135,20 @@ class TemplateField(TextField):
         """초점을 잃으면 기억한 조합 글을 잊는다 — 입력기가 조합을 끝낸 뒤 옛 조합 글을 다시 보내지 않게."""
         super().focusOutEvent(event)
         if self._preedit:
-            self._preedit, self._preeditAttributes = "", []
+            self._forgetPreedit()
             self._paintTimer.start()
+
+    def _onTextChanged(self) -> None:
+        """글이 바뀌면 다시 칠한다 — 입력기 밖에서 바뀌었으면(setText · 실행 취소 등) 기억한 조합 글을 잊는다.
+
+        초점 나감이 오지 않는 채(창이 활성이 아님) 글이 바뀌어도 옛 조합 글을 다시 보내지 않는다.
+        """
+        if not self._typing and not self._painting:
+            self._forgetPreedit()
+        self._paintTimer.start()
+
+    def _forgetPreedit(self) -> None:
+        self._preedit, self._preeditAttributes = "", []
 
     def changeEvent(self, event: QEvent) -> None:
         """테마가 바뀌면(스타일 · 팔레트) 새 색으로 다시 칠한다."""
