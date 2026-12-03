@@ -174,11 +174,11 @@ def test_every_row_shares_one_icon_column_and_marked_rows_are_bold(window: VodDo
 
 
 def test_menu_windows_have_both_corner_flags(window: VodDownloader) -> None:
-    """저장 위치 · 정렬 · 좁은 폭 상태 필터 메뉴는 투명 바탕 속성과 프레임 없음 플래그를 둘 다 가져야 한다."""
+    """저장 위치 · 정렬 · 상태 필터 메뉴는 투명 바탕 속성과 프레임 없음 플래그를 둘 다 가져야 한다."""
     menus = [
         window.saveLocationButton.menuWidget,
         window.sortButton.menuWidget,
-        window.filterChipBar.dropMenu,
+        window.statusFilter.menuWidget,
     ]
     for menu in menus:
         assert isinstance(menu, ChoiceMenu)
@@ -425,8 +425,7 @@ def test_tip_rect_slides_into_the_screen_along_the_cross_axis() -> None:
 
 
 def test_bar_controls_are_bar_control_high(window: VodDownloader) -> None:
-    """메뉴바 · 헤더바 · 하단바의 컨트롤(버튼 · 드롭다운 · 정렬 · 칩 · 입력칸)은 모두 높이 32여야 한다."""
-    window.filterChipBar.setCompact(True)  # 좁은 폭 드롭다운도 잰다
+    """메뉴바 · 헤더바 · 하단바의 컨트롤(버튼 · 드롭다운 · 정렬 · 상태 필터 · 입력칸)은 모두 높이 32여야 한다."""
     for widget in window.barControls():
         assert widget.height() == theme.METRICS["barControl"], widget.objectName()
 
@@ -505,31 +504,27 @@ def test_pressing_a_drop_field_takes_the_focus_and_keeps_it_after_the_menu(
     assert not _close(_top_border(widget), tokens["accent"])
 
 
-@pytest.mark.parametrize("name", ["selectButton", "fetchButton", "chip"])
+@pytest.mark.parametrize("name", ["selectButton", "fetchButton", "statusFilter"])
 def test_pressing_a_bar_button_takes_the_focus_without_an_accent_border(
     window: VodDownloader, name: str
 ) -> None:
     """URL 칸에 초점이 있을 때 헤더바 버튼을 누르면 초점이 버튼으로 오고 테두리는 강조색이 아니어야 한다(#611).
 
-    창 폭 1200, URL 칸에 글을 넣고(「+」가 켜짐) Tab 초점 → 버튼(선택 · 「+」 · 둘째 상태 칩 — 접혔으면 상태
-    드롭다운) 가운데 합성 클릭(누름 동작은 끊음) -> 초점 = 버튼 · keyFocus 거짓 · 위 테두리 ≉ accent
+    창 폭 1200, URL 칸에 글을 넣고(「+」가 켜짐) Tab 초점 → 버튼(선택 · 「+」 · 상태 필터 선택 칸) 가운데
+    합성 클릭(누름 동작은 끊음 — 선택 칸은 메뉴를 열고 곧 닫는다) -> 초점 = 버튼 · keyFocus 거짓 · 위 테두리 ≉ accent
     """
     window.resize(1200, 600)
     window.urlInput.setText("https://chzzk.naver.com/video/1")
     _focus_url(window)
-    drop = window.filterChipBar.dropButton
-    if name != "chip":
-        widget = getattr(window, name)
-    elif window.filterChipBar.isCompact():
-        widget = drop  # 글꼴이 넓으면 칩이 상태 드롭다운으로 접힌다 — 그 드롭다운을 잰다
+    widget = getattr(window, name)
+    combo = widget is window.statusFilter
+    assert widget.isVisible(), "전제: 버튼이 보인다"
+    if combo:  # 선택 칸은 누름 연결이 없고 메뉴만 연다
         _close_popup_soon()
     else:
-        widget = list(window.filterChips.values())[1]
-    assert widget.isVisible(), "전제: 버튼이 보인다"
-    if widget is not drop:  # 드롭다운은 누름 연결이 없고 메뉴만 연다
-        widget.clicked.disconnect()  # 등록 · 선택 모드 · 칩 고르기는 이 테스트가 재는 것이 아니다
+        widget.clicked.disconnect()  # 등록 · 선택 모드는 이 테스트가 재는 것이 아니다
     _click_in_window(window, widget)
-    if widget is drop:
+    if combo:
         window.activateWindow()  # 메뉴가 닫힌 뒤 창 활성은 offscreen이 돌려주지 않는다
         _pump()
     assert QApplication.focusWidget() is widget
@@ -839,25 +834,6 @@ def test_the_selected_menu_has_bold_text_and_no_face(window: VodDownloader) -> N
     button = window.menuDownloadButton
     assert button.isChecked() and button.font().bold()
     assert _close(_pixel(button, 3, button.height() // 2), theme.current_tokens()["barBg"])
-
-
-def test_the_chosen_chip_has_the_bar_face_and_a_border_and_no_accent_fill(
-    window: VodDownloader,
-) -> None:
-    """고른 칩(전체)은 면 barSelected만(테두리 없음), 고르지 않은 칩(대기)은 면 · 테두리 없이 바 면이고 칩 줄에 강조색이 없어야 한다(#611)."""
-    tokens = theme.current_tokens()
-    window.resize(window.minimumWidth() + 900, 600)  # 칩 모양이 보이는 폭
-    _pump()
-    chosen, other = window.filterChips["all"], window.filterChips["waiting"]
-    assert chosen.isVisible() and other.isVisible(), "전제: 칩 모양"
-    assert chosen.isChecked() and not other.isChecked()
-    assert _close(_pixel(chosen, 3, chosen.height() // 2), tokens["barSelected"])
-    # 맨 윗줄은 면 가장자리의 안티에일리어싱이 바 면과 섞인다 — 위 가장자리는 안쪽 2px에서 본다(176t)
-    assert _close(_pixel(chosen, chosen.width() // 2, 2), tokens["barSelected"])
-    assert _close(_pixel(other, other.width() // 2, 0), tokens["barBg"])
-    assert _close(_pixel(other, 3, other.height() // 2), tokens["barBg"])
-    bar = window.filterChipBar
-    assert _inked(bar, bar.rect(), tokens["accent"]) == 0
 
 
 def test_the_settings_button_has_an_accessible_name(window: VodDownloader) -> None:

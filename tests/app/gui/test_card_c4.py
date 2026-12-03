@@ -2380,7 +2380,7 @@ class TestOuterMargin:
     ) -> None:
         """메뉴바 · 헤더바 두 줄 · 카드 썸네일 · 하단바의 왼쪽 끝이 한 선, 바 버튼 · 카드 3줄 오른쪽 끝이 한 선이어야 한다.
 
-        창 900, 카드 3장(스크롤바 없음) · 12장(스크롤바 보임) -> 왼쪽 끝(메뉴 첫 버튼 · URL 칸 · 칩 묶음 ·
+        창 900, 카드 3장(스크롤바 없음) · 12장(스크롤바 보임) -> 왼쪽 끝(메뉴 첫 버튼 · URL 칸 · 상태 필터 ·
         첫 카드 썸네일 · 하단바 속도 글)이 모두 같음, 오른쪽 끝(VOD 추가 · 선택 · 첫 카드 3줄 · 중지)이 모두 같음,
         왼쪽 여백 == 창 폭 − 오른쪽 끝(설계 §13 — 띠 행은 창 끝까지, 행 안 내용이 바 안 내용과 같은 선)
         """
@@ -2393,7 +2393,7 @@ class TestOuterMargin:
         lefts = {
             "메뉴": _left(window, window.menuDownloadButton),
             "URL": _left(window, window.urlInput),
-            "칩 묶음": _left(window, window.filterChipBar),  # 헤더바 2줄 — 폭에 따라 칩 · 드롭다운
+            "상태 필터": _left(window, window.statusFilter),  # 헤더바 2줄 첫 칸
             "카드 썸네일": _left(window, card.thumbnailLabel),
             "하단바": _left(window, window.footerMonitor),
         }

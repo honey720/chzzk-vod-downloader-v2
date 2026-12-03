@@ -207,11 +207,7 @@ class Scene:
             "footer.downloadButton": w.downloadButton,
             "footer.stopButton": w.stopButton,
         }
-        for (
-            key,
-            chip,
-        ) in w.filterChips.items():  # 헤더바 2줄 상태 칩(#495) — 고른 칩 · 실패 강조 포함
-            parts[f"header.chip[{key}]"] = chip
+        parts["header.statusFilter"] = w.statusFilter  # 헤더바 2줄 상태 필터(#495 · #710)
         for state in STATES:
             card = self.card(state)
             prefix = f"card[{state.name.lower()}]"

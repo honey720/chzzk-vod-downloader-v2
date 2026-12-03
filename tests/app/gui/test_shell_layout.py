@@ -198,10 +198,9 @@ def _independent_content_minimum(win: VodDownloader) -> int:
         + 2 * win.urlRowLayout.spacing()
     )
     second = (
-        _leaf_min(win.filterChipBar.dropButton)
-        + win.filterChipBar.layout().spacing()
-        + _leaf_min(win.filterChips["failed"])
-        + 2 * win.filterRowLayout.spacing()
+        _leaf_min(win.statusFilter)
+        + win.filterRowLayout.spacing()
+        + win.viewToolsLayout.spacing()
         + win.sortButton.sizeHint().height()
         + _leaf_min(win.selectButton)
     )
@@ -539,7 +538,7 @@ class TestWindowMinimumWidthHasAContentFloor:
                     win.urlInput,
                     win.saveLocationButton,
                     win.fetchButton,
-                    *win.filterChips.values(),
+                    win.statusFilter,
                     win.sortButton,
                     win.selectButton,
                 ),
@@ -627,11 +626,7 @@ class TestHorizontalScrollIsOnlyASafetyNet:
         # 읽고, 그보다 120px 좁게 놓는다
         narrow_goal = floor // 2
         _at_width(win, max(narrow_goal, os_floor))
-        is_narrow = (
-            win.saveLocationButton.isCompact()
-            and win.filterChipBar.isCompact()
-            and win.sortButton.isCompact()
-        )
+        is_narrow = win.saveLocationButton.isCompact() and win.sortButton.isCompact()
         if not is_narrow and os_floor > 1 and os_floor > narrow_goal:
             pytest.skip(
                 f"OS 최소 창 폭 {os_floor}px이 목표 {narrow_goal}px을 올려 "
