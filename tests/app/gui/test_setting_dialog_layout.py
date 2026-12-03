@@ -48,7 +48,7 @@ from tests.support.settings_db import write_settings
 #: 각 탭 쪽의 (라벨, 필드) 짝 — objectName. 도움말 버튼은 라벨 열에 홀로 있다.
 ROWS = {
     "generalPage": [  # 체크박스 행은 test_setting_check_rows가 잰다
-        ("languageLabel", "languageBox"),  # 선택 칸 + 다시 시작 안내 줄(#649)
+        ("languageLabel", "languageBox"),  # 안내 글 + 선택 칸 — 칸 열 전체(#649)
         ("themeLabel", "theme"),
         ("afterDownloadLabel", "afterDownload"),
     ],
@@ -71,7 +71,6 @@ ROWS = {
 LIST_LABELS = {"favoritesLabel"}
 #: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
 SMALL_FIELDS = {
-    "languageBox",
     "afterDownload",
     "defaultResolution",
     "theme",
@@ -81,7 +80,7 @@ SMALL_FIELDS = {
     "diagnosticsCopy",
 }
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
-TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox", "fileNameTemplateBox", "languageBox"}
+TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox", "fileNameTemplateBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
 TAB_ORDER = {
     "general": [

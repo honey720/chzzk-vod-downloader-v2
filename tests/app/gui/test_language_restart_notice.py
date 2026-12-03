@@ -1,4 +1,4 @@
-"""언어는 다음 실행부터 — 설정 창 언어 칸의 딸린 안내 줄과 저장 뒤 본 창의 한 번 알림 (#649).
+"""언어는 다음 실행부터 — 설정 창 언어 칸 왼쪽 안내 글과 저장 뒤 본 창의 한 번 알림 (#649).
 
 알림은 본 창의 설정 동작으로 연 실제 설정 창에서 저장 · 취소를 눌러 본다.
 """
@@ -13,6 +13,7 @@ from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
 from app.views.dialog import ATTACHED_GAP, SettingDialog
+import app.views.mainWindow as main_window_module
 from app.views.mainWindow import VodDownloader
 from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     make_window,
@@ -26,6 +27,7 @@ from tests.support.settings_db import read_settings, write_settings
 NOTICE_EN = "The language changes after you restart the app."  # 본 창 알림 원문
 RESTART_WORDS = ("restart", "다시 시작")  # 다시 시작 버튼이 있다면 글에 들 낱말
 FOCUS_WAIT_MS = 3000  # 창 활성 · 초점을 기다리는 한도(ms)
+SHORT_NOTICE_MS = 200  # 테스트에서 알림이 저절로 닫히는 시간(ms) — 5초를 기다리지 않는다
 
 
 @pytest.fixture
@@ -61,7 +63,7 @@ def _restart_buttons(root: QWidget) -> list[str]:
     return [text for text in texts if any(word in text.lower() for word in RESTART_WORDS)]
 
 
-# ============ 딸린 안내 줄 ============
+# ============ 안내 글 ============
 
 
 @pytest.mark.parametrize(
@@ -74,7 +76,7 @@ def test_language_note_reads_the_restart_text_in_the_ui_language(
     code: str,
     text: str,
 ) -> None:
-    """일반 탭 언어 칸 아래 안내 줄이 보이고 화면 언어로 다시 시작 안내를 적어야 한다.
+    """일반 탭 언어 칸 왼쪽 안내 줄이 보이고 화면 언어로 다시 시작 안내를 적어야 한다.
 
     ko · en 번역 -> 글 「다시 시작하면 적용됩니다」 · 「Takes effect after restart」
     """
@@ -85,13 +87,13 @@ def test_language_note_reads_the_restart_text_in_the_ui_language(
     assert dialog.languageNote.text() == text
 
 
-def test_language_note_hangs_below_the_combo_with_the_attached_gap(
+def test_language_note_sits_left_of_the_combo_on_the_same_line(
     styled: None,  # noqa: F811
     opened: Callable[[], SettingDialog],  # noqa: F811
 ) -> None:
-    """안내 줄은 언어 칸 바로 아래 ATTACHED_GAP 떨어지고 오른쪽 끝이 칸 오른쪽 끝과 같아야 한다.
+    """안내 줄은 언어 칸과 같은 줄에서 칸 바로 왼쪽 ATTACHED_GAP 떨어지고 세로 가운데가 같아야 한다.
 
-    앱 스타일 · QSS(다크) -> 언어 칸 아래 끝 + 4 = 안내 줄 위 끝, 두 오른쪽 끝 x 같음
+    앱 스타일 · QSS(다크), 일반 탭 -> 안내 오른쪽 끝 + 1 + 4 = 칸 왼쪽 끝, 두 세로 가운데 y 같음, 글 오른쪽 정렬
     """
     dialog = opened()
     dialog.showTab(0)
@@ -100,11 +102,32 @@ def test_language_note_hangs_below_the_combo_with_the_attached_gap(
     page = dialog.pages
     comboRect = combo.geometry().translated(combo.parentWidget().mapTo(page, QPoint(0, 0)))
     noteRect = note.geometry().translated(note.parentWidget().mapTo(page, QPoint(0, 0)))
-    assert noteRect.top() - (comboRect.bottom() + 1) == ATTACHED_GAP
-    assert noteRect.right() == comboRect.right()
+    assert comboRect.left() - (noteRect.right() + 1) == ATTACHED_GAP
+    assert noteRect.center().y() == comboRect.center().y()
+    assert note.alignment() & Qt.AlignmentFlag.AlignRight
 
 
-# ============ 저장 뒤 알림 ============
+def test_language_note_elides_with_a_full_tooltip_when_short_of_room(
+    opened: Callable[[], SettingDialog],  # noqa: F811
+    qtbot: QtBot,
+) -> None:
+    """안내 줄 자리가 글보다 좁으면 말줄임 · 전체 글 툴팁이고, 넉넉하면 다 보이고 툴팁이 없어야 한다.
+
+    언어 행 칸 폭 = 선택 칸 + 4 + 글 폭 // 2 -> 잘림 · 툴팁 = 전체 글,
+    칸 폭 = 선택 칸 + 4 + 글 폭 + 8 -> 안 잘림 · 툴팁 ""
+    """
+    dialog = opened()
+    dialog.showTab(0)
+    box, combo, note = dialog.languageBox, dialog.language, dialog.languageNote
+    assert note.isVisible()
+    full = note.text()
+    text_width = note.fontMetrics().horizontalAdvance(full)
+    box.setFixedWidth(combo.width() + ATTACHED_GAP + text_width // 2)
+    qtbot.waitUntil(lambda: note.isElided())
+    assert note.isVisible() and note.toolTip() == full
+    box.setFixedWidth(combo.width() + ATTACHED_GAP + text_width + 8)
+    qtbot.waitUntil(lambda: not note.isElided())
+    assert note.isVisible() and note.toolTip() == ""
 
 
 def test_saving_a_changed_language_shows_the_notice_once(
@@ -129,6 +152,31 @@ def test_saving_a_changed_language_shows_the_notice_once(
     bubble = window.languageNotice.bubble()
     settings_bottom = window.settingsButton.mapTo(window, QPoint(0, window.settingsButton.height()))
     assert bubble.geometry().top() >= settings_bottom.y()  # 설정 버튼 아래로
+
+
+def test_notice_closes_by_itself_after_the_timeout_and_register_error_stays(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """알림은 정한 시간이 지나면 저절로 닫히고, 같은 동안 띄운 등록 오류 말풍선은 남아야 한다.
+
+    LANGUAGE_NOTICE_MS = 200 · 등록 오류를 띄우고 언어 바꿔 저장 -> 알림 보임 → 닫힘(조건 대기), 등록 오류 여전히 보임
+    """
+    monkeypatch.setattr(main_window_module, "LANGUAGE_NOTICE_MS", SHORT_NOTICE_MS)
+    write_settings({"language": "en_US"})
+    window = make_window()
+    window.registerError.show("error")
+
+    def act(dialog: SettingDialog) -> None:
+        _pick_other_language(dialog)
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert window.languageNotice.isShowing(), "전제: 알림이 떴다"
+    qtbot.waitUntil(lambda: not window.languageNotice.isShowing(), timeout=FOCUS_WAIT_MS)
+    assert not window.languageNotice.hasError()
+    assert window.registerError.isShowing()
 
 
 def test_saving_without_a_language_change_shows_no_notice(

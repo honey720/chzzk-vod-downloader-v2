@@ -68,6 +68,7 @@ logger = logging.getLogger(__name__)
 FRAME_RETRY_MS = 50  # 표시 뒤 프레임 여백을 다시 보는 간격(ms) — X11 창 관리자는 테두리를 표시 뒤 비동기로 붙인다 (#487)
 FRAME_RETRIES = 10  # 그만큼(약 0.5초) 기다려도 여백이 없으면 그만둔다 — 창 관리자가 없는 X 서버 등
 MONITOR_INTERVAL_MS = 1000  # 하단바 모니터링을 고치는 간격(ms) — 설계 §2 「1초마다」 (#504)
+LANGUAGE_NOTICE_MS = 5000  # 언어 다시 시작 알림이 저절로 닫히기까지(ms) — 오너 실기(#649)
 # 설정 창 단축키 — Ctrl+,(macOS는 Qt가 Cmd+,로 읽고 그린다, #611). 툴팁도 이 값을 그 OS의 표기로 적는다
 SETTINGS_KEYS = "Ctrl+,"
 URL_MIN_WIDTH = (
@@ -417,8 +418,10 @@ class VodDownloader(QMainWindow):
         # 조회 중 상태가 보인다
         self.registerError = ErrorTip(self.urlInput)
         # 언어를 바꿔 저장하면 설정 버튼 아래 툴팁 색 말풍선으로 한 번 알린다 — 언어는 다음 실행부터다(#649).
-        # 다시 시작 버튼은 두지 않는다 — 카드 목록이 실행 사이에 남지 않는다
-        self.languageNotice = ErrorTip(self.settingsButton, tone="tip", once=True)
+        # 다시 시작 버튼은 두지 않는다 — 카드 목록이 실행 사이에 남지 않는다. 5초 뒤 저절로 닫힌다(#649 오너 실기)
+        self.languageNotice = ErrorTip(
+            self.settingsButton, tone="tip", once=True, timeout_ms=LANGUAGE_NOTICE_MS
+        )
 
         # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 칩(무엇을 볼지), 오른쪽 묶음 = 정렬 · 선택(어떻게 볼지).
         # 칩 폭은 지금 글에 맞고, 정렬 버튼은 고정 폭(가장 긴 정렬 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
@@ -1470,7 +1473,7 @@ class VodDownloader(QMainWindow):
     def showLanguageNotice(self) -> None:
         """언어는 다시 시작하면 바뀐다고 설정 버튼 아래 말풍선으로 한 번 알린다 (#649).
 
-        다른 곳을 누르거나 Esc면 닫히고 다시 뜨지 않는다.
+        `LANGUAGE_NOTICE_MS` 뒤 저절로 닫힌다. 그 전에 다른 곳을 누르거나 Esc면 바로 닫힌다. 닫히면 다시 뜨지 않는다.
         """
         self.languageNotice.show(self.tr("The language changes after you restart the app."))
 
