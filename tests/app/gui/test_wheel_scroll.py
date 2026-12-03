@@ -182,7 +182,7 @@ def test_touchpad_pixels_during_a_slide_to_the_end_stop_the_slide_and_move_from_
     """맨 끝으로 굴러가는 중에 아래로 온 pixelDelta는 굴리기를 멈추고 지금 자리에서 움직여야 한다.
 
     애니메이션 5000ms · 다운로드 탭 · 아래로 50칸 -> 목표 맨 끝 · 굴리는 중, pixelDelta −7 -> 굴리지 않음 ·
-    값이 0보다 크고 맨 끝보다 작음 · 그 뒤 값 그대로
+    값 = 보내기 직전 값 + 7 · 그 뒤 값 그대로
     """
     animation_ms(LONG_ANIMATION_MS)
     dialog = _tall_download_page(opened)
@@ -191,12 +191,12 @@ def test_touchpad_pixels_during_a_slide_to_the_end_stop_the_slide_and_move_from_
     _page_wheel(dialog, "download", -50 * NOTCH)
     qtbot.waitUntil(lambda: bar.value() > 0, timeout=SETTLE_MS)
     assert page.scroller.isAnimating() and page.scroller.target() == bar.maximum(), "전제"
+    before = bar.value()
     _page_wheel(dialog, "download", -21, pixels=-7)
     assert not page.scroller.isAnimating()
-    stopped_at = bar.value()
-    assert 0 < stopped_at < bar.maximum()
+    assert bar.value() == before + 7
     qtbot.wait(ANIMATION_MS)
-    assert bar.value() == stopped_at
+    assert bar.value() == before + 7
 
 
 def test_a_high_resolution_wheel_moves_its_share_of_an_option_row(
