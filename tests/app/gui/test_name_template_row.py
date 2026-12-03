@@ -109,6 +109,16 @@ def _save(dialog: SettingDialog) -> QPushButton:
     return dialog.dialogButtonBox.button(QDialogButtonBox.StandardButton.Save)
 
 
+def _edge(field: QWidget) -> QColor:
+    """칸 왼쪽 끝 가운데 픽셀 — 테두리 색."""
+    image = field.grab().toImage()
+    return image.pixelColor(0, image.height() // 2)
+
+
+def _failed() -> QColor:
+    return QColor(theme.current_tokens()["stateFailed"])
+
+
 def _click_chip(dialog: SettingDialog, token: str) -> None:
     QTest.mouseClick(dialog.nameChips[token], Qt.MouseButton.LeftButton)
     _pump()
@@ -294,16 +304,16 @@ def test_field_takes_at_most_a_hundred_characters(opened: Opener) -> None:
 def test_invalid_template_turns_the_field_red_and_save_off(
     qtbot: QtBot, opened: Opener, template: str
 ) -> None:
-    """쓸 수 없는 템플릿이면 오류 글이 뜨고 저장이 꺼지며 미리 보기가 비고 테두리는 평소 색이어야 한다.
+    """쓸 수 없는 템플릿이면 오류 글이 뜨고 저장이 꺼지며 미리 보기가 비고 초점이 있어도 테두리가 오류색이어야 한다.
 
-    금지 문자 · 모르는 토큰 · 제어 문자 -> invalid 참, 테두리 ≠ stateFailed(초점 테두리 accent 그대로),
+    금지 문자 · 모르는 토큰 · 제어 문자, 칸에 초점 -> invalid 참, 테두리 = stateFailed(focus ring 색 아님),
     툴팁 글 있음, 저장 꺼짐, 미리 보기 ""
     """
     dialog = opened()
     dialog.nameTemplate.setFocus()
     _pump()
-    image = dialog.nameTemplate.grab().toImage()
-    normal = image.pixelColor(0, image.height() // 2)
+    assert dialog.nameTemplate.hasFocus(), "전제 — 칸에 초점"
+    assert _edge(dialog.nameTemplate) != _failed(), "전제 — focus ring은 오류색이 아니다"
     dialog.nameTemplate.setText(template)
     qtbot.waitUntil(dialog.nameError.isShowing, timeout=WAIT_MS)
     assert dialog.nameError.text()
@@ -311,10 +321,42 @@ def test_invalid_template_turns_the_field_red_and_save_off(
     assert dialog.isDirty()
     assert dialog.namePreview.text() == ""
     assert dialog.nameTemplate.isInvalid()
-    image = dialog.nameTemplate.grab().toImage()
-    edge = image.pixelColor(0, image.height() // 2)
-    assert edge == normal
-    assert edge != QColor(theme.current_tokens()["stateFailed"])
+    assert dialog.nameTemplate.hasFocus()
+    assert _edge(dialog.nameTemplate) == _failed()
+
+
+def test_unknown_token_edge_is_red_without_focus(qtbot: QtBot, opened: Opener) -> None:
+    """초점이 없는 템플릿 칸에 모르는 토큰이 있으면 테두리가 오류색이어야 한다.
+
+    초점은 기본 해상도 칸, "{titl}" -> 템플릿 칸 초점 없음, 테두리 = stateFailed
+    """
+    dialog = opened()
+    dialog.defaultResolution.setFocus()
+    _pump()
+    assert not dialog.nameTemplate.hasFocus(), "전제 — 초점이 다른 칸"
+    assert _edge(dialog.nameTemplate) != _failed(), "전제 — 평소 테두리는 오류색이 아니다"
+    dialog.nameTemplate.setText("{titl}")
+    qtbot.waitUntil(dialog.nameError.isShowing, timeout=WAIT_MS)
+    assert not dialog.nameTemplate.hasFocus()
+    assert _edge(dialog.nameTemplate) == _failed()
+
+
+def test_fixing_the_token_brings_back_the_focus_edge(qtbot: QtBot, opened: Opener) -> None:
+    """초점이 있는 칸에서 모르는 토큰을 고치면 테두리가 바로 평소 focus ring으로 돌아와야 한다.
+
+    focus ring 색 기록 → "{titl}"(오류색) → "{title}" -> 테두리 = 기록한 focus ring 색
+    """
+    dialog = opened()
+    dialog.nameTemplate.setFocus()
+    _pump()
+    focused = _edge(dialog.nameTemplate)
+    dialog.nameTemplate.setText("{titl}")
+    qtbot.waitUntil(dialog.nameError.isShowing, timeout=WAIT_MS)
+    assert _edge(dialog.nameTemplate) == _failed(), "전제 — 오류색"
+    dialog.nameTemplate.setText("{title}")
+    _pump()
+    assert dialog.nameTemplate.hasFocus()
+    assert _edge(dialog.nameTemplate) == focused
 
 
 def test_fixing_the_template_clears_the_error(qtbot: QtBot, opened: Opener) -> None:
@@ -442,15 +484,50 @@ def test_error_bubble_closes_when_the_tab_changes(qtbot: QtBot, opened: Opener) 
 # ================================================================ 미리 보기
 
 
-def test_preview_shows_the_fixed_sample(opened: Opener) -> None:
-    """미리 보기가 고정 견본으로 푼 이름이어야 한다.
+@pytest.mark.parametrize(
+    ("today", "live"),
+    [
+        (date(2026, 12, 3), "2026-12-01"),
+        (date(2026, 3, 1), "2026-02-27"),  # 달 · 2월 끝을 넘는다
+        (date(2027, 1, 1), "2026-12-30"),  # 해를 넘는다
+    ],
+    ids=str,
+)
+def test_preview_shows_the_sample_dates_and_numbers(
+    opened: Opener, monkeypatch: pytest.MonkeyPatch, today: date, live: str
+) -> None:
+    """미리 보기의 라이브 날짜가 오늘 − 2일, 추가한 날짜가 오늘, 영상 ID · 해상도가 견본 값이어야 한다.
 
-    "{live_date} {video_id} {resolution} {added_date}"
-    -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD.mp4」(추가한 날짜는 오늘)
+    오늘 고정, "{live_date} {video_id} {resolution} {added_date}"
+    -> 「{live} 10482937 1080p {today}.mp4」
     """
+    monkeypatch.setattr("app.views.dialog.date", _Day)
+    monkeypatch.setattr(_Day, "current", today)
     dialog = opened("{live_date} {video_id} {resolution} {added_date}")
-    today = date.today().isoformat()
-    assert dialog.namePreview.text().endswith(f"2026-01-01 1234567 1080p {today}.mp4")
+    expected = f"{live} 10482937 1080p {today.isoformat()}.mp4"
+    assert dialog.namePreview.text().endswith(expected)
+
+
+# 언어 → 미리 보기 "{channel} - {title}"의 이름(오너 2026-12-03)
+SAMPLE_NAMES = {
+    "ko_KR": "하루방송 - 주말 저녁 게임 방송 다시보기.mp4",
+    "en_US": "DailyStream - Weekend evening gaming stream.mp4",
+}
+
+
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
+def test_preview_shows_the_sample_channel_and_title(
+    opened: Opener,
+    language: Callable[[str], None],  # noqa: F811
+    code: str,
+) -> None:
+    """미리 보기의 채널 · 제목이 화면 언어의 견본 값이어야 한다.
+
+    ko_KR · en_US, "{channel} - {title}" -> SAMPLE_NAMES 표
+    """
+    language(code)
+    dialog = opened("{channel} - {title}")
+    assert dialog.namePreview.text().endswith(SAMPLE_NAMES[code])
 
 
 def test_preview_ignores_the_waiting_cards(
@@ -460,22 +537,20 @@ def test_preview_ignores_the_waiting_cards(
     """목록에 대기 카드가 있어도 미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
     대기 「나」 · 대기 「다」(채널 「채널」), "{channel}_{title}"로 바꿈
-    -> 미리 보기에 「나」 · 「다」 없음, 「{고정 채널}_{고정 제목}.mp4」
+    -> 미리 보기에 「나」 · 「다」 없음, 「DailyStream_Weekend evening gaming stream.mp4」
     """
     win = open_window()
     for title in ("나", "다"):
         win.contentManager.model.addItem(_make_item(str(tmp_path), title=title))
     _pump()
     seen: list[str] = []
-    fixed: list[str] = []
 
     def change(dialog: SettingDialog) -> None:
         dialog.nameTemplate.setText("{channel}_{title}")
         seen.append(dialog.namePreview.text())
-        fixed.append(f"{dialog.tr('Channel')}_{dialog.tr('Video title')}.mp4")
 
     _in_settings(win, change, button="cancel")
-    assert seen[0].endswith(fixed[0])
+    assert seen[0].endswith("DailyStream_Weekend evening gaming stream.mp4")
     assert "나" not in seen[0] and "다" not in seen[0]
 
 
@@ -501,12 +576,12 @@ def test_long_preview_is_elided_in_the_middle(opened: Opener) -> None:
 def test_empty_template_shows_the_default_in_the_field_and_preview(opened: Opener) -> None:
     """빈 템플릿을 저장해 두었으면 칸 · 미리 보기가 기본 템플릿이어야 하고, 비운 칸은 흐린 글로 기본 템플릿을 보여야 한다.
 
-    저장된 "" -> 칸 "{video_id} {channel} {title} {resolution}" · 미리 보기 「1234567 Channel Video title 1080p.mp4」,
+    저장된 "" -> 칸 "{video_id} {channel} {title} {resolution}" · 미리 보기 「10482937 DailyStream Weekend evening gaming stream 1080p.mp4」,
     칸 비움 -> 흐린 글 = 기본 템플릿 · 미리 보기 같음
     """
     dialog = opened("")
     assert dialog.nameTemplate.text() == DEFAULT
-    expected = "1234567 Channel Video title 1080p.mp4"
+    expected = "10482937 DailyStream Weekend evening gaming stream 1080p.mp4"
     assert dialog.namePreview.text().endswith(expected)
     dialog.nameTemplate.clear()
     assert dialog.nameTemplate.placeholderText() == DEFAULT

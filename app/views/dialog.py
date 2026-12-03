@@ -2,6 +2,7 @@
 
 import sys
 from collections.abc import Callable
+from datetime import date, timedelta
 
 import app.theme as theme
 from app.system import settings
@@ -106,11 +107,12 @@ DISPLAY_KEYS = (
     card_display.STATE_TINT_KEY,
 )
 CHIP_COLUMNS = 3  # 파일명 템플릿 넣기 칩의 열 수(#648)
-# 파일명 템플릿 미리 보기의 고정 견본 값 — 제목 · 채널명은 화면 언어를 따라 따로 넣는다. 목록의 카드는 쓰지
-# 않는다(오너 실기, #648)
-SAMPLE_URL = "https://chzzk.naver.com/video/1234567"
-SAMPLE_DATE = "2026-01-01 00:00:00"
-SAMPLE_RESOLUTION = 1080
+# 파일명 템플릿 미리 보기의 견본 값 — 제목 · 채널명은 화면 언어를 따라 `_fixedSample`이 넣는다. 목록의 카드는
+# 쓰지 않는다(오너 실기, #648). 실제 채널 · 사람 이름은 쓰지 않는다(오너 2026-12-03)
+SAMPLE_URL = "https://chzzk.naver.com/video/10482937"  # {video_id} 10482937
+SAMPLE_RESOLUTION = 1080  # {resolution} 1080p
+SAMPLE_LIVE_DAYS_AGO = 2  # {live_date} — 오늘에서 이만큼 앞 날(일)
+SAMPLE_LIVE_TIME = "20:00:00"  # 라이브 시작 시각 — 카드 날짜 꼴만 맞춘다({live_date}는 날짜만)
 CLOSE_SAVE = "save"  # 닫기 확인 — 저장하고 닫는다
 CLOSE_DISCARD = "discard"  # 닫기 확인 — 저장하지 않고 닫는다
 CLOSE_BACK = "back"  # 닫기 확인 — 닫지 않고 설정 창으로 돌아간다(기본 · Esc)
@@ -1434,7 +1436,7 @@ class SettingDialog(QDialog):
     def _refreshNameTemplate(self) -> None:
         """입력 칸의 템플릿으로 미리 보기를 다시 쓰고 오류를 켜고 끈다.
 
-        오류면 칸이 오류 상태이고(`setInvalid` — 템플릿 칸은 테두리를 칠하지 않는다. 모르는 토큰은 오류색 면이다)
+        오류면 칸이 오류 상태이고(`setInvalid` — 공용 칸의 오류 테두리. 모르는 토큰은 오류색 면도 있다)
         등록 오류와 같은 툴팁이 뜨며 미리 보기는 빈 줄이다 — 줄 높이는 그대로라 아래 배치가 움직이지 않는다.
         """
         template = self.nameTemplate.text()
@@ -1446,7 +1448,8 @@ class SettingDialog(QDialog):
             self.nameError.show(self._nameProblemText(*problem))
             return
         self.nameError.hide()
-        shown = preview_name(template, self._fixedSample())
+        today = date.today()
+        shown = preview_name(template, self._fixedSample(today), today)
         self.namePreview.setText(self.tr("Preview: {}").format(shown))
 
     def _nameProblemText(self, kind: str, found: str) -> str:
@@ -1457,12 +1460,17 @@ class SettingDialog(QDialog):
             return self.tr("The template is too long.")
         return self.tr("These characters can't be used in a file name: \\ / : * ? \" < > |")
 
-    def _fixedSample(self) -> ContentItem:
-        """미리 보기에 쓰는 고정 견본 카드 — 추가한 날짜는 오늘이다(지금 추가하면 적힐 날)."""
+    def _fixedSample(self, today: date) -> ContentItem:
+        """미리 보기에 쓰는 견본 카드 — 제목 · 채널명은 화면 언어의 견본 글이다.
+
+        나머지 견본 값은 모듈 머리의 `SAMPLE_*`다. 라이브 날짜는 `today`에서 `SAMPLE_LIVE_DAYS_AGO`일 앞이고,
+        추가한 날짜는 미리 보기가 넘기는 `today`다(지금 추가하면 적힐 날 — 오너 2026-12-03).
+        """
+        live = today - timedelta(days=SAMPLE_LIVE_DAYS_AGO)
         metadata = {
-            "title": self.tr("Video title"),
-            "channelName": self.tr("Channel"),
-            "createdDate": SAMPLE_DATE,
+            "title": self.tr("Weekend evening gaming stream"),
+            "channelName": self.tr("DailyStream"),
+            "createdDate": f"{live.isoformat()} {SAMPLE_LIVE_TIME}",
         }
         return ContentItem(SAMPLE_URL, metadata, [], SAMPLE_RESOLUTION, "", "", "video", None)
 

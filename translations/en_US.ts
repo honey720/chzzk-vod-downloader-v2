@@ -868,8 +868,12 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</translation>
     </message>
     <message>
-        <source>Video title</source>
-        <translation>Video title</translation>
+        <source>Weekend evening gaming stream</source>
+        <translation>Weekend evening gaming stream</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>DailyStream</translation>
     </message>
     <message>
         <source>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</source>

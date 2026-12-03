@@ -867,8 +867,12 @@ Check your connection and cookies, then open this window again.</source>
         <translation>파일 이름에 쓸 수 없는 글자가 있습니다: \ / : * ? &quot; &lt; &gt; |</translation>
     </message>
     <message>
-        <source>Video title</source>
-        <translation>영상 제목</translation>
+        <source>Weekend evening gaming stream</source>
+        <translation>주말 저녁 게임 방송 다시보기</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>하루방송</translation>
     </message>
     <message>
         <source>Warning</source>

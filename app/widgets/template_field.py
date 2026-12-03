@@ -4,8 +4,8 @@
 
 - 색: 아는 토큰(`{title}` 등)은 강조색을, 모르는 토큰(`{titl}` 등)은 오류색을 연하게 얹은 면이다
   (`templateKnownFace` · `templateUnknownFace`). 글은 보통 글색이라 고른 글은 선택 글색이 된다. 색은 테마
-  토큰에서 그릴 때마다 읽는다 — 테마가 바뀌면(스타일 · 팔레트 바뀜) 다시 칠한다. 칸 테두리 · 초점은 오류가
-  있어도 평소 모양이다(`setErrorEdge(False)`) — 오류 자리는 모르는 토큰의 면으로 보인다
+  토큰에서 그릴 때마다 읽는다 — 테마가 바뀌면(스타일 · 팔레트 바뀜) 다시 칠한다. 칸이 오류 상태면 테두리는
+  공용 칸과 같은 오류색이다(초점이 있어도 — 오너 실기). 오류 자리는 모르는 토큰의 면으로도 보인다
 - atomic token: 커서는 토큰 안에 서지 않는다 — 화살표 · 클릭 · 실행 취소로 안에 들어가면 가까운 끝(화살표는
   가던 쪽 끝)으로 옮긴다. 선택이 토큰에 걸치면 그 토큰 전체로 넓힌다. 토큰 바로 뒤의 Backspace · 바로 앞의
   Delete는 토큰 전체를 지운다
@@ -74,8 +74,6 @@ class TemplateField(TextField):
         self.textChanged.connect(self._onTextChanged)
         self.cursorPositionChanged.connect(self._snapCursor)
         self.selectionChanged.connect(self._snapSelection)
-        # 스타일을 다시 입혀 changeEvent가 온다 — 칠하기 타이머를 만든 뒤에 부른다
-        self.setErrorEdge(False)
 
     def tokenSpans(self) -> list[tuple[int, int, bool]]:
         """지금 글 안 토큰의 (시작, 끝, 아는 토큰인지)."""
