@@ -71,6 +71,7 @@ from PySide6.QtCore import (
     QMargins,
     QMetaObject,
     QObject,
+    QPoint,
     QSize,
     Qt,
     QTimer,
@@ -550,12 +551,29 @@ class _PageScroll(QScrollArea):
         """그 위젯이 뷰포트 안에 다 들어오게 굴린다.
 
         즐겨찾기 목록은 뷰포트보다 높을 수 있어 고른 줄(빈 목록이면 안내 글)을 보인다.
+
+        `ensureWidgetVisible`은 입력 칸이면 위젯이 아니라 커서 사각형(microfocus)을 본다 — 커서만 보이면 칸 위 끝이
+        뷰포트 밖이어도 굴리지 않는다. 미리 보기 줄 바꿈으로 템플릿 행이 뷰포트보다 높아지면 그렇게 된다(#648). 그래서
+        위젯 사각형으로 Qt와 같은 차례(아래 끝 → 위 끝, 여백까지 못 들면 가운데)로 직접 굴린다.
         """
         target = widget
         if isinstance(widget, FavoriteList):
             chosen = widget.selected()
             target = widget.emptyLabel if chosen == NO_SELECTION else widget.row(chosen)
-        self.ensureWidgetVisible(target, 0, FOCUS_MARGIN)
+        page = self.widget()
+        top = target.mapTo(page, QPoint(0, 0)).y()
+        bottom = top + target.height()
+        bar = self.verticalScrollBar()
+        view = self.viewport().height()
+        if bar.value() <= top and bottom <= bar.value() + view:
+            return  # 다 보인다
+        want_top, want_bottom = top - FOCUS_MARGIN, bottom + FOCUS_MARGIN
+        if want_bottom - want_top > view:
+            bar.setValue((top + bottom) // 2 - view // 2)
+        elif want_bottom > bar.value() + view:
+            bar.setValue(want_bottom - view)
+        elif want_top < bar.value():
+            bar.setValue(want_top)
 
 
 class SettingDialog(QDialog):
