@@ -19,6 +19,7 @@ from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는
     opened,
     sandbox,
 )
+from tests.app.gui.test_setting_row_rules import styled  # noqa: F401 — 픽스처는 이름으로 쓴다
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.support.settings_db import read_settings, write_settings
 
@@ -85,11 +86,12 @@ def test_language_note_reads_the_restart_text_in_the_ui_language(
 
 
 def test_language_note_hangs_below_the_combo_with_the_attached_gap(
+    styled: None,  # noqa: F811
     opened: Callable[[], SettingDialog],  # noqa: F811
 ) -> None:
     """안내 줄은 언어 칸 바로 아래 ATTACHED_GAP 떨어지고 오른쪽 끝이 칸 오른쪽 끝과 같아야 한다.
 
-    언어 칸 아래 끝 + 4 = 안내 줄 위 끝, 두 오른쪽 끝 x 같음
+    앱 스타일 · QSS(다크) -> 언어 칸 아래 끝 + 4 = 안내 줄 위 끝, 두 오른쪽 끝 x 같음
     """
     dialog = opened()
     dialog.showTab(0)
@@ -227,11 +229,12 @@ def test_no_restart_button_in_the_dialog_or_after_saving(
 
 
 def test_language_option_name_sits_on_the_combo_line(
+    styled: None,  # noqa: F811
     opened: Callable[[], SettingDialog],  # noqa: F811
 ) -> None:
     """안내 줄이 붙어도 옵션명 「언어」 세로 가운데가 언어 칸 세로 가운데와 같아야 한다.
 
-    일반 탭 -> 라벨 가운데 y(탭 쪽 좌표) = 선택 칸 가운데 y
+    앱 스타일 · QSS(다크), 일반 탭 -> 라벨 가운데 y(탭 쪽 좌표) = 선택 칸 가운데 y
     """
     dialog = opened()
     dialog.showTab(0)
