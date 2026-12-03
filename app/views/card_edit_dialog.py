@@ -12,6 +12,8 @@
 - 「구간 편집…」은 지금 구간 창을 연다. 그 창은 카드의 사본(초안)에 쓰고, 초안의 구간은 이 창을
   저장할 때 카드에 들어간다. 이 창을 취소하면 카드의 구간은 그대로다. 구간 창을 저장하고 돌아오면
   초점은 이 창의 저장 버튼에 있다 — 이어서 친 Enter가 저장한다(#697)
+- Enter는 초점이 있는 버튼을 누르고, 입력 칸(파일명)에서는 저장한다. 빈 곳을 누르면 초점을 비운다 — 대화상자
+  공용 규칙(`app/widgets/dialog_rules.py`)이다
 - 저장 위치는 카드의 저장 위치 바꾸기와 같은 폴더 선택이다
 
 창이 열린 사이 카드가 대기가 아니게 됐거나 목록에서 지워졌으면 저장은 쓰지 않고 닫는다.
@@ -23,7 +25,6 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -44,6 +45,7 @@ from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
+from app.widgets.dialog_rules import clear_focus_on_blank, press_for_enter
 from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
@@ -215,11 +217,12 @@ class CardEditDialog(QDialog):
         self.waitHintLabel.setVisible(False)
         root.addWidget(self.waitHintLabel)
         root.addWidget(self.buttonBox)
-        # Enter가 칸에서 창을 닫지 않게 — 어느 버튼도 기본 버튼이 되지 않는다(keyPressEvent)
+        # Qt 기본 버튼 규칙을 쓰지 않는다 — Enter는 keyPressEvent가 공용 규칙(press_for_enter)으로 받는다
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
             button.setDefault(False)
         self._keyFocus = watch_dialog_buttons(self)  # 키보드 초점에만 버튼 테두리(#622)
+        clear_focus_on_blank(self)  # 빈 곳 누름이 초점을 비운다 — 설정 창과 같다
         self._fitMinimumWidth()
 
     def _fitMinimumWidth(self) -> None:
@@ -455,11 +458,9 @@ class CardEditDialog(QDialog):
             self.setMinimumHeight(layout.totalHeightForWidth(self.width()))
 
     def keyPressEvent(self, event) -> None:
-        """Enter는 초점이 있는 버튼만 누른다 — 칸에서 친 Enter는 창을 닫지 않는다. Esc는 취소."""
+        """Enter는 초점이 있는 버튼을 누르고, 파일명 칸에서는 저장한다(`press_for_enter`). Esc는 취소."""
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            focused = self.focusWidget()
-            if isinstance(focused, QAbstractButton) and focused.isEnabled():
-                focused.click()
+            press_for_enter(self, self.saveButton)
             event.accept()
             return
         super().keyPressEvent(event)

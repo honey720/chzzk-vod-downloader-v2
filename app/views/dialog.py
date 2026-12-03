@@ -21,6 +21,7 @@ from app.viewmodels.save_location import favorite_problem, folder_name, system_d
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
 from app.widgets.favorite_list import NO_SELECTION, FavoriteList
+from app.widgets.dialog_rules import clear_focus_on_blank
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
@@ -69,7 +70,6 @@ from PySide6.QtCore import (
     QMargins,
     QMetaObject,
     QObject,
-    QPoint,
     QSize,
     Qt,
     QTimer,
@@ -596,6 +596,8 @@ class SettingDialog(QDialog):
         self._connectChanges()
         self._refreshButtons()
         self._keyFocus = watch_dialog_buttons(self)  # 키보드 초점에만 버튼 테두리(#622)
+        # 빈 곳 누름이 초점을 비운다(#673) — 체크박스를 누르는 옵션명은 빈 곳이 아니다
+        clear_focus_on_blank(self, (_CheckText,))
         # 툴팁은 모두 말풍선으로 뜬다 — 카드 편집 창과 같다(#629). 지금은 버튼 툴팁만 있어 바로 뜬다
         install_tips(self)
         self._fitMaxWidth()  # 창 최대 폭 — 보일 때 · 레이아웃 요청마다 다시 맞춘다
@@ -1260,31 +1262,6 @@ class SettingDialog(QDialog):
         cap = ROWS_MAX_WIDTH + 2 * theme.METRICS["outerMargin"]
         least = max(self.minimumWidth(), self.settingLayout.totalMinimumSize().width())
         self.setMaximumWidth(max(cap, least))
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        """창 바탕 · 띠의 빈 곳을 왼쪽으로 누르면 초점을 비운다 — 입력 칸 초점도 (#673).
-
-        컨트롤이 받지 않고 넘긴 누름(꺼진 버튼 · 체크박스)도 여기로 온다 — 누른 자리가 컨트롤이면 그대로 둔다. 초점을
-        비운 뒤 Tab은 창의 첫 컨트롤에서 시작하고 Enter · Esc는 창이 그대로 받는다.
-        """
-        super().mousePressEvent(event)
-        if event.button() != Qt.MouseButton.LeftButton:
-            return
-        focused = self.focusWidget()
-        if focused is not None and self._blankAt(event.position().toPoint()):
-            focused.clearFocus()
-
-    def _blankAt(self, spot: QPoint) -> bool:
-        """창 좌표 한 점이 빈 곳인지 — 초점을 받는 컨트롤도, 체크박스를 누르는 옵션명도 아니다.
-
-        머리글 · 옵션명 · 경로 글은 누름에 아무 일도 하지 않으므로 빈 곳이다.
-        """
-        widget = self.childAt(spot)
-        while widget is not None and widget is not self:
-            if isinstance(widget, _CheckText) or widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
-                return False
-            widget = widget.parentWidget()
-        return True
 
     def _fitOpeningHeight(self) -> None:
         """처음 보일 때 창 높이를 가장 높은 탭이 다 보이는 높이로 — 화면 작업 영역을 넘으면 거기까지 (#676).

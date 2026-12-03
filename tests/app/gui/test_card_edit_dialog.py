@@ -614,10 +614,10 @@ class TestDownloadOrder:
 class TestKeysAndButtons:
     """Enter · Esc · 휠 · 버튼 차례."""
 
-    def test_enter_in_a_field_does_not_close(self, qtbot, tmp_path) -> None:
-        """파일명 칸에서 Enter를 치면 창이 닫히지 않아야 한다.
+    def test_enter_in_the_name_field_saves(self, qtbot, tmp_path) -> None:
+        """파일명 칸에서 Enter를 치면 저장하고 닫혀야 한다.
 
-        칸에 초점 · Enter -> 창 보임, 카드 파일 이름 그대로
+        칸에 초점 · "NewName" · Enter -> 창 닫힘, 카드 파일 이름 "NewName"
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -626,7 +626,62 @@ class TestKeysAndButtons:
         dialog.nameEdit.setText("NewName")
         QTest.keyClick(dialog.nameEdit, Qt.Key.Key_Return)
         _pump()
+        assert not dialog.isVisible() and item.file_name == "NewName"
+
+    def test_enter_on_the_resolution_choice_does_not_close(self, qtbot, tmp_path) -> None:
+        """해상도 선택 칸에서 Enter를 치면 창이 닫히지 않아야 한다.
+
+        선택 칸에 초점 · 이름 "NewName" · Enter -> 창 보임, 카드 파일 이름 그대로
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText("NewName")
+        dialog.resolutionCombo.setFocus()
+        QTest.keyClick(dialog.resolutionCombo, Qt.Key.Key_Return)
+        _pump()
         assert dialog.isVisible() and item.file_name == "제목 1080p"
+
+    def test_pressing_a_blank_spot_clears_the_focus(self, qtbot, tmp_path) -> None:
+        """창의 빈 곳(제목 글)을 누르면 창의 초점 위젯이 없어야 한다.
+
+        파일명 칸 초점 · 제목 글 가운데 누름 -> focusWidget() None
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 활성이다"
+        dialog.nameEdit.setFocus()
+        _pump()
+        assert dialog.nameEdit.hasFocus(), "전제: 파일명 칸에 초점이 있다"
+        label = dialog.titleLabel
+        assert label.focusPolicy() == Qt.FocusPolicy.NoFocus, "전제: 제목 글은 초점을 받지 않는다"
+        spot = label.mapTo(dialog, label.rect().center())
+        QTest.mouseClick(
+            dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot
+        )
+        _pump()
+        assert dialog.focusWidget() is None
+
+    def test_pressing_the_name_field_keeps_its_focus(self, qtbot, tmp_path) -> None:
+        """파일명 칸을 누르면 그 칸의 초점이 그대로여야 한다.
+
+        파일명 칸 초점 · 파일명 칸 가운데 누름 -> 파일명 칸 초점
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 활성이다"
+        dialog.nameEdit.setFocus()
+        _pump()
+        spot = dialog.nameEdit.mapTo(dialog, dialog.nameEdit.rect().center())
+        QTest.mouseClick(
+            dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot
+        )
+        _pump()
+        assert dialog.nameEdit.hasFocus()
 
     def test_enter_on_a_focused_button_presses_it(self, qtbot, tmp_path) -> None:
         """초점이 있는 저장 버튼에서 Enter를 치면 저장해야 한다.
@@ -753,15 +808,16 @@ class TestKeysAndButtons:
         qtbot.waitUntil(dialog.saveButton.hasFocus, timeout=3000)
         assert dialog.saveButton.property("keyFocus") is False
 
-    def test_enter_in_a_field_after_saving_sections_does_not_close(
+    def test_enter_in_a_field_after_saving_sections_saves_the_dialog(
         self,
         qtbot,
         tmp_path,
         basis,  # noqa: F811
     ) -> None:
-        """구간 창을 저장하고 돌아와 파일명 칸에서 Enter를 치면 창이 닫히지 않아야 한다(#697).
+        """구간 창을 저장하고 돌아와 파일명 칸에서 Enter를 치면 구간 창을 열지 않고 저장 · 닫혀야 한다(#697).
 
-        구간 창 Enter 저장 · 파일명 칸에 초점 · Enter -> 편집 창 보임, 구간 창 안 열림, 카드 구간 ()
+        구간 1:00 ~ 2:00 · 구간 창 Enter 저장 · 파일명 칸에 초점 · Enter
+        -> 편집 창 닫힘, 구간 창 안 열림, 카드 구간 == 1:00 ~ 2:00 한 개
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
@@ -770,8 +826,8 @@ class TestKeysAndButtons:
         dialog.nameEdit.setFocus()
         QTest.keyClick(dialog.nameEdit, Qt.Key.Key_Return)
         _pump()
-        assert dialog.isVisible() and dialog.sectionDialog is None
-        assert item.selections == ()
+        assert not dialog.isVisible() and dialog.sectionDialog is None
+        assert item.selections == (TimeRange(60.0, 120.0),)
 
     def test_cancelling_sections_keeps_focus_on_the_section_button(
         self,
