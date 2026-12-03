@@ -194,8 +194,11 @@ class StepScroller(QObject):
         self._byPixels = by_pixels
         bar = self._bar()
         target = self.target()
+        # 칸 경계에 맞추지 않는 pixelDelta는 굴리기를 멈추고 지금 자리에서 움직인다 — 끝도 지금 자리로 본다.
+        # 가던 목표로 보면 맨 끝으로 굴러가는 중에 온 같은 방향 손가락 입력이 남은 거리가 있어도 버려진다
+        start = bar.value() if by_pixels and not self._snap else target
         # 휠을 위로(+) 굴리면 위치가 줄어든다 — 그 방향의 끝이면 부모에 넘긴다
-        if (amount > 0 and target <= bar.minimum()) or (amount < 0 and target >= bar.maximum()):
+        if (amount > 0 and start <= bar.minimum()) or (amount < 0 and start >= bar.maximum()):
             self._rest = 0
             event.ignore()
             return
