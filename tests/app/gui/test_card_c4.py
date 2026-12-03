@@ -29,6 +29,7 @@ from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, enter, hold_style, snapshot_top_levels
 from tests.app.gui.mouse_buttons import double_click
+from tests.app.gui.filter_pick import pick_status
 
 D = DownloadState
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -291,7 +292,7 @@ class TestPicking:
         대기 · 완료 · 대기 · 완료 · 대기, 대기 칩 -> 첫째 클릭 · 다섯째 Shift+클릭 -> [첫째, 셋째, 다섯째]
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectButton.click()
         _click(window, items[0])
@@ -340,11 +341,11 @@ class TestFilterKeepsPicks:
         """
         items = _add(window, D.WAITING, D.FINISHED)
         _key(window.listView, Qt.Key.Key_A, CTRL)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         assert _picked(window) == items
         assert window.listView.hiddenSelectedCount() == 1
-        window.filterChips["all"].click()
+        pick_status(window, "all")
         _settle()
         assert _picked(window) == items and _drawn_picked(window, items) == items
 
@@ -385,7 +386,7 @@ class TestDeletePicked:
         items = _add(window, D.WAITING, D.FINISHED, D.FINISHED)
         _click(window, items[0], CTRL)
         _click(window, items[1], CTRL)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectBar.deleteButton.click()
         _settle()
@@ -706,7 +707,7 @@ class TestCardKeys:
         대기 · 완료 · 대기, 대기 칩(첫째 · 셋째만 보임) -> 첫째 ↓ -> 셋째, ↓ -> 셋째, ↑ -> 첫째
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         first, third = _card(window, items[0]), _card(window, items[2])
         first.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -830,7 +831,7 @@ class TestCardKeys:
         -> [첫째, 셋째, 다섯째]
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectButton.click()
         _settle()
@@ -1525,7 +1526,7 @@ class TestFocusRing:
         card = _focus_by_key(qtbot, window, items[1])
         qtbot.waitUntil(lambda: _ring_wraps(window, card))
         before = card.y()
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         qtbot.waitUntil(lambda: card.y() < before)
         assert _card(window, items[0]).isHidden()
         assert card.hasKeyFocus()
@@ -1541,7 +1542,7 @@ class TestFocusRing:
         items = _add(window, D.FINISHED, D.WAITING)
         card = _focus_by_key(qtbot, window, items[0])
         qtbot.waitUntil(lambda: _ring_wraps(window, card))
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         qtbot.waitUntil(card.isHidden)
         qtbot.waitUntil(lambda: not _ring(window).isVisible())
 

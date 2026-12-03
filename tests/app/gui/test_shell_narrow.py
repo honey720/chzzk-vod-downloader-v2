@@ -1,4 +1,4 @@
-"""셸 좁은 폭 — 헤더바 2줄 칩 → 드롭다운 · 정렬 → 아이콘, 하단바 칸 빼기, 창 최소폭 (#529 — 셸 S3-2).
+"""셸 좁은 폭 — 헤더바 2줄 정렬 → 아이콘, 하단바 칸 빼기, 창 최소폭 (#529 — 셸 S3-2 · #710).
 
 판정은 필요 폭(지금 보이는 모양과 무관하게 셈) vs 쓸 수 있는 폭이고, 줄인 모양에서 되돌아갈 때는 +8px다
 (설계 §2 「좁은 폭」). 경계 폭은 박지 않는다 — 테스트가 위젯의 고정 폭 · 크기 힌트 · 레이아웃 여백을 독립
@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QLayout, QWidget
 
@@ -26,10 +26,11 @@ from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
 from typing import Never
+from tests.app.gui.filter_pick import pick_status
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
-WIDE_EXTRA = 900  # 「넓은 창」 = 칩 모양 필요 폭 + 이만큼(px) — 창 최소폭에서 유도한 폭에 더한다
+WIDE_EXTRA = 900  # 「넓은 창」 = 창 최소폭 + 이만큼(px) — 창 최소폭에서 유도한 폭에 더한다
 
 
 @pytest.fixture(autouse=True)
@@ -139,34 +140,13 @@ def _sort_text_width(win: VodDownloader) -> int:
     return win.sortButton.minimumWidth()
 
 
-def _chip_shape_need(win: VodDownloader, sort_width: int) -> int:
-    """헤더바 2줄 칩 모양(단계 0)이 바라는 창 폭."""
-    chips = list(win.filterChips.values())
+def _sort_text_need(win: VodDownloader, sort_width: int) -> int:
+    """헤더바 2줄 정렬 글 모양(단계 0)이 바라는 창 폭 — 상태 필터 · 정렬 · 선택 버튼 · 간격 둘 (#710)."""
     gap = win.filterRowLayout.spacing()
-    chip_row = sum(c.minimumWidth() for c in chips)
-    chip_row += win.filterChipBar.layout().spacing() * (len(chips) - 1)
+    tools = win.viewToolsLayout.spacing()
+    filters = win.statusFilter.minimumWidth()
     clear = win.selectButton.minimumWidth()
-    return _header_chrome(win) + chip_row + gap + sort_width + gap + clear
-
-
-def _failed_chip_reserve(win: VodDownloader) -> int:
-    """실패 칩에 숫자 세 자리 「이름 999」를 넣었을 때의 폭 — 칩 글꼴로 테스트가 잰다(#651)."""
-    chip = win.filterChips["failed"]
-    shown = chip.text()
-    chip.setText(chip.text().rsplit(" ", 1)[0] + " 999")
-    width = chip.sizeHint().width()
-    chip.setText(shown)
-    return width
-
-
-def _drop_shape_need(win: VodDownloader, sort_width: int, failed: bool) -> int:
-    """헤더바 2줄 드롭다운 모양(단계 1 · 2)이 바라는 창 폭 — `sort_width`가 정렬 모양을 정한다."""
-    gap = win.filterRowLayout.spacing()
-    filters = win.filterChipBar.dropButton.minimumWidth()
-    if failed:
-        filters += win.filterChipBar.layout().spacing() + _failed_chip_reserve(win)
-    clear = win.selectButton.minimumWidth()
-    return _header_chrome(win) + filters + gap + sort_width + gap + clear
+    return _header_chrome(win) + filters + gap + sort_width + tools + clear
 
 
 def _url_row_text_need(win: VodDownloader) -> int:
@@ -178,20 +158,6 @@ def _url_row_text_need(win: VodDownloader) -> int:
     save = win.saveLocationButton.textWidth()
     line = win.urlInput.minimumWidth() + gap + save + gap + win.fetchButton.minimumWidth()
     return _header_chrome(win) + line
-
-
-class _ShowCounter(QObject):
-    """위젯이 보이고 숨는 횟수를 센다."""
-
-    def __init__(self, target: QWidget) -> None:
-        super().__init__()
-        self.count = 0
-        target.installEventFilter(self)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
-            self.count += 1
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -221,78 +187,53 @@ def test_step_level_picks_the_level_by_need_room_and_return_slack(
 
 
 # ---------------------------------------------------------------------------
-# ② 헤더바 2줄 — 칩 → 드롭다운 경계
+# ② 헤더바 2줄 — 정렬 글 → 아이콘 경계(#710 — 상태 필터는 선택 칸 하나라 모양 단계가 없다)
 # ---------------------------------------------------------------------------
 
 
-def test_chips_turn_into_the_dropdown_one_pixel_below_the_chip_need(window: VodDownloader) -> None:
-    """창 폭이 칩 모양 필요 폭 T면 칩, T − 1이면 드롭다운이어야 한다.
+def test_sort_turns_into_an_icon_one_pixel_below_the_sort_text_need(window: VodDownloader) -> None:
+    """창 폭이 정렬 글 모양 필요 폭 T면 정렬은 글, T − 1이면 아이콘(정사각)이어야 한다.
 
-    T = 헤더 여백 · 테두리 + 칩 여섯 + 간격 + 정렬 글 모양 + 완료 지우기
+    T = 헤더 여백 · 테두리 + 상태 필터 + 간격 + 정렬 글 모양 + 간격 + 선택 버튼. 창 최소폭 바닥을 걷고 잰다
     """
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _chip_shape_need(window, _sort_text_width(window))
+    _unfloored(window)
+    need = _sort_text_need(window, _sort_text_width(window))
     _at_width(window, need)
-    assert not window.filterChipBar.isCompact()
-    assert window.filterChips["all"].isVisible()
+    assert window.statusFilter.isVisible()
+    assert not window.sortButton.isCompact()
     _at_width(window, need - 1)
-    assert window.filterChipBar.isCompact()
-    assert window.filterChipBar.dropButton.isVisible()
-    assert not window.filterChips["all"].isVisible()
+    assert window.sortButton.isCompact()
+    assert window.sortButton.width() == window.sortButton.height()
 
 
-def test_the_dropdown_returns_to_chips_only_eight_pixels_past_the_need(
+def test_the_sort_icon_returns_to_text_only_eight_pixels_past_the_need(
     window: VodDownloader,
 ) -> None:
-    """드롭다운에서 칩으로는 T + 7에서 그대로, T + 8에서 되돌아가야 한다.
+    """정렬 아이콘에서 글로는 T + 7에서 그대로, T + 8에서 되돌아가야 한다.
 
-    T − 1(드롭다운) -> T + 7 드롭다운 -> T + 8 칩
+    T − 1(아이콘) -> T + 7 아이콘 -> T + 8 글
     """
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _chip_shape_need(window, _sort_text_width(window))
+    _unfloored(window)
+    need = _sort_text_need(window, _sort_text_width(window))
     _at_width(window, need - 1)
-    assert window.filterChipBar.isCompact(), "전제: 드롭다운 모양에서 시작한다"
+    assert window.sortButton.isCompact(), "전제: 아이콘 모양에서 시작한다"
     _at_width(window, need + RETURN_SLACK - 1)
-    assert window.filterChipBar.isCompact()
+    assert window.sortButton.isCompact()
     _at_width(window, need + RETURN_SLACK)
-    assert not window.filterChipBar.isCompact()
-
-
-def test_a_window_first_shown_in_the_dropdown_shape_has_no_horizontal_scrollbar(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """드롭다운 모양 폭으로 처음 띄우면 이벤트 한 차례 뒤 가로 스크롤바가 없고 콘텐츠 열이 창 폭이어야 한다.
-
-    여유 공간 모름(하단 칸이 하나도 안 보인다) · 창 폭 = 칩 모양 필요 폭 − 1(창이 보이기 전에 드롭다운
-    모양으로 바뀐다) -> show + processEvents 1번
-    """
-    from app.system.free_space import FreeSpaceProbe
-
-    monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)
-    monkeypatch.setattr(FreeSpaceProbe, "value", lambda self, path: None)
-    win = VodDownloader()
-    win.monitorTimer.stop()
-    need = _chip_shape_need(win, win.sortButton.textWidth())
-    win.resize(need - 1, 700)
-    win.show()
-    QApplication.processEvents()
-    assert win.filterChipBar.isCompact(), "전제: 처음부터 드롭다운 모양"
-    assert win.footerMonitor.shownKeys() == [], "전제: 하단 칸이 하나도 안 보인다"
-    assert not win.windowScrollArea.horizontalScrollBar().isVisible()
-    assert win.contentColumn.width() == win.width()
+    assert not window.sortButton.isCompact()
 
 
 def test_crossing_the_threshold_settles_before_returning_to_the_event_loop(
     window: VodDownloader,
 ) -> None:
-    """넓은 창에서 칩 모양 필요 폭 − 1로 줄이면 이벤트를 돌리기 전에 콘텐츠 열이 창 폭이어야 한다.
+    """넓은 창에서 정렬 글 모양 필요 폭 − 1로 줄이면 이벤트를 돌리기 전에 콘텐츠 열이 창 폭이어야 한다.
 
-    넓은 창(칩) -> resize(T − 1) 직후, processEvents 없이 잰다
+    넓은 창(정렬 글) -> resize(T − 1) 직후, processEvents 없이 잰다
     """
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _chip_shape_need(window, _sort_text_width(window))
+    _unfloored(window)
+    need = _sort_text_need(window, _sort_text_width(window))
     window.resize(need - 1, 700)
-    assert window.filterChipBar.isCompact(), "전제: 드롭다운 모양으로 바뀌었다"
+    assert window.sortButton.isCompact(), "전제: 정렬 아이콘 모양으로 바뀌었다"
     assert window.contentColumn.width() == window.width()
 
 
@@ -301,14 +242,14 @@ def test_a_shape_change_does_not_touch_card_widgets(
 ) -> None:
     """모양이 바뀔 때 캐시 비우기는 바 위젯과 목록 하나만 건드리고 목록 안(카드 위젯 · 그 자손)은 건드리지 않아야 한다.
 
-    카드 20장 · 넓은 창 -> 칩 모양 필요 폭 − 1(헤더 모양이 바뀜). 캐시 비우기(`_flushBarCaches`)가 도는
+    카드 20장 · 넓은 창 -> 정렬 글 모양 필요 폭 − 1(헤더 모양이 바뀜). 캐시 비우기(`_flushBarCaches`)가 도는
     동안 updateGeometry를 부른 위젯을 센다 — 그 뒤 레이아웃 처리에서 카드가 창 폭을 따라 스스로 부르는
     것은 세지 않는다 (#530)
     """
     for n in range(20):
         _add(window, DownloadState.FINISHED, n)
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _chip_shape_need(window, _sort_text_width(window))
+    _unfloored(window)
+    need = _sort_text_need(window, _sort_text_width(window))
     touched: list[QWidget] = []
     flushing = {"on": False}
     original_update = QWidget.updateGeometry
@@ -341,17 +282,15 @@ def test_a_shape_change_does_not_touch_card_widgets(
 
 
 def test_one_resize_changes_the_header_shape_once(window: VodDownloader) -> None:
-    """넓은 창에서 창 최소폭으로 한 번 줄이면 헤더 모양이 한 번만 바뀌고 드롭다운은 한 번만 나타나야 한다.
+    """넓은 창에서 정렬 글 모양 필요 폭보다 훨씬 좁게 한 번 줄이면 헤더 모양이 한 번만 바뀌어야 한다.
 
-    실패 카드 1장, 넓은 창 -> 창 최소폭(헤더 단계 0 → 2) -> 헤더 모양 바뀜 1번, 드롭다운 보임 이벤트 1번
+    넓은 창 -> T − 40(헤더 단계 0 → 1) -> 헤더 모양 바뀜 1번, 정렬 아이콘
     """
-    _add(window, DownloadState.FAILED)
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    counter = _ShowCounter(window.filterChipBar.dropButton)
+    _unfloored(window)
+    need = _sort_text_need(window, _sort_text_width(window))
     before = window.headerShapeChanges
-    _at_width(window, window.minimumWidth())
+    _at_width(window, need - 40)
     assert window.headerShapeChanges - before == 1
-    assert counter.count == 1
     assert window.sortButton.isCompact()
 
 
@@ -455,31 +394,16 @@ def test_one_resize_changes_the_url_row_shape_once(window: VodDownloader) -> Non
 
 
 # ---------------------------------------------------------------------------
-# ③ 정렬 → 아이콘
+# ③ 정렬 아이콘
 # ---------------------------------------------------------------------------
-
-
-def test_sort_turns_into_an_icon_one_pixel_below_the_dropdown_need(window: VodDownloader) -> None:
-    """드롭다운 + 실패 칩 + 정렬 글 모양의 필요 폭 T면 정렬은 글, T − 1이면 아이콘(정사각)이어야 한다.
-
-    실패 카드 1장 -> 실패 칩이 드롭다운 옆에 남는 모양
-    """
-    _add(window, DownloadState.FAILED)
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _drop_shape_need(window, _sort_text_width(window), failed=True)
-    _at_width(window, need)
-    assert window.filterChipBar.isCompact() and not window.sortButton.isCompact()
-    _at_width(window, need - 1)
-    assert window.sortButton.isCompact()
-    assert window.sortButton.width() == window.sortButton.height()
 
 
 def test_the_sort_icon_has_a_tooltip_and_the_same_menu(window: VodDownloader) -> None:
     """정렬 아이콘의 툴팁은 「Sort: Added order」이고 메뉴에서 고르면 정렬이 바뀌고 툴팁도 따라야 한다."""
-    _add(window, DownloadState.FAILED)
-    _at_width(window, window.minimumWidth())
+    _unfloored(window)
+    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
     button = window.sortButton
-    assert button.isCompact(), "전제: 창 최소폭에서는 아이콘 모양"
+    assert button.isCompact(), "전제: 정렬 글 필요 폭보다 좁으면 아이콘 모양"
     assert button.toolTip() == "Sort: Added order"
     button.menuWidget.aboutToShow.emit()
     title = next(a for a in button.menuWidget.choices() if a.data() == ("by", "title"))
@@ -506,10 +430,10 @@ def test_the_sort_icon_shows_an_accent_dot_only_for_a_non_default_sort(
     window: VodDownloader,
 ) -> None:
     """기본 정렬이면 점 자리가 강조색이 아니고, 내림차순으로 바꾸면 그 자리가 강조색이어야 한다."""
-    _add(window, DownloadState.FAILED)
-    _at_width(window, window.minimumWidth())
+    _unfloored(window)
+    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
     button = window.sortButton
-    assert button.isCompact(), "전제: 창 최소폭에서는 아이콘 모양"
+    assert button.isCompact(), "전제: 정렬 글 필요 폭보다 좁으면 아이콘 모양"
     accent = QColor(theme.current_tokens()["accent"])
     assert _distance(_dot_color(button), accent) > 60
     window.contentManager.order.setSort("added", True)
@@ -518,90 +442,43 @@ def test_the_sort_icon_shows_an_accent_dot_only_for_a_non_default_sort(
 
 
 # ---------------------------------------------------------------------------
-# ④ 드롭다운 · 실패 칩 · 고른 필터
+# ④ 상태 필터 — 폭에 따라 모양이 바뀌지 않는다(#710)
 # ---------------------------------------------------------------------------
 
 
-def test_the_dropdown_shows_the_chosen_filter_and_picking_it_again_keeps_it(
-    window: VodDownloader,
-) -> None:
-    """드롭다운 글은 고른 필터 「이름 N」이고, 메뉴에서 고른 필터를 다시 골라도 그대로여야 한다.
+def test_the_status_filter_keeps_its_width_from_wide_to_minimum(window: VodDownloader) -> None:
+    """상태 필터는 넓은 창에서도 창 최소폭에서도 보이고 폭이 같아야 한다.
 
-    대기 카드 2장 -> 「All 2」 -> 메뉴에서 대기 -> 「Waiting 2」 -> 다시 대기 -> 대기 그대로
+    실패 카드 1장, 창 폭 = 최소폭 + WIDE_EXTRA -> 최소폭 -> 상태 필터 폭 같음
     """
-    _add(window, DownloadState.WAITING, 1)
-    _add(window, DownloadState.WAITING, 2)
-    _at_width(window, window.minimumWidth())
-    drop = window.filterChipBar.dropButton
-    assert drop.fullText() == "All 2"
-    for _ in range(2):
-        window.filterChipBar.dropMenu.aboutToShow.emit()
-        action = next(a for a in window.filterChipBar.dropMenu.choices() if a.data() == "waiting")
-        action.trigger()
-        _pump()
-        assert window.contentManager.order.filterKey() == "waiting"
-    assert drop.fullText() == "Waiting 2"
-
-
-def test_the_failed_chip_stays_outside_the_dropdown_only_while_cards_failed(
-    window: VodDownloader,
-) -> None:
-    """드롭다운 모양에서 실패 칩은 실패 카드가 없으면 숨고, 생기면 보여야 한다."""
-    _at_width(window, window.minimumWidth())
-    failed = window.filterChips["failed"]
-    assert window.filterChipBar.isCompact(), "전제: 드롭다운 모양"
-    assert not failed.isVisible()
     _add(window, DownloadState.FAILED)
-    assert failed.isVisible()
-
-
-def test_pressing_the_failed_chip_again_returns_to_all(window: VodDownloader) -> None:
-    """드롭다운 옆 실패 칩을 누르면 실패, 다시 누르면 전체로 돌아가야 한다."""
-    _add(window, DownloadState.FAILED)
+    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
+    combo = window.statusFilter
+    assert combo.isVisible()
+    width = combo.width()
     _at_width(window, window.minimumWidth())
-    failed = window.filterChips["failed"]
-    assert failed.isVisible(), "전제: 실패 칩이 드롭다운 옆에 있다"
-    failed.click()
-    _pump()
-    assert window.contentManager.order.filterKey() == "failed"
-    assert window.filterChipBar.dropButton.fullText() == "Failed 1"
-    failed.click()
-    _pump()
-    assert window.contentManager.order.filterKey() == "all"
+    assert combo.isVisible()
+    assert combo.width() == width
 
 
 def test_the_chosen_filter_survives_shape_changes(window: VodDownloader) -> None:
-    """칩 모양에서 고른 필터는 드롭다운 모양으로 갔다가 돌아와도 그대로이고 그 칩이 눌려 있어야 한다."""
+    """넓은 창에서 고른 필터는 정렬 아이콘 모양으로 갔다가 돌아와도 그대로이고 닫힌 칸 글이 그 필터여야 한다."""
     _add(window, DownloadState.FINISHED)
-    wide = window.minimumWidth() + WIDE_EXTRA
-    _at_width(window, wide)
-    window.filterChips["finished"].click()
-    _pump()
-    _at_width(window, window.minimumWidth())
-    assert window.filterChipBar.isCompact(), "전제: 드롭다운 모양"
-    assert window.filterChipBar.dropButton.fullText() == "Finished 1"
+    _unfloored(window)
+    wide = window.width()
+    pick_status(window, "finished")
+    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
+    assert window.sortButton.isCompact(), "전제: 정렬 아이콘 모양"
+    assert window.statusFilter.currentText() == "Finished 1"
     _at_width(window, wide)
     assert window.contentManager.order.filterKey() == "finished"
-    assert window.filterChips["finished"].isChecked()
+    assert window.statusFilter.currentText() == "Finished 1"
 
 
-def test_a_failed_card_appearing_at_the_threshold_turns_sort_into_an_icon(
+def test_tab_order_in_the_narrow_shape_goes_through_the_status_filter(
     window: VodDownloader,
 ) -> None:
-    """실패 칩 몫이 없을 때 정렬 글이 들어가는 폭에서 실패 카드가 생기면 정렬이 아이콘이 되어야 한다.
-
-    창 폭 = 드롭다운 + 실패 칩 + 정렬 글 모양 필요 폭 − 1(실패 카드 없음 -> 정렬 글) -> 실패 카드 추가 -> 아이콘
-    """
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    need = _drop_shape_need(window, _sort_text_width(window), failed=True)
-    _at_width(window, need - 1)
-    assert not window.sortButton.isCompact(), "전제: 실패 칩 몫이 없으면 정렬 글이 들어간다"
-    _add(window, DownloadState.FAILED)
-    assert window.sortButton.isCompact()
-
-
-def test_tab_order_in_the_narrow_shape_goes_through_the_dropdown(window: VodDownloader) -> None:
-    """좁은 폭의 탭 순서는 VOD 추가 → 드롭다운 → 실패 칩 → 정렬 아이콘 → 완료 지우기여야 한다."""
+    """창 최소폭의 탭 순서는 VOD 추가 → 상태 필터 → 정렬 → 선택 버튼이어야 한다."""
     _add(window, DownloadState.FAILED)
     _at_width(window, window.minimumWidth())
 
@@ -615,8 +492,7 @@ def test_tab_order_in_the_narrow_shape_goes_through_the_dropdown(window: VodDown
 
     chain = [
         window.fetchButton,
-        window.filterChipBar.dropButton,
-        window.filterChips["failed"],
+        window.statusFilter,
         window.sortButton,
         window.selectButton,
     ]
@@ -703,12 +579,11 @@ def test_footer_labels_are_never_squeezed_while_shrinking(
 # ---------------------------------------------------------------------------
 
 
-def test_the_minimum_width_shows_the_fully_narrowed_shape(window: VodDownloader) -> None:
-    """창 최소폭에서는 헤더바 2줄이 드롭다운 + 정렬 아이콘이고 가로 스크롤바가 없어야 한다."""
+def test_the_minimum_width_has_no_horizontal_scrollbar(window: VodDownloader) -> None:
+    """창 최소폭에서는 상태 필터가 보이고 가로 스크롤바가 없어야 한다."""
     _add(window, DownloadState.FAILED)
     _at_width(window, window.minimumWidth())
-    assert window.filterChipBar.isCompact()
-    assert window.sortButton.isCompact()
+    assert window.statusFilter.isVisible()
     assert not window.windowScrollArea.horizontalScrollBar().isVisible()
 
 
@@ -721,7 +596,7 @@ def _inside(win: VodDownloader, widget: QWidget, frame: QWidget) -> bool:
 def test_no_bar_button_is_cut_at_the_minimum_width(window: VodDownloader) -> None:
     """창 최소폭에서 메뉴바 · 헤더바 · 하단바의 버튼은 모두 그 바 안에 있고 바라는 폭 이상이어야 한다.
 
-    실패 카드 1장(실패 칩 보임) · 실행 결과 없음
+    실패 카드 1장 · 실행 결과 없음
     """
     _add(window, DownloadState.FAILED)
     _at_width(window, window.minimumWidth())
@@ -731,8 +606,7 @@ def test_no_bar_button_is_cut_at_the_minimum_width(window: VodDownloader) -> Non
             window.urlInput,
             window.saveLocationButton,
             window.fetchButton,
-            window.filterChipBar.dropButton,
-            window.filterChips["failed"],
+            window.statusFilter,
             window.sortButton,
             window.selectButton,
         ),

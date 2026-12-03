@@ -21,7 +21,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFileDialog,
-    QHBoxLayout,
     QInputDialog,
     QMenu,
     QProxyStyle,
@@ -35,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 import app.theme as theme
-from app.viewmodels.card_order import FILTER_KEYS, SORT_KEYS
+from app.viewmodels.card_order import SORT_KEYS
 from app.viewmodels.save_location import SaveLocations, folder_name
 from app.widgets.widget import abbreviate_path, path_display_parts
 from app.widgets.icons import STROKE, action_pixmap
@@ -764,200 +763,16 @@ class SortButton(DropButton):
         return names[by]
 
 
-CHIP_COUNT_RESERVE = (
-    999  # 드롭다운 폭 · 창 최소폭을 잡는 숫자 — 세 자리까지 드롭다운 · 창 최소폭이 그대로다
-)
-CHIP_GAP = 4  # 칩 사이 간격(px) — 좁은 폭의 드롭다운 ↔ 실패 칩도 같다
+CHIP_GAP = 4  # 칩 사이 간격(px) — 설정 창 탭 줄
 
 
 class FilterChip(QPushButton):
-    """상태 필터 칩 하나 — 면 · 글 · 키보드 focus ring을 모두 전역 QSS가 칠한다 (#651).
+    """칩 하나 — 면 · 글 · 키보드 focus ring을 모두 전역 QSS가 칠한다 (#651).
 
-    고른 칩 · 안 고른 칩 모두 키보드 초점이면 칩 가장자리 1px가 강조색 테두리다. 면 · 크기 · 모서리는 초점과
-    무관하게 그대로다(옛 「면에서 1px 띄운 고리」는 간격 때문에 면이 작은 상자로 따로 보였다 — #611 176u를 바꿈).
+    설정 창 탭 줄이 쓴다(헤더바 상태 필터는 선택 칸으로 바뀌었다 — #710). 고른 칩 · 안 고른 칩 모두 키보드
+    초점이면 칩 가장자리 1px가 강조색 테두리다. 면 · 크기 · 모서리는 초점과 무관하게 그대로다(옛 「면에서 1px
+    띄운 고리」는 간격 때문에 면이 작은 상자로 따로 보였다 — #611 176u를 바꿈).
     """
-
-
-class FilterChips(QWidget):
-    """헤더바 2줄 상태 필터 — 상태별 숫자 칩(전체 · 대기 · 진행 · 일시정지 · 완료 · 실패) (#495).
-
-    고른 칩만 눌린 상태다. 고른 칩을 다시 누르면 전체로 돌아간다(설계 §2 — 뜻은 `CardOrder.setFilter`).
-    실패 칩은 실패 카드가 있을 때 강조한다(`alert` 속성 → 전역 QSS). 칩 폭은 지금 글 「이름 N」에 맞는다 —
-    세 자리를 비워 두면 글 양옆 빈자리가 칩 사이를 벌려 한 묶음으로 덜 보인다(#651). 칩 줄 오른쪽은 늘어나는
-    빈칸이라 숫자가 바뀌어도 정렬 · 선택 버튼은 움직이지 않는다. 드롭다운은 세 자리 고정 폭이다.
-
-    좁은 폭에서는 드롭다운 모양이 된다(`setCompact` — #529, 설계 §2 「좁은 폭」): 칩 여섯 대신 고른 필터
-    「이름 N」을 보이는 드롭다운 하나(`dropButton`)와, 실패 카드가 있을 때만 그 옆에 남는 실패 칩이다.
-    실패 칩은 넓은 모양의 그 칩 그대로라 다시 누르면 전체로 돌아간다. 고른 필터는 뷰모델에 있어 모양이
-    바뀌어도 그대로다. 숫자는 뷰모델이 세어 둔 값만 읽는다 — 카드 목록을 돌지 않는다.
-    """
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._order = None
-        self._compact = False
-        self._failedReserve = 0  # 「실패 999」 칩 폭(px) — applyWidth가 잰다
-        self.chips: dict[str, QPushButton] = {}
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(CHIP_GAP)
-        # 좁은 폭 드롭다운 — 칩 줄 맨 앞, 평소에는 숨는다
-        self.dropButton = DropButton("", self)
-        self.dropButton.setObjectName("filterDropButton")
-        self.dropMenu = ChoiceMenu(self.dropButton)
-        self.dropMenu.anchor = self.dropButton
-        self.dropMenu.aboutToShow.connect(self._fillMenu)
-        self.dropButton.setMenu(self.dropMenu)
-        self.dropButton.hide()
-        layout.addWidget(self.dropButton)
-        for key in FILTER_KEYS:
-            chip = FilterChip(self)
-            chip.setObjectName(f"filterChip_{key}")
-            chip.setProperty("role", "filter")
-            chip.setProperty("alert", False)
-            chip.setCheckable(True)
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
-            chip.clicked.connect(lambda _=False, k=key: self._choose(k))
-            layout.addWidget(chip)
-            self.chips[key] = chip
-
-    def _choose(self, key: str) -> None:
-        """칩을 누르면 필터를 고르고 눌림을 뷰모델 값으로 다시 맞춘다.
-
-        눌림은 Qt가 클릭 때 먼저 뒤집는다. 고른 「전체」를 다시 누르면 필터가 그대로라 바뀜 알림이
-        오지 않으므로, 알림을 기다리지 않고 여기서 맞춘다(#503 리뷰).
-        """
-        self._order.setFilter(key)
-        self._refreshChecked()
-
-    def names(self) -> dict[str, str]:
-        """칩 키 → 보이는 상태 이름(번역)."""
-        return {
-            "all": self.tr("All"),
-            "waiting": self.tr("Waiting"),
-            "running": self.tr("In progress"),
-            "paused": self.tr("Paused"),
-            "finished": self.tr("Finished"),
-            "failed": self.tr("Failed"),
-        }
-
-    def bind(self, order) -> None:
-        """순서 뷰모델과 잇는다 — 숫자 · 고른 칩이 바뀔 때마다 다시 쓴다."""
-        self._order = order
-        order.countsChanged.connect(self._refreshCounts)
-        order.filterChanged.connect(self._refreshChecked)
-        self.applyWidth()
-        self._refreshCounts()
-        self._refreshChecked()
-
-    def applyWidth(self) -> None:
-        """칩마다 지금 글 폭, 드롭다운에 가장 긴 「이름 999」가 들어가는 폭을 건다 — 글꼴 · 번역이 바뀌면 다시 부른다.
-
-        실패 칩의 「실패 999」 폭은 따로 재 둔다(`compactWidth` — 좁은 폭 단계 · 창 최소폭 몫).
-        """
-        names = self.names()
-        failed = self.chips["failed"]
-        shown = failed.text()
-        failed.setText(f"{names['failed']} {CHIP_COUNT_RESERVE}")
-        failed.ensurePolished()
-        self._failedReserve = failed.sizeHint().width()
-        failed.setText(shown)
-        for chip in self.chips.values():
-            self._fitChip(chip)
-        self.dropButton.setFixedWidth(
-            max(self.dropButton.widthFor(f"{name} {CHIP_COUNT_RESERVE}") for name in names.values())
-        )
-
-    def isCompact(self) -> bool:
-        """드롭다운 모양인지."""
-        return self._compact
-
-    def setCompact(self, compact: bool) -> None:
-        """칩 모양 ↔ 드롭다운 모양을 바꾼다."""
-        if compact == self._compact:
-            return
-        self._compact = compact
-        self._applyShape()
-
-    def chipsWidth(self) -> int:
-        """칩 모양의 폭 — 칩 여섯 고정 폭과 사이 간격(지금 모양과 무관)."""
-        widths = [chip.minimumWidth() for chip in self.chips.values()]
-        return sum(widths) + CHIP_GAP * (len(widths) - 1)
-
-    def compactWidth(self, failed: bool) -> int:
-        """드롭다운 모양의 폭 — 드롭다운과, `failed`면 실패 칩 · 간격(지금 모양 · 숫자와 무관).
-
-        실패 칩은 지금 숫자가 아니라 세 자리(「실패 999」) 폭으로 센다 — 드롭다운도 세 자리 고정 폭이고,
-        숫자 글리프 폭이 다른 글꼴(macOS 등)에서 「실패 0」 → 「실패 1」로 문턱이 움직이지 않게 한다(#651).
-        네 자리 이상으로 칩이 그보다 넓어지면 지금 칩 폭으로 센다 — 줄이 가로로 넘치지 않게 한다(#651).
-        """
-        width = self.dropButton.minimumWidth()
-        if failed:
-            width += CHIP_GAP + max(self._failedReserve, self.chips["failed"].minimumWidth())
-        return width
-
-    @staticmethod
-    def _fitChip(chip: QPushButton) -> None:
-        """칩 폭을 지금 글에 맞춰 고정한다 — 단계 판정 · 테스트가 `minimumWidth()`로 읽는다."""
-        chip.ensurePolished()
-        chip.setFixedWidth(chip.sizeHint().width())
-
-    def hasFailed(self) -> bool:
-        """실패 카드가 있는지 — 좁은 폭에서 실패 칩이 남는지."""
-        return self._order is not None and self._order.counts()["failed"] > 0
-
-    def _applyShape(self) -> None:
-        """지금 모양대로 드롭다운 · 칩을 보이거나 숨긴다."""
-        compact = self._compact
-        self.dropButton.setVisible(compact)
-        for key, chip in self.chips.items():
-            if key == "failed":
-                chip.setVisible(not compact or self.hasFailed())
-            else:
-                chip.setVisible(not compact)
-
-    def _refreshCounts(self) -> None:
-        counts = self._order.counts()
-        for key, name in self.names().items():
-            chip = self.chips[key]
-            chip.setText(f"{name} {counts[key]}")
-            chip.setProperty("count", counts[key])
-            self._fitChip(chip)
-        failed = self.chips["failed"]
-        alert = counts["failed"] > 0
-        if failed.property("alert") != alert:
-            failed.setProperty("alert", alert)
-            theme.repolish(failed)
-        self._refreshDrop()
-        if self._compact:
-            self._applyShape()  # 실패 0 ↔ N — 실패 칩이 나타나거나 숨는다
-
-    def _refreshChecked(self) -> None:
-        chosen = self._order.filterKey()
-        for key, chip in self.chips.items():
-            chip.setChecked(key == chosen)
-        self._refreshDrop()
-
-    def _refreshDrop(self) -> None:
-        """드롭다운 닫힌 글 = 고른 필터 「이름 N」."""
-        key = self._order.filterKey()
-        self.dropButton.setFullText(f"{self.names()[key]} {self._order.counts()[key]}")
-
-    def _fillMenu(self) -> None:
-        """드롭다운 메뉴를 지금 숫자로 채운다 — 고른 필터에만 ✓. 고른 것을 다시 골라도 그대로 둔다."""
-        menu = self.dropMenu
-        menu.clear()
-        order = self._order
-        counts = order.counts()
-        for key, name in self.names().items():
-            action = menu.addChoice(f"{name} {counts[key]}", key)
-            action.triggered.connect(lambda _=False, k=key: self._pick(k))
-        menu.mark(order.filterKey())
-
-    def _pick(self, key: str) -> None:
-        """드롭다운에서 고른다 — 이미 고른 필터면 바꾸지 않는다(칩의 「다시 누르면 전체」와 다르다)."""
-        if key != self._order.filterKey():
-            self._order.setFilter(key)
 
 
 SPIN_INTERVAL_MS = 80  # 도는 표시 한 칸의 시간(ms) — 한 바퀴 약 1초(12칸)

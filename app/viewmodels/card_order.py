@@ -208,6 +208,15 @@ class CardOrder(QObject):
         self._filter = key
         self.filterChanged.emit()
 
+    def revealAdded(self, item: ContentItem) -> None:
+        """새로 추가한 카드가 지금 필터에 가려지면 필터를 「전체」로 돌린다 (#710).
+
+        유저가 카드를 추가한 자리(`ContentViewModel.fetchContent`)에서만 부른다 — 지우기 되살리기 · 조회 중
+        카드 교체도 카드를 넣지만 필터를 바꾸지 않는다. 가려지지 않으면 필터는 그대로다.
+        """
+        if not self.accepts(item):
+            self.setFilter("all")
+
     def touch(self, item: ContentItem) -> None:
         """그 카드가 바뀌었을 수 있다 — 이 차례가 끝난 뒤 한 번 다시 본다(모아서)."""
         if item not in self._shown:

@@ -49,11 +49,12 @@ from app.viewmodels.content_viewmodel import ContentViewModel
 import config.config as config
 from app.widgets import widget as content_widget
 from app.widgets.footer_bar import DROP_ORDER, FooterMonitor, RunResultLabel
-from app.widgets.header_controls import BusyButton, FilterChips, SaveLocationButton, SortButton
+from app.widgets.header_controls import BusyButton, SaveLocationButton, SortButton
 from app.widgets.icons import IconButton
 from app.widgets.menu_button import MenuButton
 from app.widgets.narrow_steps import step_level
 from app.widgets.select_bar import SelectBar
+from app.widgets.status_filter import StatusFilterCombo
 from app.widgets.text_field import TextField
 from app.widgets.focus_ring import KeyFocusMarker, track_input
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips, shortcut_tip
@@ -194,14 +195,14 @@ class VodDownloader(QMainWindow):
     기존 번역을 지운다.
 
     창은 위에서 아래로 네 칸이다(#492 — 2.12.0 셸 S0): 메뉴바(VOD 다운 · 설정) · 헤더바(1줄 URL 입력 ·
-    저장 위치 버튼 · 등록, 2줄 상태 칩 · 정렬 · 선택 — #495 · #561) · 목록 · 하단바(모니터링 · 실행 결과,
+    저장 위치 버튼 · 등록, 2줄 상태 필터 · 정렬 · 선택 — #495 · #561 · #710) · 목록 · 하단바(모니터링 · 실행 결과,
     오른쪽 끝 다운로드 · 중지). 선택 모드에서는 선택 줄이 선택 버튼 바로 아래 목록 위에 뜬다(#561).
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # 좁은 폭 모양 단계(#529) — 헤더바 1줄(0 저장 위치 글 · 1 아이콘), 2줄(0 칩 · 1 드롭다운 ·
-        # 2 드롭다운 + 정렬 아이콘), 하단바(뺀 칸 수)
+        # 좁은 폭 모양 단계(#529) — 헤더바 1줄(0 저장 위치 글 · 1 아이콘), 2줄(0 정렬 글 · 1 정렬 아이콘,
+        # #710), 하단바(뺀 칸 수)
         self._urlRowLevel = 0
         self._headerLevel = 0
         self._footerLevel = 0
@@ -260,11 +261,9 @@ class VodDownloader(QMainWindow):
         # 앱이 다시 활성이 되면 OS 애니메이션 설정을 다시 본다(#645, 설계 §14.4). 창 메시지(WM_SETTINGCHANGE)는
         # 받지 않는다. 비교할 값은 카드에 마지막으로 건 OS 값이다(card_display.os_value_changed)
         QGuiApplication.instance().applicationStateChanged.connect(self._onApplicationState)
-        # 헤더바 2줄 — 칩 숫자 · 고른 칩 · 정렬을 순서 뷰모델에 잇는다(#495)
-        self.filterChipBar.bind(self.contentManager.order)
+        # 헤더바 2줄 — 상태 필터의 숫자 · 고른 상태 · 정렬을 순서 뷰모델에 잇는다(#495 · #710)
+        self.statusFilter.bind(self.contentManager.order)
         self.sortButton.bind(self.contentManager.order)
-        # 실패 0 ↔ N이면 좁은 폭의 실패 칩 자리가 생기거나 없어진다 — 헤더바 2줄 모양을 다시 본다(#529)
-        self.contentManager.order.countsChanged.connect(self._applyHeaderShape)
         # 다운로드 이벤트(진행·완료·실패)는 viewmodel이 content에 직결한다 (#170)
         # — 구 릴레이 슬롯 6개(_onProgress~_onFailed)는 함께 제거됐다
         self.downloadViewModel = DownloadViewModel(self.contentManager, parent=self)
@@ -388,7 +387,7 @@ class VodDownloader(QMainWindow):
 
         # 헤더바 1줄(#492 — 셸 S0, #495 — S1):
         #   ┌ [URL 입력                              ][📁 폴더 이름 ⌄][+] ┐
-        #   └ [칩 여섯] ……………………………………………………… [정렬 ⌄][☑ 선택] ┘
+        #   └ [전체 N ⌄] …………………………………………………… [정렬 ⌄][☑ 선택] ┘
         # 등록 오류는 줄이 아니라 URL 칸 아래 오류 말풍선이다(#536)
         # 남는 폭은 URL 입력이 다 받는다(설계: URL 입력이 남는 폭). 저장 위치 버튼은 고정 폭이다
         # (SaveLocationButton.applyWidth). 설정 톱니(#245)는 메뉴바 「설정」으로 옮겼다.
@@ -423,17 +422,16 @@ class VodDownloader(QMainWindow):
             self.settingsButton, tone="tip", once=True, timeout_ms=LANGUAGE_NOTICE_MS
         )
 
-        # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 칩(무엇을 볼지), 오른쪽 묶음 = 정렬 · 선택(어떻게 볼지).
-        # 칩 폭은 지금 글에 맞고, 정렬 버튼은 고정 폭(가장 긴 정렬 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
+        # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 필터 선택 칸(무엇을 볼지, #710), 오른쪽 묶음 = 정렬 · 선택
+        # (어떻게 볼지). 선택 칸 · 정렬 버튼은 고정 폭(가장 긴 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
         # 오른쪽 묶음은 1줄과 같은 간격이라 오른쪽 끝선이 1줄과 맞는다(정렬 ↔ 저장 위치, 선택 ↔ +). 나중에 들어올
         # 목록 검색 버튼은 이 묶음 맨 앞(정렬 앞)에 더한다
         self.filterRowLayout = QHBoxLayout()
         self.filterRowLayout.setSpacing(8)
         self.filterRowLayout.setObjectName("filterRowLayout")
-        self.filterChipBar = FilterChips(self.headerFrame)
-        self.filterChipBar.setObjectName("filterChipBar")
-        self.filterChips = self.filterChipBar.chips
-        self.filterRowLayout.addWidget(self.filterChipBar)
+        self.statusFilter = StatusFilterCombo(self.headerFrame)
+        self.statusFilter.setObjectName("statusFilter")
+        self.filterRowLayout.addWidget(self.statusFilter)
         self.filterRowLayout.addStretch(1)
         self.viewToolsLayout = QHBoxLayout()
         self.viewToolsLayout.setObjectName("viewToolsLayout")
@@ -509,13 +507,8 @@ class VodDownloader(QMainWindow):
         QWidget.setTabOrder(self.settingsButton, self.urlInput)
         QWidget.setTabOrder(self.urlInput, self.saveLocationButton)
         QWidget.setTabOrder(self.saveLocationButton, self.fetchButton)
-        # 좁은 폭 상태 드롭다운은 칩 앞 — 보이는 모양의 것만 Tab이 들른다(숨은 위젯은 건너뛴다)
-        QWidget.setTabOrder(self.fetchButton, self.filterChipBar.dropButton)
-        QWidget.setTabOrder(self.filterChipBar.dropButton, self.filterChips["all"])
-        chips = list(self.filterChips.values())
-        for before, after in zip(chips, chips[1:]):
-            QWidget.setTabOrder(before, after)
-        QWidget.setTabOrder(chips[-1], self.sortButton)
+        QWidget.setTabOrder(self.fetchButton, self.statusFilter)
+        QWidget.setTabOrder(self.statusFilter, self.sortButton)
         QWidget.setTabOrder(self.sortButton, self.selectButton)
         QWidget.setTabOrder(self.selectButton, self.listView)
         QWidget.setTabOrder(self.listView, self.downloadButton)
@@ -615,8 +608,8 @@ class VodDownloader(QMainWindow):
         self.infoLayout.setContentsMargins(pad_x, pad_y, pad_x, pad_y)
         self._equalizeHeaderButtons()
         self._squareFooterButtons()
-        # 헤더바 2줄의 칩 · 정렬 버튼 폭(지금 글 · 가장 긴 이름) — 창 최소폭 계산 전에 건다
-        self.filterChipBar.applyWidth()
+        # 헤더바 2줄의 상태 필터 · 정렬 버튼 폭(가장 긴 이름) — 창 최소폭 계산 전에 건다
+        self.statusFilter.applyWidth()
         self.sortButton.applyWidth()
 
     def barControls(self) -> list[QWidget]:
@@ -627,8 +620,7 @@ class VodDownloader(QMainWindow):
             self.urlInput,
             self.saveLocationButton,
             self.fetchButton,
-            self.filterChipBar.dropButton,
-            *self.filterChips.values(),
+            self.statusFilter,
             self.sortButton,
             self.selectButton,
             self.downloadButton,
@@ -808,9 +800,9 @@ class VodDownloader(QMainWindow):
     def _minimumParts(self) -> dict[str, int]:
         """창 최소폭의 줄마다 몫 — 좁은 폭 모양이 있는 줄은 끝까지 줄인 모양으로 센다 (#529).
 
-        헤더바 2줄 · 하단바를 지금 보이는 모양(칩 · 모니터링 칸)으로 세면 창이 그보다 좁아질 수 없어 줄인
-        모양이 나오지 않는다(설계 §2). 끝까지 줄인 모양은 카드 내용과 무관하게 센다 — 실패 칩은 늘 있다고
-        보고(숫자 세 자리), 하단바는 전체 속도 · 실행 결과 견본 글로 잰다. 목록은 카드 없는 목록의 최소폭이다.
+        헤더바 2줄 · 하단바를 지금 보이는 모양(정렬 글 · 모니터링 칸)으로 세면 창이 그보다 좁아질 수 없어 줄인
+        모양이 나오지 않는다(설계 §2). 끝까지 줄인 모양은 카드 내용과 무관하게 센다 — 상태 필터는 세 자리 고정
+        폭이고, 하단바는 전체 속도 · 실행 결과 견본 글로 잰다. 목록은 카드 없는 목록의 최소폭이다.
         """
         header = self._barChrome(self.headerRow, self.headerFrame, self.headerFrameLayout)
         footer = self._barChrome(self.infoRow, self.infoFrame, self.infoLayout)
@@ -824,7 +816,7 @@ class VodDownloader(QMainWindow):
         return {
             "메뉴바": self.menuRow.minimumSize().width(),
             "헤더바 1줄": self.headerRow1Needs()[-1] + header,
-            "헤더바 2줄": self.headerRow2Needs(True)[-1] + header,
+            "헤더바 2줄": self.headerRow2Needs()[-1] + header,
             "목록": self.listView.minimumSizeHint().width(),
             # 띠 행은 목록 좌우 끝까지 간다(바깥 여백 0, #611). 스크롤바는 행 위에 겹쳐 그려져 자리를 차지하지
             # 않으므로 다 접은 카드 폭이 그대로 창 몫이다
@@ -853,30 +845,21 @@ class VodDownloader(QMainWindow):
         rest = URL_MIN_WIDTH + self.fetchButton.minimumWidth() + 2 * self.urlRowLayout.spacing()
         return [rest + save.textWidth(), rest + save.iconWidth()]
 
-    def headerRow2Needs(self, failed: bool) -> list[int]:
-        """헤더바 2줄이 단계마다 바라는 폭 — 0 칩 · 1 드롭다운 · 2 드롭다운 + 정렬 아이콘 (#529).
+    def headerRow2Needs(self) -> list[int]:
+        """헤더바 2줄이 단계마다 바라는 폭 — 0 정렬 글 · 1 정렬 아이콘 (#529 · #710).
 
-        지금 보이는 모양과 무관하다 — 칩 줄(지금 숫자의 칩 폭) · 드롭다운(실패 칩은 세 자리) · 정렬 두 모양의
-        폭과 선택 버튼 폭, 사이 간격(늘어나는 빈칸 옆에는 간격이 없다 — 칩 줄 ↔ 오른쪽 묶음 하나, 묶음 안 정렬 ↔
-        선택 하나)으로 센다. 줄어드는 폭이 큰 것(칩)부터 줄인다(설계 §2). 칩 모양 폭은 숫자를 따르므로 숫자가
-        바뀌면 다시 센다(`countsChanged` → `_applyHeaderShape`).
-
-        Args:
-            failed: 좁은 폭에서 실패 칩이 드롭다운 옆에 남는지(실패 카드가 있는지)
+        지금 보이는 모양과 무관하다 — 상태 필터 선택 칸(세 자리 고정 폭) · 정렬 두 모양의 폭과 선택 버튼 폭, 사이
+        간격(늘어나는 빈칸 옆에는 간격이 없다 — 선택 칸 ↔ 오른쪽 묶음 하나, 묶음 안 정렬 ↔ 선택 하나)으로 센다.
+        선택 칸 폭은 숫자와 무관하므로 숫자가 바뀌어도 다시 세지 않는다.
         """
-        chips = self.filterChipBar
         sort = self.sortButton
-        tail = (
-            self.selectButton.minimumWidth()
+        fixed = (
+            self.statusFilter.minimumWidth()
+            + self.selectButton.minimumWidth()
             + self.filterRowLayout.spacing()
             + self.viewToolsLayout.spacing()
         )
-        compact = chips.compactWidth(failed)
-        return [
-            chips.chipsWidth() + sort.textWidth() + tail,
-            compact + sort.textWidth() + tail,
-            compact + sort.iconWidth() + tail,
-        ]
+        return [fixed + sort.textWidth(), fixed + sort.iconWidth()]
 
     def footerNeeds(self) -> list[int]:
         """하단바가 단계마다 바라는 폭 — 단계 = 뺀 모니터링 칸 수(연결 · 메모리 · 남은 시간 · 여유) (#529).
@@ -910,16 +893,14 @@ class VodDownloader(QMainWindow):
         self._settleLayout()
 
     def _applyHeaderShape(self) -> None:
-        """헤더바 2줄을 창 폭에 맞는 단계의 모양으로 — 칩 → 드롭다운, 정렬 글 → 아이콘 (#529)."""
+        """헤더바 2줄을 창 폭에 맞는 단계의 모양으로 — 정렬 글 → 아이콘 (#529 · #710)."""
         room = self._barRoom(self.headerRow, self.headerFrame, self.headerFrameLayout)
-        needs = self.headerRow2Needs(self.filterChipBar.hasFailed())
-        level = step_level(needs, room, self._headerLevel)
+        level = step_level(self.headerRow2Needs(), room, self._headerLevel)
         if level == self._headerLevel:
             return
         self._headerLevel = level
         self.headerShapeChanges += 1
-        self.filterChipBar.setCompact(level >= 1)
-        self.sortButton.setCompact(level >= 2)
+        self.sortButton.setCompact(level >= 1)
         self._settleLayout()
 
     def _applyFooterShape(self) -> None:

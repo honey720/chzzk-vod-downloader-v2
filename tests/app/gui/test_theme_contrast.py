@@ -95,6 +95,8 @@ PAIRS = [
     ("text", "barSelected", 4.5, "고른 칩 · 켠 선택 버튼 글 ↔ 고른 면(#611 176t)"),
     ("text", "barSelected", 4.5, "고른 실패 칩 글(text) ↔ 고른 면(#611 176u)"),
     ("accent", "barBg", 3.0, "고른 칩 · 켠 선택 버튼 focus ring ↔ 바 면(176u) — 그림"),
+    ("accentHover", "fieldBg", 4.5, "필터가 걸린 상태 필터 칸 글 ↔ 칸 면(#710)"),
+    ("accent", "fieldBg", 3.0, "필터가 걸린 상태 필터 칸 테두리 ↔ 칸 면(#710) — 그림"),
     ("text", "menuHover", 4.5, "메뉴 항목 이름 ↔ 메뉴 호버 면(#536)"),
     ("textMuted", "menuHover", 4.5, "메뉴 흐린 경로 · 머리글 ↔ 메뉴 호버 면(#536)"),
     ("textMuted", "surface", 4.5, "메뉴 흐린 경로 · 머리글 ↔ 메뉴 면(#536)"),
