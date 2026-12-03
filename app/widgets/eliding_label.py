@@ -182,7 +182,6 @@ class ElidingLabel(QLabel):
         super().changeEvent(event)
         if self._max_lines > 1 and event.type() == QEvent.Type.FontChange:
             # 글꼴이 바뀌면(QSS 글 크기) 같은 폭에서도 줄 수 · 줄 높이가 달라진다
-            self._shown_lines = 0
             self._applyElide(force=True)
 
     def _applyElide(self, force: bool = False) -> None:
@@ -195,11 +194,10 @@ class ElidingLabel(QLabel):
             return
         self._last_elide_width = width
         if self._max_lines > 1:
+            # 줄 수가 바뀌면 보이는 글도 바뀌어 아래 QLabel.setText가 updateGeometry를 부른다 — 행 높이를 다시 받는다
             lines, self._cut = self._wrap(width)
+            self._shown_lines = len(lines)
             shown = "\n".join(lines)
-            if len(lines) != self._shown_lines:
-                self._shown_lines = len(lines)
-                self.updateGeometry()  # 줄 수가 바뀌면 행 높이를 다시 받는다
         else:
             metrics = QFontMetrics(self.font())
             shown = metrics.elidedText(self._full_text, self._elide_mode, width)

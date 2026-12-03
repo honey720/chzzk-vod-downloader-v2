@@ -327,6 +327,21 @@ class TestMaxLines:
         assert not label.isElided() and label.toolTip() == ""
         assert label.sizeHint().height() == self._line_height(label)
 
+    def test_bigger_font_redoes_the_lines_at_the_same_width(self, qapp) -> None:
+        """폭은 그대로 글꼴만 커지면 줄 수와 바라는 높이가 새 글꼴로 다시 맞춰져야 한다.
+
+        max_lines=3 · "W" × 20 · 폭 W 20.5개(한 줄) -> 글꼴 크기 × 2 -> 두 줄 이상, 높이 = 줄 수 × 새 줄 높이
+        """
+        label = self._label("W" * 20)
+        assert len(self._show(label, self._width(label, 20))) == 1, "전제 — 한 줄"
+        font = label.font()
+        font.setPixelSize(2 * label.fontMetrics().height())
+        label.setFont(font)
+        QApplication.processEvents()
+        lines = QLabel.text(label).split("\n")
+        assert len(lines) >= 2
+        assert label.sizeHint().height() == len(lines) * self._line_height(label)
+
     def test_one_line_label_does_not_wrap(self, qapp) -> None:
         """기본(max_lines=1) 라벨이면 넘치는 글이 줄 바꿈 없이 한 줄 말줄임이어야 한다.
 
