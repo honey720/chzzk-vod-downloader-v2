@@ -209,6 +209,19 @@ def test_chip_inserts_its_token_at_the_cursor(opened: Opener, token: str) -> Non
     assert dialog.nameTemplate.hasFocus()
 
 
+def test_saved_template_with_an_emoji_opens_with_the_cursor_at_the_end(opened: Opener) -> None:
+    """이모지가 든 템플릿으로 창을 열면 커서가 글 끝이고 칩이 끝에 들어가야 한다.
+
+    "😀{title}"(UTF-16 9단위) · 칩 「해상도」 -> 커서 9, 글 "😀{title}{resolution}"
+    """
+    dialog = opened("😀{title}")
+    field = dialog.nameTemplate
+    assert field.cursorPosition() == 9  # 이모지 2 + 「{title}」 7
+    field.setFocus()
+    _click_chip(dialog, "resolution")
+    assert field.text() == "😀{title}{resolution}"
+
+
 def test_token_inserted_by_a_chip_is_painted(qtbot: QtBot, opened: Opener) -> None:
     """칩으로 넣은 토큰이면 그 토큰 범위에 연한 강조 면이 있어야 한다.
 
@@ -234,9 +247,12 @@ def test_token_inserted_by_a_chip_is_painted(qtbot: QtBot, opened: Opener) -> No
         field.setCursorPosition(8)
         right = field.cursorRect().center().x()
         image = field.grab().toImage()
-        x = (left + right) // 2
+        # 그림은 기기 픽셀 — 위젯 좌표 · 테두리 폭을 배율만큼 늘린다
+        ratio = image.devicePixelRatio()
+        x = int((left + right) // 2 * ratio)
+        edge = round(2 * ratio)
         # 위아래 테두리 두 줄(초점이면 accent)은 보지 않는다
-        return any(image.pixelColor(x, y) == accent for y in range(2, image.height() - 2))
+        return any(image.pixelColor(x, y) == accent for y in range(edge, image.height() - edge))
 
     qtbot.waitUntil(painted, timeout=WAIT_MS)
 

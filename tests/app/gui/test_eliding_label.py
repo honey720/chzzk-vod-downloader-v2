@@ -299,6 +299,18 @@ class TestMaxLines:
         assert [line.rstrip() for line in lines] == ["WWW", "W" * 8]
         assert not label.isElided()
 
+    def test_text_with_emoji_keeps_every_character_across_lines(self, qapp) -> None:
+        """이모지가 든 글을 여러 줄로 나누면 줄을 이은 글이 원래 글과 같아야 한다.
+
+        max_lines=3 · "😀" + "W" × 14 + "😀" + "W" × 4 · 폭 W 10.5개 -> 두 줄 이상, 줄을 이으면 원래 글, 잘리지 않음
+        """
+        text = "😀" + "W" * 14 + "😀" + "W" * 4
+        label = self._label(text)
+        lines = self._show(label, self._width(label))
+        assert len(lines) >= 2
+        assert "".join(lines) == text
+        assert not label.isElided()
+
     def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, qapp) -> None:
         """최대 줄 수를 넘는 글이면 마지막 줄 끝이 말줄임이고 툴팁이 전체 글이어야 한다.
 

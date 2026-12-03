@@ -119,6 +119,13 @@ class ElidingLabel(QLabel):
         metrics = QFontMetrics(self.font())
         if width <= 0:
             return [metrics.elidedText(text, self._elide_mode, 0)], True
+        # 줄 자리(textStart · textLength)는 UTF-16 단위다 — 이모지 하나가 2라 파이썬 글자 자리로 자르지 않는다
+        units = text.encode("utf-16-le")
+
+        def part(start: int, length: int | None = None) -> str:
+            end = len(units) if length is None else 2 * (start + length)
+            return units[2 * start : end].decode("utf-16-le")
+
         layout = QTextLayout(text, self.font())
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -133,9 +140,9 @@ class ElidingLabel(QLabel):
             starts.append((line.textStart(), line.textLength()))
         layout.endLayout()
         if len(starts) <= self._max_lines:
-            return [text[start : start + length] for start, length in starts], False
-        lines = [text[start : start + length] for start, length in starts[: self._max_lines - 1]]
-        rest = text[starts[self._max_lines - 1][0] :]
+            return [part(start, length) for start, length in starts], False
+        lines = [part(start, length) for start, length in starts[: self._max_lines - 1]]
+        rest = part(starts[self._max_lines - 1][0])
         lines.append(metrics.elidedText(rest, self._elide_mode, width))
         return lines, True
 

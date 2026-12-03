@@ -1128,7 +1128,7 @@ class SettingDialog(QDialog):
             self.defaultResolution.setCurrentIndex(index)
 
         self.nameTemplate.setText(settings.load_setting("fileNameTemplate"))
-        self.nameTemplate.setCursorPosition(len(self.nameTemplate.text()))
+        self.nameTemplate.end(False)  # 커서를 글 끝으로 — 자리는 UTF-16 단위라 len()이 아니다
         self._refreshNameTemplate()
 
         self.theme.addItem(self.tr("System"), "system")
