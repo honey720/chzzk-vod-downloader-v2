@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 import app.system.settings as settings
 import app.theme as theme
 import app.widgets.overlay_scrollbar as overlay_scrollbar
+import app.widgets.step_scroll as step_scroll
 import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
@@ -91,6 +92,12 @@ def language(
 def _no_high_contrast(monkeypatch: pytest.MonkeyPatch) -> None:
     """OS 고대비 설정을 끈 것으로 고정한다 — 고대비면 스크롤바가 흐려지지 않는다(실행 머신 설정에 기대지 않는다)."""
     monkeypatch.setattr(overlay_scrollbar, "high_contrast", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_scroll_animation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """휠 애니메이션 시간을 0으로 둔다 — 휠 한 칸이 바로 옮긴다(#711). 애니메이션은 test_wheel_scroll.py가 잰다."""
+    monkeypatch.setattr(step_scroll, "SCROLL_ANIMATION_MS", 0)
 
 
 Opener = Callable[..., SettingDialog]
