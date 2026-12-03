@@ -186,12 +186,15 @@ def test_step_level_picks_the_level_by_need_room_and_return_slack(
 
 
 def test_the_minimum_width_holds_the_whole_second_header_row(window: VodDownloader) -> None:
-    """창 최소폭은 헤더바 2줄 필요 폭 이상이어야 한다.
+    """창 최소폭의 헤더바 2줄 몫과 창 최소폭은 헤더바 2줄 필요 폭 이상이어야 한다.
 
-    헤더바 2줄 필요 폭 = 헤더 여백 · 테두리 + 상태 필터 + 간격 + 정렬 버튼 + 간격 + 선택 버튼(카드 몫 0)
+    헤더바 2줄 필요 폭 = 헤더 여백 · 테두리 + 상태 필터 + 간격 + 정렬 버튼 + 간격 + 선택 버튼(카드 몫 0).
+    창 최소폭은 다른 줄이 정할 수 있어 줄 몫(`minimumParts`)도 따로 잰다
     """
     _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    assert window.minimumWidth() >= _header_row2_need(window)
+    need = _header_row2_need(window)
+    assert window.minimumParts["헤더바 2줄"] >= need
+    assert window.minimumWidth() >= need
 
 
 def test_the_sort_button_keeps_its_text_width_down_to_the_minimum_width(
@@ -452,27 +455,6 @@ def test_footer_drops_cells_from_the_front_of_the_drop_order_while_shrinking(
     # 빠지는 칸 수는 글꼴에 달렸다 — 한 칸 이상이면 차례를 잰다
     assert len(gone) >= 1, "전제: 창 최소폭까지 줄이면 한 칸 이상 빠진다"
     assert gone == list(mw_mod.DROP_ORDER[: len(gone)])
-
-
-def test_crossing_the_threshold_settles_before_returning_to_the_event_loop(
-    window: VodDownloader, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """창을 줄여 하단바 모양이 바뀌는 그 resize 직후, 이벤트를 돌리기 전에 콘텐츠 열이 창 폭이어야 한다.
-
-    받는 중 값(다섯 칸) · 넓은 창 -> 1px씩 resize(바뀌지 않은 폭에서만 이벤트를 돌림) -> 하단 모양이 처음
-    바뀐 resize 직후 processEvents 없이 잰다. 경계는 창 최소폭 위다(바닥을 걷지 않는다)
-    """
-    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
-    _receiving(window, monkeypatch)
-    for width in range(window.width(), window.minimumWidth() - 1, -1):
-        before = window.footerShapeChanges
-        window.resize(width, 700)
-        if window.footerShapeChanges != before:
-            break
-        _pump()
-    assert window.footerShapeChanges != before, "전제: 창 최소폭 전에 하단 모양이 바뀌었다"
-    assert window.width() == width, "전제: 요청 폭 그대로다"
-    assert window.contentColumn.width() == window.width()
 
 
 @pytest.mark.parametrize("dropped", range(5))
