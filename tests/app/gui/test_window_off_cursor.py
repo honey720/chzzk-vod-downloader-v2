@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
@@ -1153,18 +1154,26 @@ def test_a_window_that_would_be_pushed_over_the_cursor_is_moved_off_it(
     win.hide()
 
 
-def _pushed_at_resize(keeper: WindowOffCursor, win: QWidget, by: int, grow: int = 5) -> QPoint:
-    """`grow`px 높이며 OS가 `by`px 위로 민 것처럼 하고, 이벤트를 처리한 뒤 민 자리를 돌려준다."""
+def _pushed_at_resize(
+    qtbot: QtBot, keeper: WindowOffCursor, win: QWidget, by: int, grow: int = 5
+) -> QPoint:
+    """`grow`px 높이며 OS가 `by`px 위로 민 것처럼 하고, 위젯이 민 자리에 닿으면 그 자리를 돌려준다.
+
+    xcb는 `QWindow.setFramePosition`을 X 서버에 요청만 하고, 위젯 `pos()`는 X 서버가 돌려준
+    ConfigureNotify를 처리한 뒤에 바뀐다. 그래서 `processEvents()` 한 번이 아니라 닿을 때까지 기다린다.
+    """
     spot = win.pos() - QPoint(0, by)
 
     def resize(widget: QWidget, *args: int) -> None:
         ORIGINAL_RESIZE(widget, *args)
         widget.windowHandle().setFramePosition(spot)
 
+    def at_spot() -> None:
+        assert win.pos() == spot, "전제: 민 자리에 있다"
+
     _FakeCursor.at = QPoint(-9999, -9999)
     keeper.wrap_resize(resize)(win, win.width(), win.height() + grow)
-    QApplication.processEvents()
-    assert win.pos() == spot, "전제: 민 자리에 있다"
+    qtbot.waitUntil(at_spot)
     assert win.testAttribute(Qt.WidgetAttribute.WA_Moved), "전제: 자리를 정한 창이다"
     return spot
 
@@ -1172,6 +1181,7 @@ def _pushed_at_resize(keeper: WindowOffCursor, win: QWidget, by: int, grow: int 
 @pytest.mark.parametrize("pushes", [1, 2], ids=["once", "twice"])
 def test_the_helper_still_owns_the_spot_the_os_pushed_its_window_to(
     qapp: QApplication,
+    qtbot: QtBot,
     keeper: WindowOffCursor,
     monkeypatch: pytest.MonkeyPatch,
     pushing: Callable[[bool], None],
@@ -1185,7 +1195,7 @@ def test_the_helper_still_owns_the_spot_the_os_pushed_its_window_to(
     pushing(True)
     win = _moved_at_show(qapp, keeper, monkeypatch)
     for _ in range(pushes):
-        _pushed_at_resize(keeper, win, 20)
+        _pushed_at_resize(qtbot, keeper, win, 20)
     _grow_over_the_cursor(keeper, win)
     assert keeper.take() == {"grow_moved": 1}
     assert keeper.take_skipped() == {}
@@ -1194,6 +1204,7 @@ def test_the_helper_still_owns_the_spot_the_os_pushed_its_window_to(
 
 def test_a_pushed_window_is_still_owned_before_events_are_processed(
     qapp: QApplication,
+    qtbot: QtBot,
     keeper: WindowOffCursor,
     monkeypatch: pytest.MonkeyPatch,
     pushing: Callable[[bool], None],
@@ -1204,7 +1215,7 @@ def test_a_pushed_window_is_still_owned_before_events_are_processed(
     """
     pushing(True)
     win = _moved_at_show(qapp, keeper, monkeypatch)
-    first = _pushed_at_resize(keeper, win, 20)
+    first = _pushed_at_resize(qtbot, keeper, win, 20)
     # 이벤트를 처리하기 전의 낡은 `pos()` — 네이티브 창은 이미 더 위에 있다
     monkeypatch.setattr(win, "pos", lambda: first)
 
@@ -1220,6 +1231,7 @@ def test_a_pushed_window_is_still_owned_before_events_are_processed(
 
 def test_a_pushed_window_the_test_then_moved_is_left_alone(
     qapp: QApplication,
+    qtbot: QtBot,
     keeper: WindowOffCursor,
     monkeypatch: pytest.MonkeyPatch,
     pushing: Callable[[bool], None],
@@ -1230,7 +1242,7 @@ def test_a_pushed_window_the_test_then_moved_is_left_alone(
     """
     pushing(True)
     win = _moved_at_show(qapp, keeper, monkeypatch)
-    spot = _pushed_at_resize(keeper, win, 20)
+    spot = _pushed_at_resize(qtbot, keeper, win, 20)
     win.move(spot)
     _grow_over_the_cursor(keeper, win)
     assert keeper.take() == {}
@@ -1269,6 +1281,7 @@ def test_a_window_placed_while_resizing_is_not_owned(
 
 def test_a_window_moved_by_the_system_where_it_does_not_push_is_left_alone(
     qapp: QApplication,
+    qtbot: QtBot,
     keeper: WindowOffCursor,
     monkeypatch: pytest.MonkeyPatch,
     pushing: Callable[[bool], None],
@@ -1279,7 +1292,7 @@ def test_a_window_moved_by_the_system_where_it_does_not_push_is_left_alone(
     """
     pushing(False)
     win = _moved_at_show(qapp, keeper, monkeypatch)
-    _pushed_at_resize(keeper, win, 20)
+    _pushed_at_resize(qtbot, keeper, win, 20)
     _grow_over_the_cursor(keeper, win)
     assert keeper.take() == {}
     assert keeper.take_skipped() == {"placed_by_others": 1}
