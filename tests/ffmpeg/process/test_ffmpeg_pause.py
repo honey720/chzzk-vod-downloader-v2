@@ -433,6 +433,55 @@ def test_a_paused_ffmpeg_ends_when_told_to_stop(launched, launch_hooks, reportin
     assert launched and all(process.poll() is not None for process in launched)
 
 
+def test_a_pause_arriving_while_launching_is_seen_before_the_first_poll_interval(
+    monkeypatch, launched, launch_hooks
+) -> None:
+    """띄우는 사이에 일시정지가 켜지면 출력을 모으는 실행은 첫 확인 간격을 기다리지 않고 그 프로세스를 멈춰야 한다.
+
+    확인 간격(_STOP_POLL_SECONDS) 30초. 10분 도는 명령을 should_pause와 함께(진행 없이) 실행하고,
+    그 프로세스가 뜨는 순간 일시정지를 켬. 멈추기가 성공하면 그 프로세스를 끝내고, 5초 안에
+    멈추기가 없으면 테스트가 끝냄
+    -> 멈추기가 한 번 불려 성공했다, 테스트가 끝내기 전이다
+    """
+    monkeypatch.setattr(ffmpeg_module, "_STOP_POLL_SECONDS", 30.0)  # 첫 확인 간격 >> 5초 안전장치
+    pause = threading.Event()
+    guard_fired = threading.Event()
+    switches: list[tuple[bool, bool]] = []  # (멈추기인지, 됐는지)
+    guards: list[threading.Timer] = []
+    real_switch = ffmpeg_module._set_suspended
+
+    def switch(process: subprocess.Popen, suspended: bool) -> bool:
+        done = real_switch(process, suspended)
+        switches.append((suspended, done))
+        if suspended and done:
+            end_all([process])  # 멈춘 것을 봤다 — 10분을 기다리지 않는다
+        return done
+
+    def end_by_guard() -> None:
+        guard_fired.set()
+        end_all(launched)
+
+    def on_launch(command, process) -> None:
+        if is_long_running(command):
+            pause.set()  # 띄운 직후 · 제품이 프로세스를 지켜보기 전이다
+            guard = threading.Timer(5.0, end_by_guard)
+            guard.daemon = True
+            guard.start()
+            guards.append(guard)
+
+    monkeypatch.setattr(ffmpeg_module, "_set_suspended", switch)
+    launch_hooks.append(on_launch)
+
+    try:
+        run_ffmpeg(LONG_RUNNING, timeout=120, should_pause=pause.is_set)
+    finally:
+        for guard in guards:
+            guard.cancel()
+
+    assert switches == [(True, True)]
+    assert not guard_fired.is_set()
+
+
 def test_no_ffmpeg_is_launched_while_paused(tmp_path, launched) -> None:
     """일시정지 중에는 새 ffmpeg를 띄우지 않고, 풀리면 띄워야 한다.
 
