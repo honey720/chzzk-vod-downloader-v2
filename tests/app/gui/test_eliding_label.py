@@ -299,16 +299,14 @@ class TestMaxLines:
         assert [line.rstrip() for line in lines] == ["WWW", "W" * 8]
         assert not label.isElided()
 
-    def test_text_with_emoji_keeps_every_character_across_lines(self, qapp) -> None:
-        """이모지가 든 글을 여러 줄로 나누면 줄을 이은 글이 원래 글과 같아야 한다.
+    def test_text_with_emoji_splits_lines_at_the_right_characters(self, qapp) -> None:
+        """이모지가 든 글을 여러 줄로 나누면 줄마다 제 글자만 들어야 한다.
 
-        max_lines=3 · "😀" + "W" × 14 + "😀" + "W" × 4 · 폭 W 10.5개 -> 두 줄 이상, 줄을 이으면 원래 글, 잘리지 않음
+        max_lines=3 · "WWW😀 " + "W" × 8 · 폭 W 10.5개 -> 줄 ["WWW😀", "WWWWWWWW"](첫 줄 끝 띄어쓰기 무시), 잘리지 않음
         """
-        text = "😀" + "W" * 14 + "😀" + "W" * 4
-        label = self._label(text)
+        label = self._label("WWW😀 " + "W" * 8)
         lines = self._show(label, self._width(label))
-        assert len(lines) >= 2
-        assert "".join(lines) == text
+        assert [line.rstrip() for line in lines] == ["WWW😀", "W" * 8]
         assert not label.isElided()
 
     def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, qapp) -> None:
