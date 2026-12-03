@@ -1284,7 +1284,24 @@ class SettingDialog(QDialog):
         if not frame:
             frame = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
         room = self._availableHeight() - frame
-        self.resize(self.width(), min(self.settingLayout.totalSizeHint().height(), room))
+        self.resize(self.width(), min(self.sizeHint().height(), room))
+
+    def sizeHint(self) -> QSize:
+        """레이아웃이 바라는 크기 — 높이는 지금 창 폭에서 가장 높은 탭이 다 보이는 높이다.
+
+        쪽의 sizeHint는 줄 바꿈 라벨(파일명 미리 보기)을 그 라벨이 바라는 폭, 곧 한 줄에 다 드는 폭에서 잰다. 지금 폭에서
+        실제로 필요한 높이는 쪽의 heightForWidth다 — 쪽은 창 폭 전체를 쓴다(#648).
+        """
+        hint = super().sizeHint()
+        if not hasattr(self, "page"):
+            return hint  # setupUi 전
+        width = self.width()
+        hints = [page.sizeHint().height() for page in self.page.values()]
+        needs = [
+            page.heightForWidth(width) if page.hasHeightForWidth() else page_hint
+            for page, page_hint in zip(self.page.values(), hints)
+        ]
+        return QSize(hint.width(), hint.height() - max(hints) + max(needs))
 
     def _availableHeight(self) -> int:
         """화면 작업 영역(작업 표시줄 · 독 제외) 높이 — 테스트가 화면을 주입하는 이음새다."""
