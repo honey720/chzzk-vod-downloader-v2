@@ -2,13 +2,14 @@
 
 실제 전역 QSS · 앱 스타일로 잰다. 토큰 색은 그 토큰 글자 범위의 가운데 세로 한 줄 픽셀에 그 면 색이 있는지로
 본다(글자 획은 면 색과 다르다). 위아래 테두리 줄은 보지 않는다. 키는 칸에 직접 보내는 합성 이벤트다.
+면 색의 기대값은 테스트가 테마의 강조색 · 오류색 · 칸 면에서 직접 섞어 만든다(`_face`).
 """
 
 from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QInputMethodEvent
+from PySide6.QtGui import QColor, QGuiApplication, QInputMethodEvent, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
@@ -58,23 +59,66 @@ def _field(qtbot: QtBot, text: str = "") -> TemplateField:
     return field
 
 
+def _edge_x(field: TemplateField, position: int) -> int:
+    """글자 자리 하나의 x — 커서를 잠깐 옮겨 잰다(선택 · 조합 글이 없을 때만 부른다)."""
+    keep = field.cursorPosition()
+    field.setCursorPosition(position)
+    x = field.cursorRect().center().x()
+    field.setCursorPosition(keep)
+    return x
+
+
+def _x_has(field: TemplateField, x: int, color: str) -> bool:
+    """칸 그림의 x 세로 줄에 그 색 픽셀이 있는지 — 위아래 테두리(초점이면 accent)는 뺀다."""
+    image = field.grab().toImage()
+    target = QColor(color)
+    return any(image.pixelColor(x, y) == target for y in range(EDGE, image.height() - EDGE))
+
+
 def _column_has(field: TemplateField, start: int, end: int, color: str) -> bool:
     """글자 start ~ end 범위의 가운데 x 세로 줄에 그 색 픽셀이 있는지."""
-    keep = field.cursorPosition()
-    field.setCursorPosition(start)
-    left = field.cursorRect().center().x()
-    field.setCursorPosition(end)
-    right = field.cursorRect().center().x()
-    field.setCursorPosition(keep)
-    image = field.grab().toImage()
-    x = (left + right) // 2
-    target = QColor(color)
-    # 위아래 테두리(초점이면 accent)는 뺀다
-    return any(image.pixelColor(x, y) == target for y in range(EDGE, image.height() - EDGE))
+    return _x_has(field, (_edge_x(field, start) + _edge_x(field, end)) // 2, color)
 
 
 def _token(name: str) -> str:
     return theme.current_tokens()[name]
+
+
+def _face(name: str) -> str:
+    """강조색 · 오류색을 칸 면 위에 불투명도 0.2로 얹은 색 — 테마 함수를 부르지 않고 테스트가 섞는다."""
+    color, ground = _token(name), _token("fieldBg")
+    mixed = (
+        round(int(ground[i : i + 2], 16) * 0.8 + int(color[i : i + 2], 16) * 0.2) for i in (1, 3, 5)
+    )
+    return "#" + "".join(f"{value:02x}" for value in mixed)
+
+
+def _face_pixels(field: TemplateField, color: str) -> int:
+    """칸 그림 안에서 그 색 픽셀 수 — 위아래 테두리 줄은 뺀다."""
+    image = field.grab().toImage()
+    target = QColor(color)
+    return sum(
+        image.pixelColor(x, y) == target
+        for x in range(image.width())
+        for y in range(EDGE, image.height() - EDGE)
+    )
+
+
+def _compose(field: TemplateField, preedit: str, commit: str = "") -> None:
+    """입력기 조합 이벤트 하나를 보낸다 — 조합 글 밑줄 서식과 조합 끝 커서를 함께 단다(입력기가 보내는 꼴)."""
+    underline = QTextCharFormat()
+    underline.setFontUnderline(True)
+    length = len(preedit)
+    attributes = [
+        QInputMethodEvent.Attribute(
+            QInputMethodEvent.AttributeType.TextFormat, 0, length, underline
+        ),
+        QInputMethodEvent.Attribute(QInputMethodEvent.AttributeType.Cursor, length, 1, None),
+    ]
+    event = QInputMethodEvent(preedit, attributes if preedit else [])
+    if commit:
+        event.setCommitString(commit)
+    QApplication.sendEvent(field, event)
 
 
 def _key(field: TemplateField, key: Qt.Key, modifier=Qt.KeyboardModifier.NoModifier) -> None:
@@ -84,25 +128,49 @@ def _key(field: TemplateField, key: Qt.Key, modifier=Qt.KeyboardModifier.NoModif
 # ================================================================ 색
 
 
-def test_known_token_has_the_accent_face(qtbot: QtBot) -> None:
-    """아는 토큰이면 그 글자 범위에 accent 면이 있고 stateFailed 면은 없어야 한다.
+def test_known_token_has_the_light_accent_face(qtbot: QtBot) -> None:
+    """아는 토큰이면 그 글자 범위에 연한 강조 면이 있고 진한 강조 면 · 오류 면은 없어야 한다.
 
-    "a {title} b" -> 「{title}」 범위에 accent, stateFailed 없음 · 「a」 범위에 accent 없음
+    "a {title} b" -> 「{title}」 범위에 accent 0.2 면, accent · 오류 면 없음 · 「a」 범위에 면 없음
     """
     field = _field(qtbot, "a {title} b")
-    qtbot.waitUntil(lambda: _column_has(field, 2, 9, _token("accent")), timeout=WAIT_MS)
-    assert not _column_has(field, 2, 9, _token("stateFailed"))
-    assert not _column_has(field, 0, 1, _token("accent"))
+    qtbot.waitUntil(lambda: _column_has(field, 2, 9, _face("accent")), timeout=WAIT_MS)
+    assert not _column_has(field, 2, 9, _token("accent"))
+    assert not _column_has(field, 2, 9, _face("stateFailed"))
+    assert not _column_has(field, 0, 1, _face("accent"))
 
 
-def test_unknown_token_has_the_failed_face(qtbot: QtBot) -> None:
-    """모르는 토큰이면 그 글자 범위에 stateFailed 면이 있고 accent 면은 없어야 한다.
+def test_unknown_token_has_the_light_failed_face(qtbot: QtBot) -> None:
+    """모르는 토큰이면 그 글자 범위에 연한 오류 면이 있고 진한 오류 면 · 강조 면은 없어야 한다.
 
-    "a {titl} b" -> 「{titl}」 범위에 stateFailed, accent 없음
+    "a {titl} b" -> 「{titl}」 범위에 stateFailed 0.2 면, stateFailed · 강조 면 없음
     """
     field = _field(qtbot, "a {titl} b")
-    qtbot.waitUntil(lambda: _column_has(field, 2, 8, _token("stateFailed")), timeout=WAIT_MS)
-    assert not _column_has(field, 2, 8, _token("accent"))
+    qtbot.waitUntil(lambda: _column_has(field, 2, 8, _face("stateFailed")), timeout=WAIT_MS)
+    assert not _column_has(field, 2, 8, _token("stateFailed"))
+    assert not _column_has(field, 2, 8, _face("accent"))
+
+
+def test_token_text_has_the_plain_text_color(qtbot: QtBot) -> None:
+    """토큰 글자는 보통 글색이어야 하고 onAccent 글색이 아니어야 한다.
+
+    "{title}" -> 칸 그림에 text 색 픽셀 있음, onAccent 색 픽셀 없음
+    """
+    field = _field(qtbot, "{title}")
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
+    assert _face_pixels(field, _token("text")) > 0
+    assert _face_pixels(field, _token("onAccent")) == 0
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_token_faces_keep_text_contrast(qapp: QApplication, scheme: str) -> None:
+    """두 토큰 면 위 글(text) 대비가 4.5 이상이어야 한다.
+
+    다크 · 라이트, 면 = accent · stateFailed를 fieldBg 위 0.2 -> text 대비 ≥ 4.5
+    """
+    _apply(qapp, scheme)
+    for name in ("accent", "stateFailed"):
+        assert theme.contrast_ratio(_token("text"), _face(name)) >= 4.5, name
 
 
 def test_text_is_unchanged_by_painting(qtbot: QtBot) -> None:
@@ -112,24 +180,39 @@ def test_text_is_unchanged_by_painting(qtbot: QtBot) -> None:
     """
     field = _field(qtbot, "{title} {foo}")
     field.setCursorPosition(0)
-    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _token("accent")), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
     assert field.text() == "{title} {foo}"
     assert field.cursorPosition() == 0
 
 
 def test_theme_change_repaints_with_the_new_colors(qtbot: QtBot, qapp: QApplication) -> None:
-    """테마를 라이트로 바꾸면 토큰 면이 라이트 accent여야 한다.
+    """테마를 라이트로 바꾸면 토큰 면이 라이트 연한 강조 면이어야 한다.
 
-    다크 accent 확인 → 라이트 적용 -> 「{title}」 범위에 라이트 accent, 다크 accent 없음
+    다크 면 확인 → 라이트 적용 -> 「{title}」 범위에 라이트 면, 다크 면 없음
     """
     field = _field(qtbot, "{title}")
-    dark = _token("accent")
+    dark = _face("accent")
     qtbot.waitUntil(lambda: _column_has(field, 0, 7, dark), timeout=WAIT_MS)
     _apply(qapp, "light")
-    light = _token("accent")
-    assert light != dark, "전제 — 두 테마의 accent가 다르다"
+    light = _face("accent")
+    assert light != dark, "전제 — 두 테마의 면이 다르다"
     qtbot.waitUntil(lambda: _column_has(field, 0, 7, light), timeout=WAIT_MS)
     assert not _column_has(field, 0, 7, dark)
+
+
+def test_selection_is_drawn_over_the_token_face(qtbot: QtBot) -> None:
+    """토큰을 고르면 그 범위에 선택 면(Highlight)이 보이고 토큰 면은 없어야 한다.
+
+    "a {title} b" · 선택 0 ~ 11 -> 「{title}」 범위에 palette Highlight, accent 0.2 면 없음
+    """
+    field = _field(qtbot, "a {title} b")
+    field.setFocus()
+    qtbot.waitUntil(lambda: _column_has(field, 2, 9, _face("accent")), timeout=WAIT_MS)
+    x = (_edge_x(field, 2) + _edge_x(field, 9)) // 2
+    field.setSelection(0, 11)
+    highlight = field.palette().color(field.palette().ColorRole.Highlight).name()
+    assert _x_has(field, x, highlight)
+    assert not _x_has(field, x, _face("accent"))
 
 
 # ================================================================ atomic token
@@ -273,8 +356,8 @@ def test_pasted_tokens_are_painted(qtbot: QtBot) -> None:
     QGuiApplication.clipboard().setText("{channel}{bad}")
     _key(field, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
     assert field.text() == "{channel}{bad}"
-    qtbot.waitUntil(lambda: _column_has(field, 0, 9, _token("accent")), timeout=WAIT_MS)
-    qtbot.waitUntil(lambda: _column_has(field, 9, 14, _token("stateFailed")), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 9, _face("accent")), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: _column_has(field, 9, 14, _face("stateFailed")), timeout=WAIT_MS)
 
 
 def test_input_method_composition_commits_and_paints_after(qtbot: QtBot) -> None:
@@ -296,7 +379,7 @@ def test_input_method_composition_commits_and_paints_after(qtbot: QtBot) -> None
     done.setCommitString("나")
     QApplication.sendEvent(field, done)
     assert field.text() == "{title}가나"
-    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _token("accent")), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
 
 
 def test_undo_restores_the_text_and_the_colors(qtbot: QtBot) -> None:
@@ -310,4 +393,178 @@ def test_undo_restores_the_text_and_the_colors(qtbot: QtBot) -> None:
     assert field.text() == "{title}x"
     _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
     assert field.text() == "{title}"
-    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _token("accent")), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
+
+
+def test_tokens_stay_painted_while_composing(qtbot: QtBot) -> None:
+    """한글 입력기가 조합 중이어도 다른 토큰의 면이 남아 있어야 한다.
+
+    "{title} " 끝에서 조합 「ㄱ」(확정 전) -> text "{title} ", 「{title}」 범위에 accent 0.2 면
+    """
+    field = _field(qtbot, "{title} ")
+    field.setFocus()
+    field.setCursorPosition(8)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
+    x = (_edge_x(field, 0) + _edge_x(field, 7)) // 2
+    _compose(field, "ㄱ")
+    QApplication.processEvents()
+    assert field.text() == "{title} ", "전제 — 조합 글은 아직 칸 글이 아니다"
+    assert _x_has(field, x, _face("accent"))
+
+
+def test_token_after_the_composition_moves_with_its_face(qtbot: QtBot) -> None:
+    """조합 글 뒤의 토큰은 조합 중 조합 전 오른끝보다 오른쪽까지 면이 있어야 한다.
+
+    "{titl}" 앞(커서 0)에서 조합 「가」 -> 조합 전 토큰 오른끝 + 3px 줄에 stateFailed 0.2 면
+    """
+    field = _field(qtbot, "{titl}")
+    field.setFocus()
+    field.setCursorPosition(0)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 6, _face("stateFailed")), timeout=WAIT_MS)
+    right = _edge_x(field, 6)
+    _compose(field, "가")
+    QApplication.processEvents()
+    assert _x_has(field, right + 3, _face("stateFailed"))  # 조합 글 폭은 3px보다 넓다
+
+
+def test_composed_text_has_no_token_face(qtbot: QtBot) -> None:
+    """조합 중인 글자 자리에는 토큰 면이 없어야 한다.
+
+    "{title}" 앞(커서 0)에서 조합 「가」 -> 조합 글 가운데 줄에 accent 0.2 면 없음
+    """
+    field = _field(qtbot, "{title}")
+    field.setFocus()
+    field.setCursorPosition(0)
+    qtbot.waitUntil(lambda: _column_has(field, 0, 7, _face("accent")), timeout=WAIT_MS)
+    left = _edge_x(field, 0)
+    _compose(field, "가")
+    QApplication.processEvents()
+    middle = left + field.fontMetrics().horizontalAdvance("가") // 2  # 조합 글 가운데
+    assert not _x_has(field, middle, _face("accent"))
+
+
+def test_composition_does_not_enter_the_undo_history(qtbot: QtBot) -> None:
+    """조합 · 확정 뒤 실행 취소 한 번이면 조합 전 글로 돌아가고 더 돌릴 것이 없어야 한다.
+
+    "{title}" · 커서 7 · 조합 「ㄱ」 → 「가」 → 확정 「가」 -> "{title}가", Ctrl+Z -> "{title}", 실행 취소 끝
+    """
+    field = _field(qtbot, "{title}")
+    field.setFocus()
+    field.setCursorPosition(7)
+    _compose(field, "ㄱ")
+    _compose(field, "가")
+    _compose(field, "", commit="가")
+    QApplication.processEvents()
+    assert field.text() == "{title}가"
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "{title}"
+    assert not field.isUndoAvailable()
+
+
+def test_focus_out_while_composing_keeps_painting(qtbot: QtBot) -> None:
+    """조합 중 초점을 잃은 뒤에 칸 글을 바꾸면 새 토큰이 칠해지고 옛 조합 글이 다시 나타나지 않아야 한다.
+
+    "{title}" 끝 조합 「ㄱ」 · 초점 나감 · setText("{channel}") -> text "{channel}", 0 ~ 9 accent 0.2 면
+    """
+    field = _field(qtbot, "{title}")
+    other = TemplateField(KNOWN)
+    qtbot.addWidget(other)
+    other.show()
+    field.setFocus()
+    field.setCursorPosition(7)
+    _compose(field, "ㄱ")
+    field.clearFocus()
+    QApplication.processEvents()
+    field.setText("{channel}")
+    qtbot.waitUntil(lambda: _column_has(field, 0, 9, _face("accent")), timeout=WAIT_MS)
+    assert field.text() == "{channel}"
+    assert field.displayText() == "{channel}"
+
+
+def test_chip_insert_is_one_undo_step(qtbot: QtBot) -> None:
+    """글자를 친 뒤 칩으로 토큰을 넣고 글자를 치면, 실행 취소가 한 행동씩 돌아가야 한다.
+
+    빈 칸 「a」 → insert("{title}") → 「b」 -> Ctrl+Z 세 번: "a{title}", "a", ""
+    """
+    field = _field(qtbot, "")
+    field.setFocus()
+    QTest.keyClicks(field, "a")
+    field.insert("{title}")
+    QTest.keyClicks(field, "b")
+    seen = []
+    for _ in range(3):
+        _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        seen.append(field.text())
+    assert seen == ["a{title}", "a", ""]
+
+
+def test_two_chips_are_two_undo_steps(qtbot: QtBot) -> None:
+    """칩 두 번으로 넣은 토큰은 실행 취소 두 번에 하나씩 빠져야 한다.
+
+    빈 칸 insert("{title}") → insert("{resolution}") -> Ctrl+Z: "{title}", Ctrl+Z: ""
+    """
+    field = _field(qtbot, "")
+    field.setFocus()
+    field.insert("{title}")
+    field.insert("{resolution}")
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "{title}"
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == ""
+
+
+def test_token_delete_is_its_own_undo_step(qtbot: QtBot) -> None:
+    """토큰 통째 지우기 뒤 글자 하나를 지우면, 실행 취소 한 번은 글자만 되돌려야 한다.
+
+    "ab{title}" · 커서 9 · Backspace 두 번 -> "a", Ctrl+Z -> "ab", Ctrl+Z -> "ab{title}"
+    """
+    field = _field(qtbot, "ab{title}")
+    field.setFocus()
+    field.setCursorPosition(9)
+    _key(field, Qt.Key.Key_Backspace)
+    _key(field, Qt.Key.Key_Backspace)
+    assert field.text() == "a"
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "ab"
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "ab{title}"
+
+
+def test_typing_before_a_token_delete_is_its_own_undo_step(qtbot: QtBot) -> None:
+    """글자를 친 뒤 토큰을 통째 지우면, 실행 취소 한 번은 토큰만 되돌려야 한다.
+
+    "{title}" · 커서 0 · 「x」 → Delete -> "x", Ctrl+Z -> "x{title}"
+    """
+    field = _field(qtbot, "{title}")
+    field.setFocus()
+    field.setCursorPosition(0)
+    QTest.keyClicks(field, "x")
+    _key(field, Qt.Key.Key_Delete)
+    assert field.text() == "x"
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "x{title}"
+
+
+@pytest.mark.parametrize(
+    "modifiers",
+    [
+        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,  # Ctrl+Shift+Z
+        None,  # Ctrl+Y
+    ],
+    ids=["ctrl-shift-z", "ctrl-y"],
+)
+def test_redo_keys_redo(qtbot: QtBot, modifiers: Qt.KeyboardModifier | None) -> None:
+    """실행 취소 뒤 Ctrl+Shift+Z · Ctrl+Y면 다시 실행되어야 한다.
+
+    빈 칸 insert("{title}") → Ctrl+Z -> "", 다시 실행 키 -> "{title}"
+    """
+    field = _field(qtbot, "")
+    field.setFocus()
+    field.insert("{title}")
+    _key(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == ""
+    if modifiers is None:
+        _key(field, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    else:
+        _key(field, Qt.Key.Key_Z, modifiers)
+    assert field.text() == "{title}"

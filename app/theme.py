@@ -396,6 +396,11 @@ BAR_PRESSED_SHARE = 0.5
 PICK_MARK_RING_WIDTH = 1.5  # 체크 원 테두리 두께(px) — 1은 밝은 썸네일에 묻힌다
 PICK_MARK_SCRIM_ALPHA = 0.5  # 안 고른 원 바탕의 불투명도 — 흰 썸네일 위에서도 테두리와 3.0 이상이다
 
+# ---- 파일명 템플릿 칸의 토큰 면(#648) ----
+# 토큰 면의 불투명도 — 강조색 · 오류색을 입력 칸 면(fieldBg) 위에 이만큼 얹은 연한 면이다. 그 위 글(text) 대비는
+# 두 테마 · 두 면 모두 7.8 이상이고, 선택 면(accent)과도 구분된다
+TEMPLATE_FACE_ALPHA = 0.2
+
 
 def _linear(value: float) -> float:
     """sRGB 0~1 → 선형."""
@@ -614,6 +619,26 @@ def _bar_faces(table: dict) -> None:
     )
 
 
+def _over(color: str, ground: str, alpha: float) -> str:
+    """`color`를 불투명도 `alpha`로 `ground` 위에 얹은 색 — Qt가 반투명 면을 칠하는 것과 같은 sRGB 섞기다."""
+    mixed = (
+        round(int(ground[i : i + 2], 16) * (1 - alpha) + int(color[i : i + 2], 16) * alpha)
+        for i in (1, 3, 5)
+    )
+    return "#" + "".join(f"{value:02x}" for value in mixed)
+
+
+def _template_faces(table: dict) -> None:
+    """템플릿 칸 토큰 면 둘을 표에 더한다 — 아는 토큰(`templateKnownFace`) · 모르는 토큰(`templateUnknownFace`).
+
+    강조색 · 오류색 진한 면에 `onAccent` 글을 얹던 것을 연한 면 · 보통 글로 바꿨다(오너 실기, #648). 면은 입력 칸
+    면에서 파생하므로 테마의 색 값 하나만 바꿔도 따라온다.
+    """
+    ground = table["fieldBg"]
+    table["templateKnownFace"] = _over(table["accent"], ground, TEMPLATE_FACE_ALPHA)
+    table["templateUnknownFace"] = _over(table["stateFailed"], ground, TEMPLATE_FACE_ALPHA)
+
+
 def _card_hover(table: dict, scheme: str) -> None:
     """카드 호버 면(`cardHoverBg`)을 표에 더한다 — 평소 면 → 선택 면 OKLab 직선 위의 한 지점.
 
@@ -683,6 +708,8 @@ DARK["fieldEdgeHover"] = _field_hover(DARK["fieldEdge"], DARK["fieldBg"])
 LIGHT["fieldEdgeHover"] = _field_hover(LIGHT["fieldEdge"], LIGHT["fieldBg"])
 _bar_faces(DARK)
 _bar_faces(LIGHT)
+_template_faces(DARK)
+_template_faces(LIGHT)
 # 대화상자 보조 버튼(Windows 11 표준, #622) 평소 · 호버 · 눌림 면. 두 테마 모두 평소 면이 입력 칸 면(fieldBg)이라
 # 버튼이 창 바탕보다 밝다(위층일수록 밝게) — 라이트는 흰 면 위에서 테두리 border가 경계를 맡는다(188d). 호버 · 눌림은
 # 다크가 기본 버튼 단계(surfaceHover · surfacePressed), 라이트가 흰 면에서 회색 단계 하나씩(surfaceAlt · surfaceHover)

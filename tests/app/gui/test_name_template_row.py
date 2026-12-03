@@ -21,7 +21,6 @@ import app.viewmodels.content_viewmodel as content_viewmodel_module
 from app.viewmodels.data import ContentItem
 from app.views.dialog import TAB_KEYS, SettingDialog
 from app.views.mainWindow import VodDownloader
-from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from core.utils.paths import release_output_paths
 from tests.app.gui.test_card_edit_dialog import _open as _open_edit
@@ -196,16 +195,23 @@ def test_chip_inserts_its_token_at_the_cursor(opened: Opener, token: str) -> Non
 
 
 def test_token_inserted_by_a_chip_is_painted(qtbot: QtBot, opened: Opener) -> None:
-    """칩으로 넣은 토큰이면 그 토큰 범위에 accent 면이 있어야 한다.
+    """칩으로 넣은 토큰이면 그 토큰 범위에 연한 강조 면이 있어야 한다.
 
-    "ab", 커서 1 · 제목 칩 -> 「{title}」 범위(1 ~ 8) 가운데 세로 줄에 accent 픽셀
+    "ab", 커서 1 · 제목 칩 -> 「{title}」 범위(1 ~ 8) 가운데 세로 줄에 accent를 fieldBg 위 0.2로 얹은 픽셀
     """
     dialog = opened("ab")
     field = dialog.nameTemplate
     field.setFocus()
     field.setCursorPosition(1)
     _click_chip(dialog, "title")
-    accent = QColor(theme.current_tokens()["accent"])
+    tokens = theme.current_tokens()
+    face = (
+        round(
+            int(tokens["fieldBg"][i : i + 2], 16) * 0.8 + int(tokens["accent"][i : i + 2], 16) * 0.2
+        )
+        for i in (1, 3, 5)
+    )
+    accent = QColor("#" + "".join(f"{value:02x}" for value in face))
 
     def painted() -> bool:
         field.setCursorPosition(1)
@@ -218,6 +224,24 @@ def test_token_inserted_by_a_chip_is_painted(qtbot: QtBot, opened: Opener) -> No
         return any(image.pixelColor(x, y) == accent for y in range(2, image.height() - 2))
 
     qtbot.waitUntil(painted, timeout=WAIT_MS)
+
+
+def test_ctrl_z_after_a_chip_removes_only_the_chip_token(opened: Opener) -> None:
+    """글자를 친 뒤 칩을 누르고 Ctrl+Z를 치면 칩 토큰만 빠져야 한다.
+
+    빈 칸 · 「ab」 입력 · 제목 칩 -> "ab{title}", Ctrl+Z -> "ab", Ctrl+Z -> ""
+    """
+    dialog = opened()
+    field = dialog.nameTemplate
+    field.clear()
+    field.setFocus()
+    QTest.keyClicks(field, "ab")
+    _click_chip(dialog, "title")
+    assert field.text() == "ab{title}" and field.hasFocus(), "전제"
+    QTest.keyClick(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == "ab"
+    QTest.keyClick(field, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field.text() == ""
 
 
 def test_chip_replaces_the_selected_text(opened: Opener) -> None:
@@ -418,8 +442,8 @@ def test_error_bubble_closes_when_the_tab_changes(qtbot: QtBot, opened: Opener) 
 # ================================================================ 미리 보기
 
 
-def test_preview_shows_the_fixed_sample_without_a_waiting_card(opened: Opener) -> None:
-    """대기 카드가 없으면 미리 보기가 고정 견본으로 푼 이름이어야 한다.
+def test_preview_shows_the_fixed_sample(opened: Opener) -> None:
+    """미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
     "{live_date} {video_id} {resolution} {added_date}"
     -> 「… 2026-01-01 1234567 1080p YYYY-MM-DD.mp4」(추가한 날짜는 오늘)
@@ -429,29 +453,30 @@ def test_preview_shows_the_fixed_sample_without_a_waiting_card(opened: Opener) -
     assert dialog.namePreview.text().endswith(f"2026-01-01 1234567 1080p {today}.mp4")
 
 
-def test_preview_uses_the_first_waiting_card(
+def test_preview_ignores_the_waiting_cards(
     open_window: Callable[[], VodDownloader],  # noqa: F811
     tmp_path: Path,
 ) -> None:
-    """목록에 대기 카드가 있으면 미리 보기가 보이는 차례의 첫 대기 카드로 푼 이름이어야 한다.
+    """목록에 대기 카드가 있어도 미리 보기가 고정 견본으로 푼 이름이어야 한다.
 
-    완료 「가」 · 대기 「나」 · 대기 「다」 -> 「나 1080p.mp4」, "{channel}_{title}"로 바꿈 -> 「채널_나.mp4」
+    대기 「나」 · 대기 「다」(채널 「채널」), "{channel}_{title}"로 바꿈
+    -> 미리 보기에 「나」 · 「다」 없음, 「{고정 채널}_{고정 제목}.mp4」
     """
     win = open_window()
-    items = [_make_item(str(tmp_path), title=title) for title in ("가", "나", "다")]
-    items[0].downloadState = DownloadState.FINISHED
-    for item in items:
-        win.contentManager.model.addItem(item)
+    for title in ("나", "다"):
+        win.contentManager.model.addItem(_make_item(str(tmp_path), title=title))
     _pump()
     seen: list[str] = []
+    fixed: list[str] = []
 
     def change(dialog: SettingDialog) -> None:
-        seen.append(dialog.namePreview.text())
         dialog.nameTemplate.setText("{channel}_{title}")
         seen.append(dialog.namePreview.text())
+        fixed.append(f"{dialog.tr('Channel')}_{dialog.tr('Video title')}.mp4")
 
     _in_settings(win, change, button="cancel")
-    assert seen[0].endswith(" 나 1080p.mp4") and seen[1].endswith(" 채널_나.mp4")
+    assert seen[0].endswith(fixed[0])
+    assert "나" not in seen[0] and "다" not in seen[0]
 
 
 def test_long_preview_is_elided_in_the_middle(opened: Opener) -> None:

@@ -1447,13 +1447,7 @@ class VodDownloader(QMainWindow):
 
     def onSetting(self) -> None:
         """설정 창을 띄운다 — 저장하면 테마(#649) · 카드 화면 설정(#645) · 저장 위치(#646)를 다시 읽는다."""
-        # 파일명 템플릿 미리 보기는 보이는 차례의 첫 대기 카드로 보인다(#648)
-        waiting = (
-            item
-            for item in self.contentManager.order.ordered()
-            if item.downloadState == DownloadState.WAITING
-        )
-        self.dialog = SettingDialog(parent=self, sample=next(waiting, None))
+        self.dialog = SettingDialog(parent=self)
         self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)

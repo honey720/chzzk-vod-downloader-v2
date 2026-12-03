@@ -106,7 +106,8 @@ DISPLAY_KEYS = (
     card_display.STATE_TINT_KEY,
 )
 CHIP_COLUMNS = 3  # 파일명 템플릿 넣기 칩의 열 수(#648)
-# 대기 카드가 없을 때 미리 보기에 쓰는 견본 값 — 제목 · 채널명은 화면 언어를 따라 따로 넣는다(#648)
+# 파일명 템플릿 미리 보기의 고정 견본 값 — 제목 · 채널명은 화면 언어를 따라 따로 넣는다. 목록의 카드는 쓰지
+# 않는다(오너 실기, #648)
 SAMPLE_URL = "https://chzzk.naver.com/video/1234567"
 SAMPLE_DATE = "2026-01-01 00:00:00"
 SAMPLE_RESOLUTION = 1080
@@ -578,15 +579,10 @@ class SettingDialog(QDialog):
     (`SettingDialog`)이라 클래스 이름 · 원문을 바꾸면 `.ts` 항목이 바뀐다(`.qm` 재컴파일 = rc 대상).
     """
 
-    def __init__(self, parent=None, sample: ContentItem | None = None) -> None:
-        """
-        Args:
-            sample: 파일명 템플릿 미리 보기에 쓸 카드(목록의 첫 대기 카드). None이면 고정 견본이다(#648)
-        """
+    def __init__(self, parent=None) -> None:
         super().__init__(parent)
 
         self.worker = None
-        self._sample = sample
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
         )
@@ -1473,8 +1469,7 @@ class SettingDialog(QDialog):
             self.nameError.show(self._nameProblemText(*problem))
             return
         self.nameError.hide()
-        sample = self._sample or self._fixedSample()
-        shown = preview_name(template, sample)
+        shown = preview_name(template, self._fixedSample())
         self.namePreview.setText(self.tr("Preview: {}").format(shown))
 
     def _nameProblemText(self, kind: str, found: str) -> str:
@@ -1486,7 +1481,7 @@ class SettingDialog(QDialog):
         return self.tr("These characters can't be used in a file name: \\ / : * ? \" < > |")
 
     def _fixedSample(self) -> ContentItem:
-        """대기 카드가 없을 때 미리 보기에 쓰는 고정 견본 카드."""
+        """미리 보기에 쓰는 고정 견본 카드 — 추가한 날짜는 오늘이다(지금 추가하면 적힐 날)."""
         metadata = {
             "title": self.tr("Video title"),
             "channelName": self.tr("Channel"),
