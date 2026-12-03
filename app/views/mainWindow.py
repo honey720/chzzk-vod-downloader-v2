@@ -201,14 +201,12 @@ class VodDownloader(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # 좁은 폭 모양 단계(#529) — 헤더바 1줄(0 저장 위치 글 · 1 아이콘), 2줄(0 정렬 글 · 1 정렬 아이콘,
-        # #710), 하단바(뺀 칸 수)
+        # 좁은 폭 모양 단계(#529) — 헤더바 1줄(0 저장 위치 글 · 1 아이콘), 하단바(뺀 칸 수). 헤더바 2줄은 단계가
+        # 없다 — 창 최소폭에서도 정렬이 글 모양으로 들어간다(#710)
         self._urlRowLevel = 0
-        self._headerLevel = 0
         self._footerLevel = 0
-        # 모양이 바뀐 횟수(헤더바 1줄 · 2줄 · 하단바) — 창 크기 한 번에 한 번만 바뀌는지 테스트가 센다
+        # 모양이 바뀐 횟수(헤더바 1줄 · 하단바) — 창 크기 한 번에 한 번만 바뀌는지 테스트가 센다
         self.urlRowShapeChanges = 0
-        self.headerShapeChanges = 0
         self.footerShapeChanges = 0
         self.minimumParts: dict[str, int] = {}  # 창 최소폭을 정한 줄마다의 폭(_contentMinimumWidth)
         self.setupUi(self)
@@ -297,7 +295,6 @@ class VodDownloader(QMainWindow):
         self.setupThreadSignals()
         self.setupSignals()
         self._applyUrlRowShape()
-        self._applyHeaderShape()
         self._applyFooterShape()
         # 시작 초점은 목록(#536 — 설계 §12.1, 프로토 focusList). 정하지 않으면 Qt가 탭 순서의 첫 위젯(메뉴바
         # 「VOD 다운」)에 초점을 주고, 키보드를 쓰지 않았는데 강조색 초점 테두리가 보인다(§11.5 — 키보드 초점에만)
@@ -800,9 +797,10 @@ class VodDownloader(QMainWindow):
     def _minimumParts(self) -> dict[str, int]:
         """창 최소폭의 줄마다 몫 — 좁은 폭 모양이 있는 줄은 끝까지 줄인 모양으로 센다 (#529).
 
-        헤더바 2줄 · 하단바를 지금 보이는 모양(정렬 글 · 모니터링 칸)으로 세면 창이 그보다 좁아질 수 없어 줄인
-        모양이 나오지 않는다(설계 §2). 끝까지 줄인 모양은 카드 내용과 무관하게 센다 — 상태 필터는 세 자리 고정
-        폭이고, 하단바는 전체 속도 · 실행 결과 견본 글로 잰다. 목록은 카드 없는 목록의 최소폭이다.
+        헤더바 1줄 · 하단바를 지금 보이는 모양(저장 위치 글 · 모니터링 칸)으로 세면 창이 그보다 좁아질 수 없어 줄인
+        모양이 나오지 않는다(설계 §2). 끝까지 줄인 모양은 카드 내용과 무관하게 센다 — 헤더바 2줄은 줄이는 모양이
+        없고(상태 필터 세 자리 고정 폭 · 정렬 글), 하단바는 전체 속도 · 실행 결과 견본 글로 잰다. 목록은 카드 없는
+        목록의 최소폭이다.
         """
         header = self._barChrome(self.headerRow, self.headerFrame, self.headerFrameLayout)
         footer = self._barChrome(self.infoRow, self.infoFrame, self.infoLayout)
@@ -816,7 +814,7 @@ class VodDownloader(QMainWindow):
         return {
             "메뉴바": self.menuRow.minimumSize().width(),
             "헤더바 1줄": self.headerRow1Needs()[-1] + header,
-            "헤더바 2줄": self.headerRow2Needs()[-1] + header,
+            "헤더바 2줄": self.headerRow2Width() + header,
             "목록": self.listView.minimumSizeHint().width(),
             # 띠 행은 목록 좌우 끝까지 간다(바깥 여백 0, #611). 스크롤바는 행 위에 겹쳐 그려져 자리를 차지하지
             # 않으므로 다 접은 카드 폭이 그대로 창 몫이다
@@ -845,21 +843,21 @@ class VodDownloader(QMainWindow):
         rest = URL_MIN_WIDTH + self.fetchButton.minimumWidth() + 2 * self.urlRowLayout.spacing()
         return [rest + save.textWidth(), rest + save.iconWidth()]
 
-    def headerRow2Needs(self) -> list[int]:
-        """헤더바 2줄이 단계마다 바라는 폭 — 0 정렬 글 · 1 정렬 아이콘 (#529 · #710).
+    def headerRow2Width(self) -> int:
+        """헤더바 2줄이 바라는 폭 — 상태 필터 · 정렬 · 선택 버튼과 사이 간격 (#529 · #710).
 
-        지금 보이는 모양과 무관하다 — 상태 필터 선택 칸(세 자리 고정 폭) · 정렬 두 모양의 폭과 선택 버튼 폭, 사이
-        간격(늘어나는 빈칸 옆에는 간격이 없다 — 선택 칸 ↔ 오른쪽 묶음 하나, 묶음 안 정렬 ↔ 선택 하나)으로 센다.
-        선택 칸 폭은 숫자와 무관하므로 숫자가 바뀌어도 다시 세지 않는다.
+        줄이는 모양이 없다 — 창 최소폭이 이 폭을 늘 포함하므로(`_minimumParts`) 정렬은 늘 글 모양으로 들어간다.
+        옛 정렬 아이콘 단계는 창 최소폭(카드 몫)이 이 폭보다 넓어 닿지 않아 지웠다(#710). 선택 칸 · 정렬
+        버튼은 가장 긴 이름의 고정 폭이라 숫자 · 고른 정렬과 무관하다. 사이 간격은 늘어나는 빈칸 옆에는 없다 —
+        선택 칸 ↔ 오른쪽 묶음 하나, 묶음 안 정렬 ↔ 선택 하나다.
         """
-        sort = self.sortButton
-        fixed = (
+        return (
             self.statusFilter.minimumWidth()
+            + self.sortButton.textWidth()
             + self.selectButton.minimumWidth()
             + self.filterRowLayout.spacing()
             + self.viewToolsLayout.spacing()
         )
-        return [fixed + sort.textWidth(), fixed + sort.iconWidth()]
 
     def footerNeeds(self) -> list[int]:
         """하단바가 단계마다 바라는 폭 — 단계 = 뺀 모니터링 칸 수(연결 · 메모리 · 남은 시간 · 여유) (#529).
@@ -890,17 +888,6 @@ class VodDownloader(QMainWindow):
         self._urlRowLevel = level
         self.urlRowShapeChanges += 1
         self.saveLocationButton.setCompact(level >= 1)
-        self._settleLayout()
-
-    def _applyHeaderShape(self) -> None:
-        """헤더바 2줄을 창 폭에 맞는 단계의 모양으로 — 정렬 글 → 아이콘 (#529 · #710)."""
-        room = self._barRoom(self.headerRow, self.headerFrame, self.headerFrameLayout)
-        level = step_level(self.headerRow2Needs(), room, self._headerLevel)
-        if level == self._headerLevel:
-            return
-        self._headerLevel = level
-        self.headerShapeChanges += 1
-        self.sortButton.setCompact(level >= 1)
         self._settleLayout()
 
     def _applyFooterShape(self) -> None:
@@ -946,14 +933,13 @@ class VodDownloader(QMainWindow):
         self.centralWidgetLayout.invalidate()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """창 폭이 바뀌면 헤더바 2줄 · 하단바의 좁은 폭 모양을 다시 고른다 (#529).
+        """창 폭이 바뀌면 헤더바 1줄 · 하단바의 좁은 폭 모양을 다시 고른다 (#529).
 
         창 최소폭은 여기서 다시 세지 않는다 — 끝까지 줄인 모양의 고정값이라 창 크기와 무관하다.
         """
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             self._applyUrlRowShape()
-            self._applyHeaderShape()
             self._applyFooterShape()
             if self.listView.isSelecting():
                 self._scheduleSelectBar()  # 선택 버튼이 창 오른쪽 끝을 따라 움직였다(#561)

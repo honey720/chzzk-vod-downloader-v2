@@ -1,4 +1,4 @@
-"""헤더바 상태 필터 선택 칸 — 고르기 · 개수 · 필터 강조 · 추가 카드 보이기 · 키보드 (#710).
+"""헤더바 상태 필터 선택 칸 — 고르기 · 개수 · 필터 강조 · 실패 줄 색 · 카드 추가에도 필터 그대로 · 키보드 (#710).
 
 메인 창을 띄우고 실제 배선을 탄다 — 메뉴는 `ChoiceCombo` 메뉴의 항목을 `trigger`하고, 카드 추가는 URL 칸 ·
 「+」 버튼으로 한다(조회 작업은 아무것도 하지 않는 대역). 키보드는 선택 칸에 키 이벤트를 보낸다.
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
 import CVDv2 as main_module
+from app.viewmodels.card_order import FILTER_KEYS
 from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
@@ -215,10 +216,10 @@ def _edge_and_ink(combo: QWidget) -> tuple[QColor, QColor]:
 
 
 class TestFilteredLook:
-    def test_a_filter_paints_the_border_and_text_in_accent(
+    def test_a_filter_paints_only_the_text_in_accent(
         self, window: VodDownloader, scheme: str
     ) -> None:
-        """「전체」면 칸 테두리가 강조색이 아니고, 대기를 고르면 테두리 ≈ accent · 글 잉크가 text보다 accentHover에 가까워야 한다.
+        """대기를 고르면 초점 없는 칸의 테두리는 fieldEdge 그대로이고 글 잉크는 text보다 accentHover에 가까워야 한다.
 
         창 폭 = 최소폭 + 400, 포인터 · 초점 없음 -> 왼쪽 변 세로 가운데 화소 · 글 자리에서 면과 가장 먼 화소
         """
@@ -228,30 +229,192 @@ class TestFilteredLook:
         combo = window.statusFilter
         assert combo.isVisible() and not combo.hasFocus(), "전제: 보이고 초점이 없다"
         tokens = theme.current_tokens()
-        accent, accent_text, text = (QColor(tokens[k]) for k in ("accent", "accentHover", "text"))
-        edge, _ink = _edge_and_ink(combo)
-        assert _gap(edge, accent) > SLACK, f"{scheme} 전체: 테두리 {edge.name()}"
+        edge_colour, accent_text, text = (
+            QColor(tokens[k]) for k in ("fieldEdge", "accentHover", "text")
+        )
+        _edge, ink = _edge_and_ink(combo)
+        assert _gap(ink, text) < _gap(ink, accent_text), f"{scheme} 전체: 글 {ink.name()}"
         pick_status(window, "waiting")
         edge, ink = _edge_and_ink(combo)
-        assert _gap(edge, accent) <= SLACK, f"{scheme} 대기: 테두리 {edge.name()}"
+        assert _gap(edge, edge_colour) <= SLACK, f"{scheme} 대기: 테두리 {edge.name()}"
         assert _gap(ink, accent_text) < _gap(ink, text), f"{scheme} 대기: 글 {ink.name()}"
 
 
-class TestRevealAdded:
-    def test_a_card_hidden_by_the_filter_turns_the_filter_to_all(
+def _focus_by(window: VodDownloader, qtbot, reason: Qt.FocusReason) -> None:
+    """창을 띄우고 활성이 된 뒤 상태 필터에 `reason` 까닭의 초점을 준다."""
+    window.resize(window.minimumWidth() + 400, 600)
+    window.show()
+
+    def ready() -> bool:
+        if not window.isActiveWindow():
+            window.activateWindow()
+            return False
+        window.statusFilter.setFocus(reason)
+        return window.statusFilter.hasFocus()
+
+    qtbot.waitUntil(ready, timeout=ACTIVE_WAIT_MS)
+    QApplication.processEvents()
+
+
+class TestFilteredBorder:
+    def test_a_filtered_field_with_keyboard_focus_has_the_accent_border(
+        self, window: VodDownloader, scheme: str, qtbot
+    ) -> None:
+        """대기를 고른 칸에 Tab 까닭 초점이 오면 테두리가 accent여야 한다.
+
+        대기 고름 -> setFocus(TabFocusReason) -> 왼쪽 변 ≈ accent
+        """
+        pick_status(window, "waiting")
+        _focus_by(window, qtbot, Qt.FocusReason.TabFocusReason)
+        edge, _ink = _edge_and_ink(window.statusFilter)
+        accent = QColor(theme.current_tokens()["accent"])
+        assert _gap(edge, accent) <= SLACK, f"{scheme}: 테두리 {edge.name()}"
+
+    def test_a_filtered_field_with_mouse_focus_keeps_the_plain_border(
+        self, window: VodDownloader, scheme: str, qtbot
+    ) -> None:
+        """대기를 고른 칸에 마우스 까닭 초점이 오면 테두리가 fieldEdge여야 한다.
+
+        대기 고름 -> setFocus(MouseFocusReason), 포인터 없음 -> 왼쪽 변 ≈ fieldEdge
+        """
+        pick_status(window, "waiting")
+        _focus_by(window, qtbot, Qt.FocusReason.MouseFocusReason)
+        edge, _ink = _edge_and_ink(window.statusFilter)
+        plain = QColor(theme.current_tokens()["fieldEdge"])
+        assert _gap(edge, plain) <= SLACK, f"{scheme}: 테두리 {edge.name()}"
+
+    def test_a_filtered_field_has_the_accent_border_while_open(
+        self, window: VodDownloader, scheme: str
+    ) -> None:
+        """대기를 고른 칸은 초점 없이 펼친 동안 테두리가 accent여야 한다.
+
+        대기 고름, 초점 없음 -> showPopup(메뉴 보임) -> 왼쪽 변 ≈ accent
+        """
+        window.resize(window.minimumWidth() + 400, 600)
+        window.show()
+        QApplication.processEvents()
+        pick_status(window, "waiting")
+        combo = window.statusFilter
+        combo.showPopup()
+        QApplication.processEvents()
+        try:
+            assert combo.isPopupVisible(), "전제: 메뉴가 열렸다"
+            edge, _ink = _edge_and_ink(combo)
+        finally:
+            combo.hidePopup()
+            QApplication.processEvents()
+        accent = QColor(theme.current_tokens()["accent"])
+        assert _gap(edge, accent) <= SLACK, f"{scheme}: 테두리 {edge.name()}"
+
+
+def _failed_row_ink(combo: QWidget) -> QColor:
+    """펼친 메뉴의 「실패」 줄 이름 자리에서 메뉴 면과 가장 먼 화소(글 잉크)."""
+    menu = combo.menuWidget
+    action = next(a for a in menu.choices() if a.data() == FILTER_KEYS.index("failed"))
+    assert menu.activeAction() is not action, "전제: 실패 줄에 호버 면이 없다"
+    image = menu.grab().toImage()
+    ratio = image.devicePixelRatio()
+    face = QColor(theme.current_tokens()["surface"])
+    rect = menu.actionGeometry(action)
+    left = menu.textLeft()
+    return max(
+        (
+            image.pixelColor(int(x * ratio), int(y * ratio))
+            for x in range(left, rect.right() - 2)
+            for y in range(rect.top() + 2, rect.bottom() - 1)
+        ),
+        key=lambda colour: _gap(colour, face),
+    )
+
+
+class TestFailedRow:
+    def _open(self, window: VodDownloader) -> None:
+        window.resize(window.minimumWidth() + 400, 600)
+        window.show()
+        QApplication.processEvents()
+        window.statusFilter.showPopup()
+        QApplication.processEvents()
+        assert window.statusFilter.isPopupVisible(), "전제: 메뉴가 열렸다"
+
+    def test_the_failed_row_is_in_the_failed_colour_with_failures(
+        self, window: VodDownloader, scheme: str
+    ) -> None:
+        """실패 카드가 있으면 펼친 메뉴의 「실패」 줄 글 잉크가 text보다 stateFailed에 가까워야 한다.
+
+        대기 1 · 실패 1, 「전체」 고름 -> 메뉴 펼침 -> 실패 줄 이름 자리의 글 잉크
+        """
+        D = DownloadState
+        _add(window, D.WAITING, D.FAILED)
+        self._open(window)
+        try:
+            ink = _failed_row_ink(window.statusFilter)
+        finally:
+            window.statusFilter.hidePopup()
+            QApplication.processEvents()
+        tokens = theme.current_tokens()
+        failed, text = QColor(tokens["stateFailed"]), QColor(tokens["text"])
+        assert _gap(ink, failed) < _gap(ink, text), f"{scheme}: 글 {ink.name()}"
+
+    def test_the_failed_row_is_in_the_text_colour_without_failures(
+        self, window: VodDownloader, scheme: str
+    ) -> None:
+        """실패 카드가 없으면 펼친 메뉴의 「실패」 줄 글 잉크가 stateFailed보다 text에 가까워야 한다.
+
+        대기 1, 「전체」 고름 -> 메뉴 펼침 -> 실패 줄 이름 자리의 글 잉크
+        """
+        _add(window, DownloadState.WAITING)
+        self._open(window)
+        try:
+            ink = _failed_row_ink(window.statusFilter)
+        finally:
+            window.statusFilter.hidePopup()
+            QApplication.processEvents()
+        tokens = theme.current_tokens()
+        failed, text = QColor(tokens["stateFailed"]), QColor(tokens["text"])
+        assert _gap(ink, text) < _gap(ink, failed), f"{scheme}: 글 {ink.name()}"
+
+    def test_a_failure_while_open_turns_the_failed_row_to_the_failed_colour(
         self, window: VodDownloader
     ) -> None:
-        """완료를 고른 채 카드를 등록하면 필터가 「전체」로 돌아가고 새 카드가 보여야 한다.
+        """메뉴를 펼친 채 대기 카드가 실패로 바뀌면 「실패」 줄이 「Failed 1」이고 글 잉크가 stateFailed 쪽이어야 한다.
 
-        완료 1, 완료 고름 -> URL 넣고 「+」(새 카드는 조회 중 = 대기 칸) -> filterKey "all", 닫힌 칸 「All 2」, 새 카드 보임
+        대기 1, 메뉴 펼침 -> 카드 상태 FAILED + 갱신 알림 -> 실패 줄 글 「Failed 1」 · 글 잉크
+        """
+        (item,) = _add(window, DownloadState.WAITING)
+        self._open(window)
+        combo = window.statusFilter
+        try:
+            item.downloadState = DownloadState.FAILED
+            window.contentManager.model.notifyChanged(item)
+            QApplication.processEvents()
+            action = next(
+                a for a in combo.menuWidget.choices() if a.data() == FILTER_KEYS.index("failed")
+            )
+            shown = action.text()
+            ink = _failed_row_ink(combo)
+        finally:
+            combo.hidePopup()
+            QApplication.processEvents()
+        tokens = theme.current_tokens()
+        failed, text = QColor(tokens["stateFailed"]), QColor(tokens["text"])
+        assert shown == "Failed 1"
+        assert _gap(ink, failed) < _gap(ink, text), f"글 {ink.name()}"
+
+
+class TestAddingKeepsTheFilter:
+    def test_a_card_hidden_by_the_filter_keeps_the_filter(self, window: VodDownloader) -> None:
+        """완료를 고른 채 카드를 등록하면 필터는 완료 그대로이고 새 카드는 숨어야 한다.
+
+        완료 1, 완료 고름 -> URL 넣고 「+」(새 카드는 조회 중 = 대기 칸) -> filterKey "finished", 닫힌 칸
+        「Finished 1」, filtered 참, 새 카드 숨음
         """
         _add(window, DownloadState.FINISHED)
         pick_status(window, "finished")
         added = _register(window)
-        assert window.contentManager.order.filterKey() == "all"
-        assert window.statusFilter.currentText() == "All 2"
-        assert window.statusFilter.property("filtered") is False
-        assert _shown(window, added)
+        assert window.contentManager.order.filterKey() == "finished"
+        assert window.statusFilter.currentText() == "Finished 1"
+        assert window.statusFilter.property("filtered") is True
+        assert not _shown(window, added)
 
     def test_a_card_the_filter_shows_keeps_the_filter(self, window: VodDownloader) -> None:
         """대기를 고른 채 카드를 등록하면 필터는 대기 그대로이고 새 카드가 보여야 한다.

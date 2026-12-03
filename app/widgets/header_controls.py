@@ -8,7 +8,7 @@
 
 import math
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
 )
 
 import app.theme as theme
-from app.viewmodels.card_order import SORT_KEYS
 from app.viewmodels.save_location import SaveLocations, folder_name
 from app.widgets.widget import abbreviate_path, path_display_parts
 from app.widgets.icons import STROKE, action_pixmap
@@ -91,7 +90,8 @@ class ChoiceMenu(QMenu):
 
     항목은 Qt 메뉴 항목(`QAction`) 그대로라 화살표 키 · Enter · Esc · 꺼진 항목 건너뛰기가 Qt 동작이다. 줄 크기는
     `_MenuRowStyle`이, 면 · 글 · 아이콘 · 호버는 `paintEvent`가 그린다. 항목 글은 `이름\\x1f흐린 글`이고
-    (`nameOf` · `detailOf`), 머리글은 `\\x01머리`다.
+    (`nameOf` · `detailOf`), 머리글은 `\\x01머리`다. 항목 속성 `tone`(테마 토큰 이름)을 주면 그 줄의 이름 글 ·
+    아이콘을 그 색으로 그린다(#710 — 상태 필터의 실패 줄).
 
     둥근 모서리: 메뉴 창에 투명 바탕(`WA_TranslucentBackground`)과 프레임 없음 플래그(`FramelessWindowHint`)를
     둘 다 건다 — 플래그가 없으면 Windows가 메뉴 창을 화소 알파를 쓰는 창으로 만들지 않아 모서리 바깥이 검게
@@ -280,7 +280,8 @@ class ChoiceMenu(QMenu):
                     hover_radius,
                     hover_radius,
                 )
-            name_color = tokens["text" if enabled else "textDisabled"]
+            # 줄 글 색(`tone` — 토큰 이름, 예: 상태 필터의 실패 줄 #710)은 켠 줄에만. 호버 면 위에서도 그대로다
+            name_color = tokens[(action.property("tone") or "text") if enabled else "textDisabled"]
             detail_color = tokens["textMuted" if enabled else "textDisabled"]
             glyph = "check" if action.property("marked") else (action.property("glyph") or "")
             if glyph:
@@ -649,44 +650,20 @@ class SortButton(DropButton):
     메뉴: 추가된 순서 · 제목순 · 채널명순 · 업로드순 · 상태순 · 구분선 · 오름차순 · 내림차순. 고른
     기준 · 방향에만 ✓. 폭은 가장 긴 이름이 들어가는 고정 폭이다 — 고른 정렬과 무관하다(프로토 11k).
 
-    좁은 폭에서는 아이콘 모양이 된다(`setCompact` — #529, 설계 §2 「좁은 폭」): 같은 테두리 상자의
-    정사각에 ⇅만 그리고, 기본 정렬(추가된 순서 오름차순)이 아니면 상자 오른쪽 위 안쪽에 강조색 점을 찍는다.
-    글이 없으므로 툴팁 「정렬: <이름>」을 단다. 누르면 같은 메뉴가 열린다.
+    좁은 폭에서도 글 모양 그대로다 — 옛 아이콘 모양(⇅) 단계는 창 최소폭에서 닿지 않아 지웠다(#710).
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("", parent)
         self._order = None
-        self._compact = False
         self.menuWidget = ChoiceMenu(self)
         self.menuWidget.anchor = self  # 버튼 왼쪽 끝 맞춤 · 조금 아래(#536)
         self.menuWidget.aboutToShow.connect(self._fillMenu)
         self.setMenu(self.menuWidget)
 
-    def isCompact(self) -> bool:
-        """아이콘 모양인지."""
-        return self._compact
-
-    def setCompact(self, compact: bool) -> None:
-        """글 모양 ↔ 아이콘 모양을 바꾼다 — 폭 · 툴팁이 함께 바뀐다."""
-        if compact == self._compact:
-            return
-        self._compact = compact
-        self.applyWidth()
-        self._refreshTip()
-        self.update()
-
     def textWidth(self) -> int:
-        """글 모양의 폭 — 가장 긴 이름이 들어가는 폭(지금 모양과 무관)."""
+        """버튼 폭 — 가장 긴 이름이 들어가는 폭(고른 정렬과 무관)."""
         return max(self.widthFor(name) for name in self.names().values())
-
-    def iconWidth(self) -> int:
-        """아이콘 모양의 폭 — 바 컨트롤 높이의 정사각(지금 모양과 무관, #536)."""
-        return theme.METRICS["barControl"]
-
-    def isDefaultSort(self) -> bool:
-        """기본 정렬(추가된 순서 오름차순)인지 — 아니면 아이콘 모양에 점을 찍는다."""
-        return self._order.sortBy() == SORT_KEYS[0] and not self._order.isDescending()
 
     def names(self) -> dict[str, str]:
         """정렬 기준 키 → 보이는 이름(번역)."""
@@ -706,34 +683,11 @@ class SortButton(DropButton):
         self._refresh()
 
     def applyWidth(self) -> None:
-        """지금 모양의 폭을 건다 — 글 모양은 가장 긴 이름, 아이콘 모양은 정사각. 글꼴 · 번역이 바뀌면 다시 부른다."""
-        self.setFixedWidth(self.iconWidth() if self._compact else self.textWidth())
+        """가장 긴 이름이 들어가는 폭을 건다 — 글꼴 · 번역이 바뀌면 다시 부른다."""
+        self.setFixedWidth(self.textWidth())
 
     def _refresh(self) -> None:
         self.setFullText(self.names()[self._order.sortBy()])
-        self._refreshTip()
-
-    def _refreshTip(self) -> None:
-        """아이콘 모양이면 「정렬: <이름>」 툴팁, 글 모양이면 없음(보이는 글을 되풀이하지 않는다)."""
-        tip = self.tr("Sort: {0}").format(self.fullText()) if self._compact else ""
-        if self.toolTip() != tip:
-            self.setToolTip(tip)
-
-    def paintEvent(self, event) -> None:
-        """글 모양은 펼침 버튼 그대로, 아이콘 모양은 상자 · ⇅ · (기본 정렬이 아니면) 점을 그린다."""
-        if not self._compact:
-            super().paintEvent(event)
-            return
-        painter = self._paintIcon("sort")
-        if self._order is not None and not self.isDefaultSort():
-            tokens = theme.current_tokens()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(tokens["accent" if self.isEnabled() else "textDisabled"]))
-            inset = theme.METRICS["sortDotInset"]
-            radius = theme.METRICS["sortDot"]
-            painter.drawEllipse(QPointF(self.width() - inset, inset), radius, radius)
-        painter.end()
 
     def _fillMenu(self) -> None:
         menu = self.menuWidget

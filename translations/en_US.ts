@@ -990,10 +990,6 @@ The language changes the next time you open the app.</translation>
         <translation>Status</translation>
     </message>
     <message>
-        <source>Sort: {0}</source>
-        <translation>Sort: {0}</translation>
-    </message>
-    <message>
         <source>Sort by</source>
         <translation>Sort by</translation>
     </message>

@@ -661,14 +661,13 @@ class TestDropFields:
         assert _is(_pixel(image, rect.center().x(), rect.bottom()), "fieldEdge")
         assert _is(_pixel(image, rect.left() + 3, rect.center().y()), "fieldBg")
 
-    @pytest.mark.parametrize("name", DROP_FIELDS)
-    def test_icon_drop_field_is_a_bordered_square(self, window, name: str) -> None:
-        """아이콘 모양 저장 위치 · 정렬 칸도 테두리 있는 정사각 입력 칸이어야 한다.
+    def test_icon_drop_field_is_a_bordered_square(self, window) -> None:
+        """아이콘 모양 저장 위치 칸도 테두리 있는 정사각 입력 칸이어야 한다(정렬은 아이콘 모양이 없다 — #710).
 
         창 폭 900, setCompact(True) -> 폭 == 높이, 아래 가장자리 가운데 ≈ fieldEdge, 왼쪽 안쪽 3px ≈ fieldBg
         """
         win = window(DownloadState.WAITING)
-        button = getattr(win, name)
+        button = win.saveLocationButton
         button.setCompact(True)
         _pump()
         assert button.isCompact(), "전제: 아이콘 모양이다"

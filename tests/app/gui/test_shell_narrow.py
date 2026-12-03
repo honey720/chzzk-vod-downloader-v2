@@ -1,8 +1,8 @@
-"""셸 좁은 폭 — 헤더바 2줄 정렬 → 아이콘, 하단바 칸 빼기, 창 최소폭 (#529 — 셸 S3-2 · #710).
+"""셸 좁은 폭 — 헤더바 1줄 저장 위치 → 아이콘, 헤더바 2줄은 정렬 글 그대로, 하단바 칸 빼기, 창 최소폭 (#529 — 셸 S3-2 · #710).
 
 판정은 필요 폭(지금 보이는 모양과 무관하게 셈) vs 쓸 수 있는 폭이고, 줄인 모양에서 되돌아갈 때는 +8px다
 (설계 §2 「좁은 폭」). 경계 폭은 박지 않는다 — 테스트가 위젯의 고정 폭 · 크기 힌트 · 레이아웃 여백을 독립
-합산해 구한다(제품의 `headerRow2Needs` · `footerNeeds`를 부르지 않는다). 창 폭은 `resize()` 뒤 실제 폭을
+합산해 구한다(제품의 `headerRow2Width` · `footerNeeds`를 부르지 않는다). 창 폭은 `resize()` 뒤 실제 폭을
 단언하고 잰다. 모양은 실제 창 크기 바꿈(resizeEvent) · 1초 갱신 타이머 신호 · 카드 추가로 바꾼다.
 """
 
@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QLayout, QWidget
 
 import app.theme as theme
@@ -134,19 +133,14 @@ def _footer_chrome(win: VodDownloader) -> int:
     return _chrome(win, win.infoLayout)
 
 
-def _sort_text_width(win: VodDownloader) -> int:
-    """정렬 버튼 글 모양의 폭 — 넓은 창에서 버튼에 걸린 고정 폭을 읽는다."""
-    assert not win.sortButton.isCompact(), "전제: 글 모양에서 읽는다"
-    return win.sortButton.minimumWidth()
-
-
-def _sort_text_need(win: VodDownloader, sort_width: int) -> int:
-    """헤더바 2줄 정렬 글 모양(단계 0)이 바라는 창 폭 — 상태 필터 · 정렬 · 선택 버튼 · 간격 둘 (#710)."""
+def _header_row2_need(win: VodDownloader) -> int:
+    """헤더바 2줄이 바라는 창 폭 — 상태 필터 · 정렬 · 선택 버튼(버튼에 걸린 고정 폭) · 간격 둘 (#710)."""
     gap = win.filterRowLayout.spacing()
     tools = win.viewToolsLayout.spacing()
     filters = win.statusFilter.minimumWidth()
+    sort = win.sortButton.minimumWidth()
     clear = win.selectButton.minimumWidth()
-    return _header_chrome(win) + filters + gap + sort_width + tools + clear
+    return _header_chrome(win) + filters + gap + sort + tools + clear
 
 
 def _url_row_text_need(win: VodDownloader) -> int:
@@ -187,111 +181,35 @@ def test_step_level_picks_the_level_by_need_room_and_return_slack(
 
 
 # ---------------------------------------------------------------------------
-# ② 헤더바 2줄 — 정렬 글 → 아이콘 경계(#710 — 상태 필터는 선택 칸 하나라 모양 단계가 없다)
+# ② 헤더바 2줄 — 줄이는 모양이 없다(#710 — 상태 필터는 선택 칸 하나, 정렬은 늘 글)
 # ---------------------------------------------------------------------------
 
 
-def test_sort_turns_into_an_icon_one_pixel_below_the_sort_text_need(window: VodDownloader) -> None:
-    """창 폭이 정렬 글 모양 필요 폭 T면 정렬은 글, T − 1이면 아이콘(정사각)이어야 한다.
+def test_the_minimum_width_holds_the_whole_second_header_row(window: VodDownloader) -> None:
+    """창 최소폭은 헤더바 2줄 필요 폭 이상이어야 한다.
 
-    T = 헤더 여백 · 테두리 + 상태 필터 + 간격 + 정렬 글 모양 + 간격 + 선택 버튼. 창 최소폭 바닥을 걷고 잰다
+    헤더바 2줄 필요 폭 = 헤더 여백 · 테두리 + 상태 필터 + 간격 + 정렬 버튼 + 간격 + 선택 버튼(카드 몫 0)
     """
-    _unfloored(window)
-    need = _sort_text_need(window, _sort_text_width(window))
-    _at_width(window, need)
-    assert window.statusFilter.isVisible()
-    assert not window.sortButton.isCompact()
-    _at_width(window, need - 1)
-    assert window.sortButton.isCompact()
-    assert window.sortButton.width() == window.sortButton.height()
+    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
+    assert window.minimumWidth() >= _header_row2_need(window)
 
 
-def test_the_sort_icon_returns_to_text_only_eight_pixels_past_the_need(
+def test_the_sort_button_keeps_its_text_width_down_to_the_minimum_width(
     window: VodDownloader,
 ) -> None:
-    """정렬 아이콘에서 글로는 T + 7에서 그대로, T + 8에서 되돌아가야 한다.
+    """정렬 버튼은 넓은 창에서도 창 최소폭에서도 폭이 같고 헤더바 안쪽에 다 들어가야 한다.
 
-    T − 1(아이콘) -> T + 7 아이콘 -> T + 8 글
+    창 폭 = 최소폭 + WIDE_EXTRA -> 최소폭(카드 몫 0) -> 정렬 폭 같음 · 오른쪽 끝 ≤ 헤더 안쪽 오른쪽 끝
     """
-    _unfloored(window)
-    need = _sort_text_need(window, _sort_text_width(window))
-    _at_width(window, need - 1)
-    assert window.sortButton.isCompact(), "전제: 아이콘 모양에서 시작한다"
-    _at_width(window, need + RETURN_SLACK - 1)
-    assert window.sortButton.isCompact()
-    _at_width(window, need + RETURN_SLACK)
-    assert not window.sortButton.isCompact()
-
-
-def test_crossing_the_threshold_settles_before_returning_to_the_event_loop(
-    window: VodDownloader,
-) -> None:
-    """넓은 창에서 정렬 글 모양 필요 폭 − 1로 줄이면 이벤트를 돌리기 전에 콘텐츠 열이 창 폭이어야 한다.
-
-    넓은 창(정렬 글) -> resize(T − 1) 직후, processEvents 없이 잰다
-    """
-    _unfloored(window)
-    need = _sort_text_need(window, _sort_text_width(window))
-    window.resize(need - 1, 700)
-    assert window.sortButton.isCompact(), "전제: 정렬 아이콘 모양으로 바뀌었다"
-    assert window.contentColumn.width() == window.width()
-
-
-def test_a_shape_change_does_not_touch_card_widgets(
-    window: VodDownloader, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """모양이 바뀔 때 캐시 비우기는 바 위젯과 목록 하나만 건드리고 목록 안(카드 위젯 · 그 자손)은 건드리지 않아야 한다.
-
-    카드 20장 · 넓은 창 -> 정렬 글 모양 필요 폭 − 1(헤더 모양이 바뀜). 캐시 비우기(`_flushBarCaches`)가 도는
-    동안 updateGeometry를 부른 위젯을 센다 — 그 뒤 레이아웃 처리에서 카드가 창 폭을 따라 스스로 부르는
-    것은 세지 않는다 (#530)
-    """
-    for n in range(20):
-        _add(window, DownloadState.FINISHED, n)
-    _unfloored(window)
-    need = _sort_text_need(window, _sort_text_width(window))
-    touched: list[QWidget] = []
-    flushing = {"on": False}
-    original_update = QWidget.updateGeometry
-    original_flush = VodDownloader._flushBarCaches
-
-    def spy(widget: QWidget) -> None:
-        if flushing["on"]:
-            touched.append(widget)
-        original_update(widget)
-
-    def flush(win: VodDownloader) -> None:
-        flushing["on"] = True
-        try:
-            original_flush(win)
-        finally:
-            flushing["on"] = False
-
-    before = window.headerShapeChanges
-    # 스파이만 되돌린다 — window 픽스처의 여유 공간 대역은 끝까지 남는다(#530 리뷰)
-    with monkeypatch.context() as patch:
-        patch.setattr(QWidget, "updateGeometry", spy)
-        patch.setattr(VodDownloader, "_flushBarCaches", flush)
-        window.resize(need - 1, 700)
-    assert window.freeSpace.value("") == 50 * GIB, "전제: 픽스처의 여유 공간 대역이 남아 있다"
-    assert window.headerShapeChanges - before == 1, "전제: 모양이 바뀌었다"
-    assert any(window.headerFrame.isAncestorOf(w) for w in touched), "전제: 바 위젯은 비웠다"
-    list_view = window.listView
-    inside = [w for w in touched if w is not list_view and list_view.isAncestorOf(w)]
-    assert inside == []
-
-
-def test_one_resize_changes_the_header_shape_once(window: VodDownloader) -> None:
-    """넓은 창에서 정렬 글 모양 필요 폭보다 훨씬 좁게 한 번 줄이면 헤더 모양이 한 번만 바뀌어야 한다.
-
-    넓은 창 -> T − 40(헤더 단계 0 → 1) -> 헤더 모양 바뀜 1번, 정렬 아이콘
-    """
-    _unfloored(window)
-    need = _sort_text_need(window, _sort_text_width(window))
-    before = window.headerShapeChanges
-    _at_width(window, need - 40)
-    assert window.headerShapeChanges - before == 1
-    assert window.sortButton.isCompact()
+    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
+    sort = window.sortButton
+    width = sort.width()
+    _at_width(window, window.minimumWidth())
+    assert sort.isVisible()
+    assert sort.width() == width
+    inner = window.headerFrameLayout.contentsRect()
+    right = sort.mapTo(window.headerFrame, QPoint(sort.width(), 0)).x()
+    assert right <= inner.right() + 1
 
 
 # ---------------------------------------------------------------------------
@@ -393,52 +311,48 @@ def test_one_resize_changes_the_url_row_shape_once(window: VodDownloader) -> Non
     assert window.saveLocationButton.isCompact()
 
 
-# ---------------------------------------------------------------------------
-# ③ 정렬 아이콘
-# ---------------------------------------------------------------------------
-
-
-def test_the_sort_icon_has_a_tooltip_and_the_same_menu(window: VodDownloader) -> None:
-    """정렬 아이콘의 툴팁은 「Sort: Added order」이고 메뉴에서 고르면 정렬이 바뀌고 툴팁도 따라야 한다."""
-    _unfloored(window)
-    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
-    button = window.sortButton
-    assert button.isCompact(), "전제: 정렬 글 필요 폭보다 좁으면 아이콘 모양"
-    assert button.toolTip() == "Sort: Added order"
-    button.menuWidget.aboutToShow.emit()
-    title = next(a for a in button.menuWidget.choices() if a.data() == ("by", "title"))
-    title.trigger()
-    _pump()
-    assert window.contentManager.order.sortBy() == "title"
-    assert button.toolTip() == "Sort: Title"
-
-
-def _dot_color(button: QWidget) -> QColor:
-    """정렬 아이콘 상자 오른쪽 위 안쪽 점 자리의 색 — grab 이미지는 장치 화소라 배율을 곱해 읽는다."""
-    image = button.grab().toImage()
-    ratio = image.devicePixelRatio()
-    inset = theme.METRICS["sortDotInset"]
-    point = QPoint(int((button.width() - inset) * ratio), int(inset * ratio))
-    return image.pixelColor(point)
-
-
-def _distance(a: QColor, b: QColor) -> int:
-    return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
-
-
-def test_the_sort_icon_shows_an_accent_dot_only_for_a_non_default_sort(
-    window: VodDownloader,
+def test_a_shape_change_does_not_touch_card_widgets(
+    window: VodDownloader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """기본 정렬이면 점 자리가 강조색이 아니고, 내림차순으로 바꾸면 그 자리가 강조색이어야 한다."""
+    """모양이 바뀔 때 캐시 비우기는 바 위젯과 목록 하나만 건드리고 목록 안(카드 위젯 · 그 자손)은 건드리지 않아야 한다.
+
+    카드 20장 · 넓은 창(바닥 걷음) -> 헤더 1줄 글 모양 필요 폭 − 1(1줄 모양이 바뀜). 캐시 비우기
+    (`_flushBarCaches`)가 도는 동안 updateGeometry를 부른 위젯을 센다 — 그 뒤 레이아웃 처리에서 카드가 창 폭을
+    따라 스스로 부르는 것은 세지 않는다 (#530)
+    """
+    for n in range(20):
+        _add(window, DownloadState.FINISHED, n)
     _unfloored(window)
-    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
-    button = window.sortButton
-    assert button.isCompact(), "전제: 정렬 글 필요 폭보다 좁으면 아이콘 모양"
-    accent = QColor(theme.current_tokens()["accent"])
-    assert _distance(_dot_color(button), accent) > 60
-    window.contentManager.order.setSort("added", True)
-    _pump()
-    assert _distance(_dot_color(button), accent) <= 60
+    need = _url_row_text_need(window)
+    touched: list[QWidget] = []
+    flushing = {"on": False}
+    original_update = QWidget.updateGeometry
+    original_flush = VodDownloader._flushBarCaches
+
+    def spy(widget: QWidget) -> None:
+        if flushing["on"]:
+            touched.append(widget)
+        original_update(widget)
+
+    def flush(win: VodDownloader) -> None:
+        flushing["on"] = True
+        try:
+            original_flush(win)
+        finally:
+            flushing["on"] = False
+
+    before = window.urlRowShapeChanges
+    # 스파이만 되돌린다 — window 픽스처의 여유 공간 대역은 끝까지 남는다(#530 리뷰)
+    with monkeypatch.context() as patch:
+        patch.setattr(QWidget, "updateGeometry", spy)
+        patch.setattr(VodDownloader, "_flushBarCaches", flush)
+        window.resize(need - 1, 700)
+    assert window.freeSpace.value("") == 50 * GIB, "전제: 픽스처의 여유 공간 대역이 남아 있다"
+    assert window.urlRowShapeChanges - before == 1, "전제: 모양이 바뀌었다"
+    assert any(window.headerFrame.isAncestorOf(w) for w in touched), "전제: 바 위젯은 비웠다"
+    list_view = window.listView
+    inside = [w for w in touched if w is not list_view and list_view.isAncestorOf(w)]
+    assert inside == []
 
 
 # ---------------------------------------------------------------------------
@@ -462,13 +376,13 @@ def test_the_status_filter_keeps_its_width_from_wide_to_minimum(window: VodDownl
 
 
 def test_the_chosen_filter_survives_shape_changes(window: VodDownloader) -> None:
-    """넓은 창에서 고른 필터는 정렬 아이콘 모양으로 갔다가 돌아와도 그대로이고 닫힌 칸 글이 그 필터여야 한다."""
+    """넓은 창에서 고른 필터는 저장 위치 아이콘 모양으로 갔다가 돌아와도 그대로이고 닫힌 칸 글이 그 필터여야 한다."""
     _add(window, DownloadState.FINISHED)
     _unfloored(window)
     wide = window.width()
     pick_status(window, "finished")
-    _at_width(window, _sort_text_need(window, _sort_text_width(window)) - 1)
-    assert window.sortButton.isCompact(), "전제: 정렬 아이콘 모양"
+    _at_width(window, _url_row_text_need(window) - 1)
+    assert window.saveLocationButton.isCompact(), "전제: 저장 위치 아이콘 모양"
     assert window.statusFilter.currentText() == "Finished 1"
     _at_width(window, wide)
     assert window.contentManager.order.filterKey() == "finished"
@@ -538,6 +452,27 @@ def test_footer_drops_cells_from_the_front_of_the_drop_order_while_shrinking(
     # 빠지는 칸 수는 글꼴에 달렸다 — 한 칸 이상이면 차례를 잰다
     assert len(gone) >= 1, "전제: 창 최소폭까지 줄이면 한 칸 이상 빠진다"
     assert gone == list(mw_mod.DROP_ORDER[: len(gone)])
+
+
+def test_crossing_the_threshold_settles_before_returning_to_the_event_loop(
+    window: VodDownloader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """창을 줄여 하단바 모양이 바뀌는 그 resize 직후, 이벤트를 돌리기 전에 콘텐츠 열이 창 폭이어야 한다.
+
+    받는 중 값(다섯 칸) · 넓은 창 -> 1px씩 resize(바뀌지 않은 폭에서만 이벤트를 돌림) -> 하단 모양이 처음
+    바뀐 resize 직후 processEvents 없이 잰다. 경계는 창 최소폭 위다(바닥을 걷지 않는다)
+    """
+    _at_width(window, window.minimumWidth() + WIDE_EXTRA)
+    _receiving(window, monkeypatch)
+    for width in range(window.width(), window.minimumWidth() - 1, -1):
+        before = window.footerShapeChanges
+        window.resize(width, 700)
+        if window.footerShapeChanges != before:
+            break
+        _pump()
+    assert window.footerShapeChanges != before, "전제: 창 최소폭 전에 하단 모양이 바뀌었다"
+    assert window.width() == width, "전제: 요청 폭 그대로다"
+    assert window.contentColumn.width() == window.width()
 
 
 @pytest.mark.parametrize("dropped", range(5))

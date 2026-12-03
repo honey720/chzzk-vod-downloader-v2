@@ -321,7 +321,6 @@ class ContentViewModel(QObject):
         )
         placeholder.downloadState = ItemState.LOADING
         self.model.addItem(placeholder)
-        self.order.revealAdded(placeholder)  # 지금 필터에 가려지면 「전체」로(#710)
         self.insertItemRequested.emit(self.model.rowCount())
 
         # 모듈 전역 FetchJob을 호출 시점에 조회한다 — 테스트의 monkeypatch 지점

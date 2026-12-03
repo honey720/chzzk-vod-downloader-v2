@@ -3,7 +3,9 @@
 칩 여섯 개 줄(전체 · 대기 · 진행 · 일시정지 · 완료 · 실패)을 선택 칸 하나로 바꿨다. 펼침 · 키보드(F4 · Space ·
 Alt+화살표 · 다시 누르면 닫힘) · 초점 규칙은 공용 선택 칸(`ChoiceCombo`)이 그대로 맡고, 이 클래스는 뷰모델과
 잇는 일만 더한다. 모양은 전역 QSS가 정한다 — 「전체」가 아닐 때 세우는 `filtered` 속성으로 필터가 걸린 것을
-강조색으로 보인다.
+닫힌 칸 글의 강조색으로 보인다. 실패 카드가 있으면 펼친 메뉴의 「실패」 줄 글을 실패 색으로 칠한다.
+
+고른 필터는 유저만 바꾼다 — 카드를 추가해 그 카드가 지금 필터에 가려져도 앱이 필터를 바꾸지 않는다(#710).
 """
 
 from PySide6.QtCore import QSignalBlocker
@@ -85,11 +87,15 @@ class StatusFilterCombo(ChoiceCombo):
         self.setFixedWidth(width)
 
     def _refreshCounts(self) -> None:
-        """줄마다 「이름 개수」를 쓴다 — 고른 줄은 그대로다."""
+        """줄마다 「이름 개수」를 쓰고 실패 카드가 있으면 「실패」 줄을 실패 색으로 — 고른 줄은 그대로다."""
         counts = self._order.counts()
         names = self.names()
         for row, key in enumerate(FILTER_KEYS):
             self.setItemText(row, f"{names[key]} {counts[key]}")
+        failed = FILTER_KEYS.index("failed")
+        tone = "stateFailed" if counts["failed"] else ""
+        if self.menuTone(failed) != tone:
+            self.setMenuTone(failed, tone)
 
     def _refreshChosen(self) -> None:
         """뷰모델의 필터로 고른 줄을 옮기고 「전체」가 아니면 `filtered` 속성을 세운다."""

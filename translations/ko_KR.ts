@@ -985,10 +985,6 @@ The language changes the next time you open the app.</source>
         <translation>상태순</translation>
     </message>
     <message>
-        <source>Sort: {0}</source>
-        <translation>정렬: {0}</translation>
-    </message>
-    <message>
         <source>Sort by</source>
         <translation>정렬 기준</translation>
     </message>

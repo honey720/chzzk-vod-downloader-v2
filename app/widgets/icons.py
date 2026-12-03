@@ -39,7 +39,6 @@ import app.theme as theme
 #: scissors = 카드 위 줄의 구간 편집 버튼 — 가위(자를 구간을 정한다, #309).
 #: check = 하나만 고르는 메뉴의 고른 항목 표시(✓) — 헤더바 저장 위치 · 정렬 메뉴(#495).
 #: stop = 하단바의 중지(■) — 받는 중 · 일시정지 카드를 대기로 되돌린다(#504).
-#: sort = 좁은 폭 헤더바의 정렬 아이콘(⇅) — 위 화살표 · 아래 화살표 나란히(#529).
 #: star · undo = 드롭다운 메뉴 동작 줄의 아이콘 — 「지금 위치를 즐겨찾기에」 · 「기본 위치로」(#536).
 #: plus = 헤더바 등록(+), chevron_down = 펼침 버튼의 ⌄, folder_outline = 메뉴 「폴더 찾기…」(테두리 폴더),
 #: link · memory · disk = 하단바 연결 · 메모리 · 여유 칸 — 프로토 그림을 옮겼다(#536).
@@ -69,7 +68,6 @@ ICON_NAMES = (
     "scissors",
     "check",
     "stop",
-    "sort",
 )
 
 _CACHE: dict[tuple[str, str, int, float, str], QPixmap] = {}
@@ -305,32 +303,6 @@ def _paint_check(painter: QPainter, s: float, color: QColor, accent: QColor) -> 
     )
 
 
-def _paint_sort(painter: QPainter, s: float, color: QColor, accent: QColor) -> None:
-    """정렬 — 왼쪽은 위로, 오른쪽은 아래로 가는 화살표(⇅). 좌표는 프로토 정렬 그림(16 격자)이다."""
-    _stroke(painter, color)
-    unit = s / 16
-    painter.drawLine(QPointF(5.2 * unit, 13 * unit), QPointF(5.2 * unit, 3.4 * unit))
-    painter.drawPolyline(
-        QPolygonF(
-            [
-                QPointF(2.6 * unit, 6 * unit),
-                QPointF(5.2 * unit, 3.4 * unit),
-                QPointF(7.8 * unit, 6 * unit),
-            ]
-        )
-    )
-    painter.drawLine(QPointF(10.8 * unit, 3 * unit), QPointF(10.8 * unit, 12.6 * unit))
-    painter.drawPolyline(
-        QPolygonF(
-            [
-                QPointF(8.2 * unit, 10 * unit),
-                QPointF(10.8 * unit, 12.6 * unit),
-                QPointF(13.4 * unit, 10 * unit),
-            ]
-        )
-    )
-
-
 def _paint_star(painter: QPainter, s: float, color: QColor, accent: QColor) -> None:
     """별 — 꼭짓점 다섯의 윤곽선. 좌표는 프로토 메뉴 별 그림(16 격자)이다."""
     _stroke(painter, color)
@@ -496,7 +468,6 @@ _PAINTERS = {
     "download": _paint_download,
     "star": _paint_star,
     "undo": _paint_undo,
-    "sort": _paint_sort,
     "pause": _paint_pause,
     "resume": _paint_resume,
     "retry": _paint_retry,

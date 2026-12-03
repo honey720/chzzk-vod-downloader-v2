@@ -233,11 +233,10 @@ def test_menu_tooltips_appear_only_for_elided_paths(window: VodDownloader, tmp_p
 
 
 def test_a_header_target_gets_its_bubble_below(window: VodDownloader) -> None:
-    """헤더바(위쪽 영역)의 정렬 버튼에 들어가면 말풍선이 바로 아래에 떠야 한다(좁은 폭 아이콘 툴팁)."""
-    window.sortButton.setCompact(True)
-    _enter(window.sortButton)
+    """헤더바(위쪽 영역)의 선택 버튼에 들어가면 말풍선이 바로 아래에 떠야 한다(아이콘 버튼 툴팁)."""
+    _enter(window.selectButton)
     bubble = _bubble()
-    assert bubble.isVisible() and bubble.text == window.sortButton.toolTip()
+    assert bubble.isVisible() and bubble.text == "Select"
     assert bubble.side == "below"
 
 
