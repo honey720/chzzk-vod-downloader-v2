@@ -201,16 +201,17 @@ def test_theme_change_repaints_with_the_new_colors(qtbot: QtBot, qapp: QApplicat
 
 
 def test_selection_is_drawn_over_the_token_face(qtbot: QtBot) -> None:
-    """토큰을 고르면 그 범위에 선택 면(Highlight)이 보이고 토큰 면은 없어야 한다.
+    """토큰 면이 선택 면과 다르고, 토큰을 고르면 그 범위에 선택 면(Highlight)만 보여야 한다.
 
-    "a {title} b" · 선택 0 ~ 11 -> 「{title}」 범위에 palette Highlight, accent 0.2 면 없음
+    "a {title} b" -> 「{title}」 범위에 Highlight 없음, 선택 0 ~ 11 -> Highlight 있음 · accent 0.2 면 없음
     """
     field = _field(qtbot, "a {title} b")
     field.setFocus()
     qtbot.waitUntil(lambda: _column_has(field, 2, 9, _face("accent")), timeout=WAIT_MS)
     x = (_edge_x(field, 2) + _edge_x(field, 9)) // 2
-    field.setSelection(0, 11)
     highlight = field.palette().color(field.palette().ColorRole.Highlight).name()
+    assert not _x_has(field, x, highlight), "고르기 전 토큰 면은 선택 면 색이 아니다"
+    field.setSelection(0, 11)
     assert _x_has(field, x, highlight)
     assert not _x_has(field, x, _face("accent"))
 
