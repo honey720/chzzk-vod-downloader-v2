@@ -564,8 +564,15 @@ def _shown_lines(preview: QLabel) -> list[str]:
     return QLabel.text(preview).split("\n")
 
 
-def _line_height(preview: QLabel) -> int:
-    return QFontMetrics(preview.font()).lineSpacing()
+def _assert_fits(preview: QLabel) -> None:
+    """미리 보기 높이가 보이는 글을 다 그릴 만큼이고 한 줄을 더 남기지 않는지 단언한다.
+
+    필요한 높이는 Qt가 여러 줄 글을 그릴 때 쓰는 `QFontMetrics.boundingRect`로 잰다 — 대체 글꼴(한글) 줄 높이 포함.
+    """
+    metrics = QFontMetrics(preview.font())
+    flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+    need = metrics.boundingRect(QRect(0, 0, 100000, 100000), flags, QLabel.text(preview)).height()
+    assert need <= preview.height() < need + metrics.lineSpacing(), (preview.height(), need)
 
 
 def _just_over(dialog: SettingDialog, unit: str, width: int) -> str:
@@ -592,14 +599,14 @@ def _width_to(dialog: SettingDialog, width: int) -> None:
 def test_short_preview_is_one_line(opened: Opener) -> None:
     """짧은 템플릿이면 미리 보기가 한 줄 · 잘리지 않음 · 툴팁 없음이어야 한다.
 
-    창 최소폭 · "{video_id}" -> 보이는 줄 하나 = 전체 글, 높이 한 줄, 툴팁 ""
+    창 최소폭 · "{video_id}" -> 보이는 줄 하나 = 전체 글, 높이 = 그 줄을 그리는 높이, 툴팁 ""
     """
     dialog = opened(SHORT)
     _width_to(dialog, dialog.minimumSizeHint().width())
     preview = dialog.namePreview
     assert preview.isVisible()
     assert _shown_lines(preview) == [preview.text()]
-    assert preview.height() == _line_height(preview)
+    _assert_fits(preview)
     assert not preview.isElided() and preview.toolTip() == ""
 
 
@@ -608,8 +615,8 @@ def test_long_preview_wraps_and_shows_the_whole_name(opened: Opener, unit: str) 
     """한 줄을 넘는 미리 보기면 줄 바꿈으로 전체 이름이 보이고 행 높이가 줄 수만큼 늘어야 한다.
 
     창 최소폭 · 이름이 한 줄을 처음 넘는 템플릿(「{title} 」 반복 · 띄어쓰기 없는 「{video_id}」 반복)
-    -> 보이는 줄 2 ~ 3, 줄을 이으면 전체 글, 잘리지 않음, 툴팁 "", 미리 보기 높이 = 줄 수 × 줄 높이,
-    템플릿 상자가 그만큼 높아짐, 창 최소폭 그대로
+    -> 보이는 줄 2 ~ 3, 줄을 이으면 전체 글, 잘리지 않음, 툴팁 "", 미리 보기 높이 = 그 줄들을 그리는 높이,
+    템플릿 상자가 미리 보기가 높아진 만큼 높아짐, 창 최소폭 그대로
     """
     dialog = opened()
     least = dialog.minimumSizeHint().width()
@@ -619,6 +626,7 @@ def test_long_preview_wraps_and_shows_the_whole_name(opened: Opener, unit: str) 
     _pump()
     assert len(_shown_lines(preview)) == 1, "전제 — 짧은 템플릿은 한 줄"
     box_before = dialog.nameTemplateBox.height()
+    preview_before = preview.height()
     _just_over(dialog, unit, preview.width())
     lines = _shown_lines(preview)
     assert preview.isVisible()
@@ -627,8 +635,8 @@ def test_long_preview_wraps_and_shows_the_whole_name(opened: Opener, unit: str) 
     if unit == "{video_id}":
         assert " " not in preview.text().split(" ", 1)[1]
     assert not preview.isElided() and preview.toolTip() == ""
-    assert preview.height() == len(lines) * _line_height(preview)
-    assert dialog.nameTemplateBox.height() - box_before == (len(lines) - 1) * _line_height(preview)
+    _assert_fits(preview)
+    assert dialog.nameTemplateBox.height() - box_before == preview.height() - preview_before > 0
     assert dialog.minimumSizeHint().width() == least
 
 
@@ -654,7 +662,7 @@ def test_very_long_preview_elides_the_end_and_tips_the_whole_name(
     assert len(lines) == 3 and lines[-1].endswith("…")
     assert preview.text().startswith("".join(lines)[:-1])
     assert preview.isElided() and preview.toolTip() == preview.text()
-    assert preview.height() == 3 * _line_height(preview)
+    _assert_fits(preview)
     assert dialog.minimumSizeHint().width() == least
     send_enter(preview)
     assert bubble_text_for(preview) is None
@@ -666,7 +674,7 @@ def test_preview_lines_follow_the_window_width(opened: Opener) -> None:
     """창을 넓히고 좁히면 미리 보기 줄 수 · 높이가 폭에 맞춰 바뀌어야 한다.
 
     창 최소폭에서 이름이 한 줄을 처음 넘는 템플릿("W" 반복) -> 두 줄, 창 최대 폭(584) -> 한 줄, 다시 최소폭 -> 두 줄,
-    높이는 늘 줄 수 × 줄 높이
+    높이는 늘 보이는 줄들을 그리는 높이
     """
     dialog = opened()
     least = dialog.minimumSizeHint().width()
@@ -680,16 +688,16 @@ def test_preview_lines_follow_the_window_width(opened: Opener) -> None:
         "전제 — 최대 폭에서 한 줄에 든다"
     )
     assert _shown_lines(preview) == [preview.text()]
-    assert preview.height() == _line_height(preview)
+    _assert_fits(preview)
     _width_to(dialog, least)
     assert len(_shown_lines(preview)) == 2
-    assert preview.height() == 2 * _line_height(preview)
+    _assert_fits(preview)
 
 
 def test_changing_the_template_redoes_the_lines_and_the_tip(opened: Opener) -> None:
     """템플릿을 바꾸면 미리 보기 줄 수 · 잘림 · 툴팁이 새 이름으로 다시 맞춰져야 한다.
 
-    창 최소폭 · "W" × 100(세 줄 · 툴팁 있음) -> "{video_id}" -> 한 줄 · 툴팁 "" · 높이 한 줄
+    창 최소폭 · "W" × 100(세 줄 · 툴팁 있음) -> "{video_id}" -> 한 줄 · 툴팁 "" · 높이 = 그 줄을 그리는 높이
     -> 다시 "W" × 100 -> 세 줄 · 툴팁 = 전체 글
     """
     dialog = opened()
@@ -702,7 +710,7 @@ def test_changing_the_template_redoes_the_lines_and_the_tip(opened: Opener) -> N
     _pump()
     assert _shown_lines(preview) == [preview.text()]
     assert not preview.isElided() and preview.toolTip() == ""
-    assert preview.height() == _line_height(preview)
+    _assert_fits(preview)
     dialog.nameTemplate.setText("W" * LIMIT)
     _pump()
     assert len(_shown_lines(preview)) == 3

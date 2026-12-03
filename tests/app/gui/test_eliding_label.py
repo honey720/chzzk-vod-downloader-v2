@@ -6,7 +6,7 @@
 고정한다.
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from app.widgets.eliding_label import ElidingLabel
@@ -255,8 +255,15 @@ class TestMaxLines:
         return QLabel.text(label).split("\n")
 
     @staticmethod
-    def _line_height(label: ElidingLabel) -> int:
-        return label.fontMetrics().lineSpacing()
+    def _assert_fits(label: ElidingLabel, height: int) -> None:
+        """`height`가 보이는 글을 다 그릴 만큼이고 한 줄을 더 남기지 않는지 단언한다.
+
+        필요한 높이는 Qt가 여러 줄 글을 그릴 때 쓰는 `QFontMetrics.boundingRect`로 잰다 — 대체 글꼴 줄 높이 포함.
+        """
+        metrics = label.fontMetrics()
+        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        need = metrics.boundingRect(QRect(0, 0, 100000, 100000), flags, QLabel.text(label)).height()
+        assert need <= height < need + metrics.lineSpacing(), (height, need)
 
     def test_short_text_stays_on_one_line(self, qapp) -> None:
         """폭에 드는 글이면 한 줄 · 잘리지 않음 · 툴팁 없음 · 높이 한 줄이어야 한다.
@@ -267,8 +274,8 @@ class TestMaxLines:
         width = self._width(label)
         assert self._show(label, width) == ["W" * 5]
         assert not label.isElided() and label.toolTip() == ""
-        assert label.heightForWidth(width) == self._line_height(label)
-        assert label.sizeHint().height() == self._line_height(label)
+        self._assert_fits(label, label.heightForWidth(width))
+        self._assert_fits(label, label.sizeHint().height())
 
     def test_text_without_spaces_wraps_by_character(self, qapp) -> None:
         """띄어쓰기 없는 긴 글이면 글자 단위로 나뉘어 전부 보이고 잘리지 않아야 한다.
@@ -279,8 +286,8 @@ class TestMaxLines:
         width = self._width(label)
         assert self._show(label, width) == ["W" * 10, "W" * 10, "W" * 5]
         assert not label.isElided() and label.toolTip() == ""
-        assert label.heightForWidth(width) == 3 * self._line_height(label)
-        assert label.minimumSizeHint().height() == 3 * self._line_height(label)
+        self._assert_fits(label, label.heightForWidth(width))
+        self._assert_fits(label, label.minimumSizeHint().height())
 
     def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, qapp) -> None:
         """최대 줄 수를 넘는 글이면 마지막 줄 끝이 말줄임이고 툴팁이 전체 글이어야 한다.
@@ -296,7 +303,7 @@ class TestMaxLines:
         assert lines[-1].endswith("…")
         assert text.startswith("".join(lines)[:-1])
         assert label.isElided() and label.toolTip() == text
-        assert label.heightForWidth(width) == 3 * self._line_height(label)
+        self._assert_fits(label, label.heightForWidth(width))
 
     def test_line_count_follows_the_width(self, qapp) -> None:
         """폭을 줄이고 넓히면 보이는 줄 수와 바라는 높이가 따라 바뀌어야 한다.
@@ -306,11 +313,11 @@ class TestMaxLines:
         label = self._label("W" * 20)
         wide, narrow = self._width(label, 20), self._width(label)
         assert len(self._show(label, wide)) == 1
-        assert label.sizeHint().height() == self._line_height(label)
+        self._assert_fits(label, label.sizeHint().height())
         assert len(self._show(label, narrow)) == 2
-        assert label.sizeHint().height() == 2 * self._line_height(label)
+        self._assert_fits(label, label.sizeHint().height())
         assert len(self._show(label, wide)) == 1
-        assert label.sizeHint().height() == self._line_height(label)
+        self._assert_fits(label, label.sizeHint().height())
 
     def test_new_text_redoes_the_lines_and_the_tooltip(self, qapp) -> None:
         """글을 바꾸면 줄 수 · 잘림 · 툴팁이 새 글로 다시 맞춰져야 한다.
@@ -325,12 +332,12 @@ class TestMaxLines:
         QApplication.processEvents()
         assert QLabel.text(label) == "W" * 3
         assert not label.isElided() and label.toolTip() == ""
-        assert label.sizeHint().height() == self._line_height(label)
+        self._assert_fits(label, label.sizeHint().height())
 
     def test_bigger_font_redoes_the_lines_at_the_same_width(self, qapp) -> None:
         """폭은 그대로 글꼴만 커지면 줄 수와 바라는 높이가 새 글꼴로 다시 맞춰져야 한다.
 
-        max_lines=3 · "W" × 20 · 폭 W 20.5개(한 줄) -> 글꼴 크기 × 2 -> 두 줄 이상, 높이 = 줄 수 × 새 줄 높이
+        max_lines=3 · "W" × 20 · 폭 W 20.5개(한 줄) -> 글꼴 크기 × 2 -> 두 줄 이상, 높이 = 새 글꼴로 그 줄들을 그리는 높이
         """
         label = self._label("W" * 20)
         assert len(self._show(label, self._width(label, 20))) == 1, "전제 — 한 줄"
@@ -340,7 +347,20 @@ class TestMaxLines:
         QApplication.processEvents()
         lines = QLabel.text(label).split("\n")
         assert len(lines) >= 2
-        assert label.sizeHint().height() == len(lines) * self._line_height(label)
+        self._assert_fits(label, label.sizeHint().height())
+
+    def test_korean_lines_are_not_cut(self, qapp) -> None:
+        """한글 여러 줄이면 바라는 높이가 그 줄들을 다 그릴 만큼이어야 한다.
+
+        max_lines=3 · "가나다라마바사" × 6 · 폭 "가나다라마바사" 1.5개 -> 세 줄, 높이 ≥ 그리는 데 드는 높이(대체 글꼴 줄 높이)
+        """
+        label = self._label("가나다라마바사" * 6)
+        metrics = label.fontMetrics()
+        width = metrics.horizontalAdvance("가나다라마바사" * 3) // 2
+        lines = self._show(label, width)
+        assert len(lines) == 3
+        self._assert_fits(label, label.sizeHint().height())
+        self._assert_fits(label, label.heightForWidth(width))
 
     def test_one_line_label_does_not_wrap(self, qapp) -> None:
         """기본(max_lines=1) 라벨이면 넘치는 글이 줄 바꿈 없이 한 줄 말줄임이어야 한다.
