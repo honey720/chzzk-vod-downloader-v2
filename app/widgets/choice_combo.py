@@ -111,8 +111,14 @@ class ChoiceCombo(QComboBox):
         self.update()
 
     def hidePopup(self) -> None:
-        """열린 메뉴를 닫는다."""
-        self.menuWidget.close()
+        """열린 메뉴를 닫는다.
+
+        창을 부수는 동안 Qt가 부르면 파이썬 속성이 먼저 사라져 `menuWidget`이 없을 수 있다 — 그때는 할 일이
+        없다(macOS 실제 화면, #710).
+        """
+        menu = getattr(self, "menuWidget", None)
+        if menu is not None:
+            menu.close()
 
     def isPopupVisible(self) -> bool:
         """메뉴가 열려 있는지."""
