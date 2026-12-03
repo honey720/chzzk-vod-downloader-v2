@@ -716,6 +716,36 @@ class TestKeysAndButtons:
         set_rows(sections, [("00:01:00:00", "00:02:00:00")])
         return sections
 
+    def test_enter_on_the_section_button_opens_sections(
+        self,
+        qtbot,
+        tmp_path,
+        basis,  # noqa: F811
+    ) -> None:
+        """「구간 편집…」에 초점을 두고 Enter를 치면 구간 창이 열리고 편집 창은 저장하지 않아야 한다.
+
+        이름 "NewName" · 구간 버튼 초점 · Enter -> 구간 창 열림, 편집 창 보임, 카드 파일 이름 그대로
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        dialog.nameEdit.setText("NewName")
+        dialog.activateWindow()
+        assert QTest.qWaitForWindowActive(dialog), "전제: 편집 창이 활성이다"
+        for _ in range(20):  # 창의 초점 위젯보다 넉넉한 횟수 — Tab 순서는 OS마다 다르다
+            if dialog.sectionButton.hasFocus():
+                break
+            dialog.focusNextChild()
+        assert dialog.sectionButton.hasFocus(), "전제: 구간 버튼에 초점이 있다"
+        QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Return)
+        _pump()
+        sections = dialog.sectionDialog
+        assert sections is not None and sections.isVisible()
+        assert dialog.isVisible() and item.file_name == "제목 1080p"
+        qtbot.waitUntil(lambda: sections.viewModel().state != "loading", timeout=3000)
+        sections.reject()
+        _pump()
+
     def _save_sections_by_enter(self, qtbot, dialog: CardEditDialog) -> None:
         """구간 창을 열어 마지막 행의 끝 칸에서 Enter를 이어 쳐 저장하고 닫는다.
 
