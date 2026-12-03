@@ -70,7 +70,6 @@ from PySide6.QtGui import (
     QMouseEvent,
     QShortcut,
     QShowEvent,
-    QWheelEvent,
 )
 from PySide6.QtCore import (
     QEvent,
@@ -604,10 +603,6 @@ class _PageScroll(QScrollArea):
             animate=lambda: card_display.current().animations,
             snap=False,
         )
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        """휠 한 칸에 옵션 한 행씩 굴린다 — 끝이면 받지 않는다(`StepScroller.wheel`)."""
-        self.scroller.wheel(event)
 
     def watchFocus(self) -> None:
         """쪽 안 컨트롤에 초점 필터를 건다 — 컨트롤을 다 만든 뒤 한 번."""

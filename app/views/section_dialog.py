@@ -39,7 +39,6 @@
 
 import math
 import sys
-from collections.abc import Callable
 
 from PySide6.QtCore import (
     QEvent,
@@ -61,7 +60,6 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QShowEvent,
-    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -519,25 +517,6 @@ class _RowList(QWidget):
         painter.end()
 
 
-class _RowScroll(QScrollArea):
-    """구간 행 목록의 스크롤 영역 — 휠 한 칸에 구간 한 줄씩 부드럽게 굴린다 (#711).
-
-    카드 목록 · 설정 창과 같은 부품(`StepScroller`)이다. 행 높이는 글꼴에 따라 바뀌어 휠마다 `cell`로 읽고,
-    칸 경계에는 맞추지 않는다 — 행을 옮긴 뒤 보이게 굴리기 · 끄는 중 저절로 스크롤이 줄 경계가
-    아닌 자리에 세운다.
-    """
-
-    def __init__(self, parent: QWidget, cell: Callable[[], int]) -> None:
-        super().__init__(parent)
-        self.scroller = StepScroller(
-            self, cell, animate=lambda: card_display.current().animations, snap=False
-        )
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        """휠 한 칸에 구간 한 줄씩 굴린다 — 끝이면 받지 않는다(`StepScroller.wheel`)."""
-        self.scroller.wheel(event)
-
-
 class SectionEditDialog(QDialog):
     """구간 편집 창. 뷰모델의 상태를 그리고 입력을 뷰모델에 넘긴다."""
 
@@ -625,7 +604,7 @@ class SectionEditDialog(QDialog):
         self.headerLabel.setObjectName("sectionHeaderLabel")
         layout.addWidget(self.headerLabel)
 
-        self.scrollArea = _RowScroll(self, self._rowStep)
+        self.scrollArea = QScrollArea(self)
         self.scrollArea.setObjectName("sectionScrollArea")
         self.scrollArea.setWidgetResizable(True)
         self.scrollArea.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -635,6 +614,15 @@ class SectionEditDialog(QDialog):
         self._rowLayout.setSpacing(_ROW_SPACING)
         self._rowLayout.addStretch(1)
         self.scrollArea.setWidget(self._rowContainer)
+        # 휠 한 칸에 구간 한 줄씩 부드럽게 굴린다 — 카드 목록 · 설정 창과 같은 부품이다. 행 높이는 글꼴에 따라
+        # 바뀌어 휠마다 읽고, 칸 경계에는 맞추지 않는다 — 행을 옮긴 뒤 보이게 굴리기 · 끄는 중 저절로 스크롤이
+        # 줄 경계가 아닌 자리에 세운다(#711)
+        self.rowScroller = StepScroller(
+            self.scrollArea,
+            self._rowStep,
+            animate=lambda: card_display.current().animations,
+            snap=False,
+        )
         # 세로 스크롤바는 필요할 때만 보이고, 보이는 동안은 행 컨테이너의 오른쪽 여백 안에
         # 들어간다 — 바가 생기고 사라져도 행의 폭과 칸의 자리가 같다(메인 카드 목록과 같은
         # 방식). 여백이 바보다 좁으면 모자란 만큼 행이 좁아지므로 바의 폭 이상으로 둔다
@@ -966,7 +954,7 @@ class SectionEditDialog(QDialog):
             return
         self._rowLayout.activate()
         # 휠로 굴리던 중이면 멈춘다 — 그대로 두면 다음 애니메이션 걸음이 보인 자리를 덮는다(#711)
-        self.scrollArea.scroller.stop()
+        self.rowScroller.stop()
         self.scrollArea.ensureWidgetVisible(self._rows[index], 0, 0)
 
     def _fitRowWidth(self) -> None:
