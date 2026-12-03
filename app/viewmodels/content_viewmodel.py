@@ -31,7 +31,6 @@ import os
 import tempfile
 import threading
 import time
-from datetime import datetime
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
@@ -40,7 +39,7 @@ from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
 from app.viewmodels.model import ContentListModel
-from app.viewmodels.name_template import name_fields
+from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name, fill_file_name
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
 from app.system import settings
@@ -367,8 +366,8 @@ class ContentViewModel(QObject):
             liveRewindPlaybackJson,
         )
         item.preferred_resolution = preferred
-        if template is not None:
-            item.name_template = template
+        # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
+        fill_file_name(item, template or "")
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -637,11 +636,10 @@ class ContentViewModel(QObject):
             # 이미 있으면 " (n)"이 붙은 새 경로를 받는다 (#105)
             item.output_path = build_output_path(
                 item.download_path,
-                item.title,
+                ensure_file_name(item),
                 item.resolution,
                 item.resolution_tag,
-                item.name_template,
-                name_fields(item, datetime.now()),
+                AS_IS_TEMPLATE,
             )
         else:
             item.output_path = ensure_unique_path(os.path.join(item.download_path, "video.mp4"))

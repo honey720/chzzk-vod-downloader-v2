@@ -85,7 +85,7 @@ _CUT_DIR_DEEPEST = "0_whole.mp4"
 DEFAULT_NAME_TEMPLATE = "{title} {resolution}"
 
 # 템플릿에 쓸 수 있는 토큰 이름 — 저장 글은 화면 언어와 상관없이 이 이름이다 (#648)
-NAME_TOKENS = ("title", "resolution", "upload_date", "download_date", "video_id", "channel")
+NAME_TOKENS = ("title", "resolution", "live_date", "added_date", "video_id", "channel")
 
 # 템플릿 글자 수 상한 — 설정 창 입력 칸과 설정 검증이 함께 쓴다 (#648)
 MAX_NAME_TEMPLATE = 100
@@ -113,8 +113,8 @@ def sanitize_filename(name: str) -> str:
 class NameFields:
     """파일명 템플릿의 토큰 가운데 제목 · 해상도를 뺀 값 — 모르면 빈 글이다 (#648)."""
 
-    upload_date: str = ""  # {upload_date} — YYYY-MM-DD
-    download_date: str = ""  # {download_date} — YYYY-MM-DD HH-MM
+    live_date: str = ""  # {live_date} — 라이브 시작 날짜 YYYY-MM-DD
+    added_date: str = ""  # {added_date} — 영상을 목록에 추가한 날짜 YYYY-MM-DD
     video_id: str = ""  # {video_id}
     channel: str = ""  # {channel}
 
@@ -154,8 +154,8 @@ def split_name_template(
     """
     values = {
         "resolution": f"{resolution}p{tag}",
-        "upload_date": fields.upload_date,
-        "download_date": fields.download_date,
+        "live_date": fields.live_date,
+        "added_date": fields.added_date,
         "video_id": fields.video_id,
         "channel": fields.channel,
     }

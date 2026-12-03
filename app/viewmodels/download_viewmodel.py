@@ -32,7 +32,6 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 from typing import Protocol
@@ -45,7 +44,7 @@ from app.system.user_activity import user_interacting
 from app.viewmodels.clock_text import clock_text
 from app.viewmodels.data import ContentItem
 from app.viewmodels.footer_monitor import TransferReading, transfer_reading
-from app.viewmodels.name_template import name_fields
+from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name
 from app.viewmodels.section_edit import take_section_head, watch_section_head
 from app.viewmodels.staged_progress import StagedProgress
 from core.models.events import DownloadCounters, ProgressEvent
@@ -220,6 +219,7 @@ class DownloadViewModel(QObject):
             kept = [number for number in range(len(selections)) if number not in unfit]
             self._excluded = len(unfit)
             received = tuple(selections[number] for number in kept)
+            ensure_file_name(item)  # 이어받기 열쇠에 파일 이름이 든다
             self._resume_key = _resume_key(item)
             resume = _usable_resume(item, received)
             if resume is not None:
@@ -236,11 +236,10 @@ class DownloadViewModel(QObject):
                 # _1 · _3). 번호를 당기면 유저가 정한 순서와 파일 이름이 어긋난다
                 numbered = build_section_output_paths(
                     item.download_path,
-                    item.title,
+                    ensure_file_name(item),
                     item.resolution,
                     len(selections),
-                    item.name_template,
-                    name_fields(item, datetime.now()),
+                    AS_IS_TEMPLATE,
                 )
                 release_output_paths(numbered[number] for number in unfit)
                 paths = tuple(numbered[number] for number in kept)
@@ -778,8 +777,8 @@ class DownloadViewModel(QObject):
 def _resume_key(item: ContentItem) -> tuple:
     """아이템이 지금 무엇을 받아 어디에 쓰려는지를 가리키는 값 (#309).
 
-    받을 스트림(종류 · 주소 · 해상도 · 변형)과, 구간 파일이 놓일 자리(저장 폴더 · 파일명의
-    바탕인 제목)다. 해상도 · 저장 폴더 · 제목 가운데 하나라도 바꾸면 달라진다.
+    받을 스트림(종류 · 주소 · 해상도 · 변형)과, 구간 파일이 놓일 자리(저장 폴더 · 파일 이름 —
+    #648)다. 해상도 · 저장 폴더 · 파일 이름 가운데 하나라도 바꾸면 달라진다.
     """
     return (
         item.content_type,
@@ -787,7 +786,7 @@ def _resume_key(item: ContentItem) -> tuple:
         item.resolution,
         getattr(item, "stream", None),
         item.download_path,
-        item.title,
+        item.file_name,
     )
 
 
@@ -805,9 +804,9 @@ def _unfit_sections(item: ContentItem, count: int) -> frozenset[int]:
 def _usable_resume(item: ContentItem, selections: tuple) -> SectionResume | None:
     """아이템에 남아 있는, 지금 시작하는 다운로드가 이어받을 수 있는 것을 돌려준다. 없으면 None.
 
-    그때와 같은 스트림 · 같은 저장 폴더 · 같은 제목 · 같은 구간 목록일 때만 이어받는다.
+    그때와 같은 스트림 · 같은 저장 폴더 · 같은 파일 이름 · 같은 구간 목록일 때만 이어받는다.
     해상도를 바꿨으면 받아 둔 데이터와 만든 구간 파일이 다른 영상의 것이다. 저장 폴더나
-    제목을 바꿨으면 남겨 둔 경로는 지금 고른 자리가 아니다 — 이어받으면 시작 전 쓰기 검사를
+    파일 이름을 바꿨으면 남겨 둔 경로는 지금 고른 자리가 아니다 — 이어받으면 시작 전 쓰기 검사를
     거친 폴더가 아닌 곳에 쓰게 된다. 그때는 새 자리에 새 이름으로 처음부터 받는다.
     """
     retry = getattr(item, "section_retry", None)
@@ -861,11 +860,10 @@ def _resume_for_edited_sections(
     # 새로 생긴 번호의 이름만 얻는다 — 배정은 예약까지 하므로 곧바로 풀고, 시작할 때 다시 예약한다
     numbered = build_section_output_paths(
         item.download_path,
-        item.title,
+        ensure_file_name(item),
         item.resolution,
         len(selections),
-        item.name_template,
-        name_fields(item, datetime.now()),
+        AS_IS_TEMPLATE,
     )
     release_output_paths(numbered)
     paths = tuple(

@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLayout,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QScrollArea,
@@ -55,6 +54,7 @@ from app.widgets.icons import IconButton
 from app.widgets.menu_button import MenuButton
 from app.widgets.narrow_steps import step_level
 from app.widgets.select_bar import SelectBar
+from app.widgets.text_field import TextField
 from app.widgets.focus_ring import KeyFocusMarker, track_input
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips, shortcut_tip
 from app.widgets.os_notice import DownloadEndNotice
@@ -394,7 +394,7 @@ class VodDownloader(QMainWindow):
         self.urlRowLayout = QHBoxLayout()
         self.urlRowLayout.setSpacing(8)
         self.urlRowLayout.setObjectName("urlRowLayout")
-        self.urlInput = QLineEdit(self.headerFrame)
+        self.urlInput = TextField(parent=self.headerFrame)
         self.urlInput.setObjectName("urlInput")
         self.urlInput.setClearButtonEnabled(True)
         self.urlInput.setMinimumWidth(URL_MIN_WIDTH)  # 좁은 폭에서도 URL이 보이는 폭(#529)
@@ -1068,12 +1068,10 @@ class VodDownloader(QMainWindow):
         말풍선은 떠 있어 목록이 움직이지 않는다. 입력을 고치면 말풍선 · 빨간 테두리가 함께 사라진다
         (`_clearRegisterError`). Esc · 다른 곳 누름 · 초점이 URL 칸을 떠나면 말풍선만 닫히고 빨간 테두리는 남으며,
         URL 칸에 초점이 돌아오면 말풍선이 다시 뜬다(`ErrorTip`, #611). 테두리는 전역 QSS의
-        `QLineEdit[invalid="true"]`가 칠한다.
+        오류 테두리 규칙이 칠한다(`TextField.setInvalid`).
         """
         self.registerError.show(text)
-        if self.urlInput.property("invalid") is not True:
-            self.urlInput.setProperty("invalid", True)
-            theme.repolish(self.urlInput)
+        self.urlInput.setInvalid(True)
 
     def _syncFetchButton(self) -> None:
         """URL 칸이 비었으면(공백만 포함) 「+」를 끄고, 무언가 있으면 켠다 (#536 오너 실기 — 설계 §11.6).
@@ -1085,9 +1083,7 @@ class VodDownloader(QMainWindow):
     def _clearRegisterError(self) -> None:
         """등록 오류 말풍선을 닫고 URL 칸 테두리를 되돌린다 — URL 입력이 바뀔 때."""
         self.registerError.hide()
-        if self.urlInput.property("invalid"):
-            self.urlInput.setProperty("invalid", False)
-            theme.repolish(self.urlInput)
+        self.urlInput.setInvalid(False)
 
     def setupThreadSignals(self) -> None:
         """
@@ -1459,13 +1455,7 @@ class VodDownloader(QMainWindow):
 
     def onSetting(self) -> None:
         """설정 창을 띄운다 — 저장하면 테마(#649) · 카드 화면 설정(#645) · 저장 위치(#646)를 다시 읽는다."""
-        # 파일명 템플릿 미리 보기는 보이는 차례의 첫 대기 카드로 보인다(#648)
-        waiting = (
-            item
-            for item in self.contentManager.order.ordered()
-            if item.downloadState == DownloadState.WAITING
-        )
-        self.dialog = SettingDialog(parent=self, sample=next(waiting, None))
+        self.dialog = SettingDialog(parent=self)
         self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)

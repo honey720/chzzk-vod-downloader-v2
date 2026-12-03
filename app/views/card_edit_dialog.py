@@ -2,15 +2,18 @@
 
 창은 고친 값을 들고만 있다가 저장 때 카드에 한 번에 쓴다. 취소는 아무것도 쓰지 않는다.
 
-- 파일명 칸은 카드 제목(`item.title` = 템플릿의 `{title}` 값)만 고친다. 카드의 파일명 템플릿에서 제목 앞뒤
-  글(기본 템플릿이면 뒤 「 1080p.mp4」 · 구간 「 1080p_1.mp4」)은 칸 앞뒤에 흐린 글로 모양만 보인다(#648).
-  빈 이름은 처음 제목(`default_title`)으로 쓴다(#543)
+- 파일명 칸은 카드의 파일 이름 전체(확장자 앞까지 — `item.file_name`)다. 어디든 자유롭게 고친다. 칸 글이
+  자동 이름(`ContentItem.auto_file_name`)과 같으면 자동이다 — 해상도를 바꾸면 칸 글을 새 자동 이름으로
+  바꾸고, 고친 이름이면 그대로 둔다. 칸을 비우면(쓸 수 없는 글자만 남은 것 포함) 자리표시 글로 자동 이름이
+  보이고, 그대로 저장하면 자동 이름으로 돌아간다(#648)
 - 해상도는 카드의 해상도 pill과 같은 목록이다. 크기는 카드가 조회한 값이고, 창이 열린 사이 도착한
   값은 `updateRepSize`로 고친다. 저장 때 해상도가 바뀌었고 구간이 있으면 구간을 새 해상도에 다시
   맞추게 한다(pill을 누른 것과 같다)
 - 「구간 편집…」은 지금 구간 창을 연다. 그 창은 카드의 사본(초안)에 쓰고, 초안의 구간은 이 창을
   저장할 때 카드에 들어간다. 이 창을 취소하면 카드의 구간은 그대로다. 구간 창을 저장하고 돌아오면
   초점은 이 창의 저장 버튼에 있다 — 이어서 친 Enter가 저장한다(#697)
+- Enter는 초점이 있는 버튼을 누르고, 입력 칸(파일명)에서는 저장한다. 빈 곳을 누르면 초점을 비운다 — 대화상자
+  공용 규칙(`app/widgets/dialog_rules.py`)이다
 - 저장 위치는 카드의 저장 위치 바꾸기와 같은 폴더 선택이다
 
 창이 열린 사이 카드가 대기가 아니게 됐거나 목록에서 지워졌으면 저장은 쓰지 않고 닫는다.
@@ -19,18 +22,15 @@
 import copy
 import logging
 from collections.abc import Callable
-from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -40,15 +40,16 @@ import app.theme as theme
 from app.section_input.basis import SECTION_CONTENT_TYPES
 from app.viewmodels import card_text
 from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
-from app.viewmodels.name_template import around_title
+from app.viewmodels.name_template import ensure_file_name, usable_file_name
 from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.eliding_label import ElidingLabel, PathLabel
+from app.widgets.dialog_rules import clear_focus_on_blank, press_for_enter
 from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
+from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.widget import path_display_parts
-from core.media.representations import file_tag
 from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,7 @@ SECTION_FIELDS = (
     "section_unfit",
     "section_bytes",
 )
-NAME_MIN_WIDTH = (
-    160  # 파일명 칸 최소폭(px) — 앞뒤 글이 길어도 칸에 글이 보이게(URL 칸과 같은 값, #648)
-)
+NAME_MIN_WIDTH = 160  # 파일명 칸 최소폭(px) — URL 칸과 같은 값(#648)
 DIALOG_WIDTH = 520  # 창 폭(px) — 프로토 카드 편집 창 값에서 시작(설계 §12.3 — 크기는 정하는 중)
 
 
@@ -103,13 +102,13 @@ class CardEditDialog(QDialog):
         # 열 때 카드가 들고 있던 moov — 구간 창 확인이 주인을 초안으로 옮기므로 취소 때 되돌린다
         self._heldHead = getattr(item, "section_head", None)
         self._path = item.download_path
-        self._openedAt = datetime.now()  # 파일명 칸 앞뒤 글의 {download_date} 견본(#648)
+        # 등록을 거치지 않아 이름이 빈 카드는 사본에만 기본 이름을 채운다 — 취소는 카드에 아무것도 쓰지 않는다
+        ensure_file_name(self._draft)
         self.sectionDialog: SectionEditDialog | None = None  # 열린 구간 창(테스트가 본다)
         self.setObjectName("cardEditDialog")
         self.setModal(True)
         self._setupUi()
         self._retranslateUi()
-        self._refreshTail()
         self._refreshSections()
         self._refreshPath()
         # 툴팁은 모두 말풍선으로 뜬다 — 창의 위젯마다 필터를 건다(설계 §12.1 「툴팁」, #550). 버튼은 바로,
@@ -118,8 +117,6 @@ class CardEditDialog(QDialog):
         for label in (
             self.titleLabel,
             self.metaLabel,
-            self.headLabel,
-            self.tailLabel,
             self.pathLabel,
         ):
             install_tips(label, delayed=True, text=True)
@@ -143,33 +140,12 @@ class CardEditDialog(QDialog):
         form = QFormLayout()
         root.addLayout(form)
 
-        self.nameEdit = QLineEdit(item.title, self)
+        self.nameEdit = TextField(self._draft.file_name, self)
         self.nameEdit.setObjectName("cardEditName")
         self.nameEdit.setMinimumWidth(NAME_MIN_WIDTH)
         self.nameEdit.setCursorPosition(0)  # 열 때 이름의 처음이 보이게
-        # 긴 채널명 등이 들어간 앞뒤 글은 줄인다 — 창 최소폭을 늘리지 않고 잘렸을 때만 전문 툴팁을 단다(#648)
-        self.headLabel = ElidingLabel(
-            self, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
-        )
-        self.headLabel.setObjectName("cardEditHead")
-        self.headLabel.setTextFormat(Qt.TextFormat.PlainText)
-        self.tailLabel = ElidingLabel(
-            self, elide_mode=Qt.TextElideMode.ElideMiddle, tip_when_elided=True
-        )
-        self.tailLabel.setObjectName("cardEditTail")
-        self.tailLabel.setTextFormat(Qt.TextFormat.PlainText)
-        self.nameEdit.textChanged.connect(self._refreshTail)
-        self.defaultNameButton = QPushButton(self)
-        self.defaultNameButton.setObjectName("cardEditDefaultName")
-        self.defaultNameButton.setProperty("role", "subtle")
-        self.defaultNameButton.clicked.connect(lambda: self.nameEdit.setText(item.default_title))
-        name_row = QHBoxLayout()
-        name_row.addWidget(self.headLabel)
-        name_row.addWidget(self.nameEdit, 1)
-        name_row.addWidget(self.tailLabel)
-        name_row.addWidget(self.defaultNameButton)
         self.nameRowLabel = QLabel(self)
-        form.addRow(self.nameRowLabel, name_row)
+        form.addRow(self.nameRowLabel, self.nameEdit)
 
         # 초점이 있을 때만 휠로 값이 바뀐다 — ChoiceCombo의 휠 규칙(설계 §4)
         self.resolutionCombo = ChoiceCombo(self)
@@ -178,6 +154,9 @@ class CardEditDialog(QDialog):
             self.resolutionCombo.addItem(self._repText(rep), index)
             self._setRepMenuText(index, rep)
         self.resolutionCombo.setCurrentIndex(max(self._pickedIndex(), 0))
+        # 칸의 자동 이름이 따르는 해상도 — 드롭다운을 바꾸면 바꾸기 전 자동 이름을 이것으로 만든다
+        self._nameRep = self._chosenRep()
+        self.nameEdit.setPlaceholderText(self._autoName(self._nameRep))
         self.resolutionCombo.currentIndexChanged.connect(self._onResolutionChanged)
         self.resolutionRowLabel = QLabel(self)
         form.addRow(self.resolutionRowLabel, self.resolutionCombo)
@@ -238,11 +217,12 @@ class CardEditDialog(QDialog):
         self.waitHintLabel.setVisible(False)
         root.addWidget(self.waitHintLabel)
         root.addWidget(self.buttonBox)
-        # Enter가 칸에서 창을 닫지 않게 — 어느 버튼도 기본 버튼이 되지 않는다(keyPressEvent)
+        # Qt 기본 버튼 규칙을 쓰지 않는다 — Enter는 keyPressEvent가 공용 규칙(press_for_enter)으로 받는다
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
             button.setDefault(False)
         self._keyFocus = watch_dialog_buttons(self)  # 키보드 초점에만 버튼 테두리(#622)
+        clear_focus_on_blank(self)  # 빈 곳 누름이 초점을 비운다 — 설정 창과 같다
         self._fitMinimumWidth()
 
     def _fitMinimumWidth(self) -> None:
@@ -280,7 +260,6 @@ class CardEditDialog(QDialog):
         self.setWindowTitle(self.tr("Edit"))
         self._refreshMeta()
         self.nameRowLabel.setText(self.tr("File name"))
-        self.defaultNameButton.setText(self.tr("Default"))
         self.resolutionRowLabel.setText(self.tr("Resolution"))
         self.sectionsRowLabel.setText(self.tr("Sections"))
         self.sectionButton.setText(self.tr("Edit sections…"))
@@ -353,8 +332,27 @@ class CardEditDialog(QDialog):
         self.waitHintLabel.setVisible(waiting)
 
     def _onResolutionChanged(self) -> None:
-        self._refreshTail()
+        self._followResolution()
         self._refreshMeta()
+
+    def _autoName(self, rep) -> str:
+        """그 해상도 항목으로 푼 자동 이름. 항목이 없으면 카드가 고른 해상도로 푼다."""
+        return self._draft.auto_file_name(rep[0] if rep is not None else None)
+
+    def _followResolution(self) -> None:
+        """드롭다운에서 고른 해상도로 자동 이름을 바꾼다 — 칸 글이 자동 이름일 때만 칸 글도 바꾼다(#648).
+
+        칸 글이 바꾸기 전 자동 이름과 같으면 새 자동 이름을 넣는다. 칸이 비었으면(쓸 수 없는 글자만 남은 것
+        포함) 자리표시 글만 바뀐다. 그 밖은 사용자가 고친 이름이라 그대로 둔다.
+        """
+        rep = self._chosenRep()
+        before = self._autoName(self._nameRep)
+        after = self._autoName(rep)
+        self._nameRep = rep
+        self.nameEdit.setPlaceholderText(after)
+        if self.nameEdit.text() == before and before != after:
+            self.nameEdit.setText(after)
+            self.nameEdit.setCursorPosition(0)  # 열 때처럼 이름의 처음이 보이게
 
     def _refreshMeta(self) -> None:
         """머리 줄 — 「채널 · 업로드 날짜 · 고른 해상도」. 해상도는 드롭다운에서 고른 것이다."""
@@ -363,28 +361,7 @@ class CardEditDialog(QDialog):
         meta = [self._item.channel_name, card_text.upload_date_text(self._item), resolution]
         self.metaLabel.setText(" · ".join(part for part in meta if part))
 
-    # ---- 파일명 꼬리 · 구간 · 저장 위치 표시 ----
-
-    def _refreshTail(self) -> None:
-        """파일명 칸 앞뒤 글을 카드의 템플릿 · 고른 해상도 · 구간 수로 다시 쓴다(#648)."""
-        rep = self._chosenRep()
-        if rep is None:
-            self.headLabel.setText("")
-            self.headLabel.setVisible(False)
-            self.tailLabel.setText("")
-            return
-        tag = file_tag(self._item.unique_reps, rep)
-        head, tail = around_title(
-            self._item,
-            self.nameEdit.text().strip() or self._item.default_title,
-            rep[0],
-            tag,
-            card_text.section_count(self._draft),
-            self._openedAt,
-        )
-        self.headLabel.setText(head)
-        self.headLabel.setVisible(bool(head))
-        self.tailLabel.setText(tail)
+    # ---- 저장 켜짐 · 구간 · 저장 위치 표시 ----
 
     def _refreshSections(self) -> None:
         draft = self._draft
@@ -450,7 +427,6 @@ class CardEditDialog(QDialog):
         if result == QDialog.DialogCode.Accepted:
             self._draftSections = True
             self._refreshSections()
-            self._refreshTail()
             self._focusSave(dialog)
         viewmodel.release()  # 조회하며 받은 moov를 놓는다(확인했으면 초안이 넘겨받았다)
         viewmodel.deleteLater()
@@ -482,11 +458,9 @@ class CardEditDialog(QDialog):
             self.setMinimumHeight(layout.totalHeightForWidth(self.width()))
 
     def keyPressEvent(self, event) -> None:
-        """Enter는 초점이 있는 버튼만 누른다 — 칸에서 친 Enter는 창을 닫지 않는다. Esc는 취소."""
+        """Enter는 초점이 있는 버튼을 누르고, 파일명 칸에서는 저장한다(`press_for_enter`). Esc는 취소."""
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            focused = self.focusWidget()
-            if isinstance(focused, QAbstractButton) and focused.isEnabled():
-                focused.click()
+            press_for_enter(self, self.saveButton)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -521,18 +495,21 @@ class CardEditDialog(QDialog):
 
     def _write(self) -> None:
         item = self._item
-        item.title = self.nameEdit.text().strip() or item.default_title
         item.download_path = self._path
+        # 등록을 거치지 않은 카드는 사본에만 채운 템플릿 · 토큰 값을 이제 카드에 쓴다 — 채운 카드는 같은 값이다
+        item.name_template, item.name_fields = self._draft.name_template, self._draft.name_fields
         rep = self._chosenRep()
         changed = False
         if rep is not None:
             before = (item.resolution, item.base_url, item.stream)
-            # 해상도 pill을 누른 것과 같은 쓰기다(ContentItemWidget.setresolutionUrlSize)
-            item.resolution, item.base_url = rep[0], rep[1]
+            # 해상도 pill을 누른 것과 같은 쓰기다(ContentItemWidget._pick) — 고르기가 해상도 · 주소를 쓴다
             item.select_rep(rep)
             changed = (item.resolution, item.base_url, item.stream) != before
             if not item.is_segment_based and len(rep) > 2:
                 item.total_size = rep[-1]  # 카드가 해상도 항목 끝에 붙여 둔 크기 글
+        # 해상도를 고른 뒤에 쓴다 — 고르기(`select_rep`)가 자동 이름을 다시 만들지만, 칸 글이 이 창의 결정이다.
+        # 빈 칸(쓸 수 없는 글자만 남은 것 포함)은 자동 이름으로 돌아간다(#648)
+        item.file_name = usable_file_name(self.nameEdit.text()) or item.auto_file_name()
         if self._draftSections:
             for name in SECTION_FIELDS:
                 setattr(item, name, getattr(self._draft, name))

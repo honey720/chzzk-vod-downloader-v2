@@ -62,7 +62,6 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton,
     QApplication,
     QDialog,
     QDialogButtonBox,
@@ -92,6 +91,7 @@ from app.viewmodels.section_edit import (
     SectionEditViewModel,
 )
 from app.widgets.eliding_label import ElidingLabel, TwoLineLabel
+from app.widgets.dialog_rules import clear_focus_on_blank, press_for_enter
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.icons import IconButton
 from app.widgets.scroll_padding import ScrollBarPadding
@@ -551,6 +551,7 @@ class SectionEditDialog(QDialog):
         self.retranslateUi()
         # 키보드 초점에만 버튼 테두리(#622) — 나중에 만드는 행의 ✕는 _rebuildRows가 건다
         self._keyFocus = watch_dialog_buttons(self)
+        clear_focus_on_blank(self)  # 빈 곳 누름이 초점을 비운다 — 설정 창 · 편집 창과 같다
         viewmodel.stateChanged.connect(self._onStateChanged)
         viewmodel.rowsReset.connect(self._rebuildRows)
         viewmodel.validated.connect(self._refresh)
@@ -1032,7 +1033,7 @@ class SectionEditDialog(QDialog):
                 for part, widget in ((PART_CLOCK, edit.clockEdit), (PART_FRAME, edit.frameEdit)):
                     # 오류가 난 칸만 붉게 — 초 · 분 넘침은 시분초 칸, 프레임 넘침은 프레임 칸,
                     # 시각 전체의 오류는 그 시각의 두 칸
-                    self._setFlag(widget, "invalid", (column, part) in flagged)
+                    widget.setInvalid((column, part) in flagged)
                 # 묶음에도 적어 둔다 — 그 시각의 어느 칸이든 칠해졌는지(스타일에는 쓰지 않는다)
                 edit.setProperty("invalid", any(key[0] == column for key in flagged))
             row.infoLabel.setText(viewmodel.lengthText(index))
@@ -1084,13 +1085,6 @@ class SectionEditDialog(QDialog):
         typed = self._rows[index].edit(self._typing[1])
         parts = ((PART_CLOCK, typed.clockEdit), (PART_FRAME, typed.frameEdit))
         return frozenset(name for name, part in parts if part.isFull())
-
-    @staticmethod
-    def _setFlag(widget: QWidget, name: str, on: bool) -> None:
-        """동적 속성을 바꾸고 스타일을 다시 입힌다 — 색은 전역 QSS가 고른다."""
-        if widget.property(name) != on:
-            widget.setProperty(name, on)
-            theme.repolish(widget)
 
     # ---- 순서 바꾸기(#586) ----
 
@@ -1265,11 +1259,11 @@ class SectionEditDialog(QDialog):
         self._placeFirstFocus()
 
     def keyPressEvent(self, event) -> None:
-        """Enter는 초점이 있는 버튼만 누른다. 그 밖의 Enter는 아무것도 하지 않는다.
+        """Enter는 대화상자 공용 규칙(`press_for_enter`)으로 받는다 — 초점 버튼을 누르고 입력 칸이면 확인.
 
         QDialog는 Enter를 받으면 기본 버튼을 누른다 — 창 어디서든 Enter가 창을 닫게 된다. 그 길을
-        막는다(카드 편집 창과 같은 규칙). 끄는 중의 Esc는 끌기만 버린다. 그 밖의 Esc(취소)를 비롯한
-        다른 키는 QDialog에 맡긴다.
+        막는다(카드 편집 창과 같은 규칙). 시각 칸은 Enter를 스스로 받아 다음 칸으로 가므로 여기까지 오지
+        않는다. 끄는 중의 Esc는 끌기만 버린다. 그 밖의 Esc(취소)를 비롯한 다른 키는 QDialog에 맡긴다.
         """
         if event.key() == Qt.Key.Key_Escape and self._drag is not None:
             self._cancelDrag()
@@ -1277,9 +1271,7 @@ class SectionEditDialog(QDialog):
             return
         self._onInput()  # 칸이 받지 않은 키 — 입력 하나로 센다
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            focused = self.focusWidget()
-            if isinstance(focused, QAbstractButton) and focused.isEnabled():
-                focused.click()
+            press_for_enter(self, self.okButton)
             event.accept()
             return
         super().keyPressEvent(event)

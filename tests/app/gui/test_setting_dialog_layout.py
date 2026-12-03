@@ -104,8 +104,8 @@ TAB_ORDER = {
         "fileNameTemplate",  # 입력 칸 → 넣기 칩 여섯(#648)
         "fileNameChip_title",
         "fileNameChip_resolution",
-        "fileNameChip_upload_date",
-        "fileNameChip_download_date",
+        "fileNameChip_live_date",
+        "fileNameChip_added_date",
         "fileNameChip_video_id",
         "fileNameChip_channel",
     ],

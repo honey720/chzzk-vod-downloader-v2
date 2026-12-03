@@ -34,6 +34,7 @@ from tests.mocks.engine_side import engine_side
 from tests.app.gui.section_input import enter_time
 from tests.app.gui.section_reorder import drag_handle
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.test_section_editor import register_name
 from typing import Never
 
 FIRST, SECOND, THIRD = (
@@ -160,6 +161,7 @@ def failed_card(
     win.show()
     QTest.qWaitForWindowExposed(win)
     win.contentManager.model.addItem(item)
+    register_name(item)  # 템플릿 "{title} {resolution}"으로 등록한 카드(#648)
     _pump()
     engine = _Engine()
     win.downloadViewModel._service = engine
@@ -328,6 +330,7 @@ def test_a_finished_file_that_disappeared_is_received_again(qtbot, tmp_path) -> 
     win.show()
     QTest.qWaitForWindowExposed(win)
     win.contentManager.model.addItem(item)
+    register_name(item)  # 템플릿 "{title} {resolution}"으로 등록한 카드(#648)
     _pump()
     engine = _Engine()
     win.downloadViewModel._service = engine

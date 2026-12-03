@@ -1,7 +1,7 @@
-"""카드에서 꺼내는 파일명 템플릿 값 · 편집 창 앞뒤 글 · 설정 값 · 헤드리스의 기본 템플릿 (#648)."""
+"""카드에서 꺼내는 파일명 템플릿 값 · 등록 때 채우는 파일 이름 · 해상도 따라가기 · 설정 값 · 헤드리스 (#648)."""
 
 import os
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,35 +9,54 @@ import pytest
 import app.system.settings as settings_module
 import scripts.headless_download as headless
 from app.viewmodels.data import ContentItem
-from app.viewmodels.name_template import around_title, name_fields, preview_name
-from core.utils.paths import NameFields
+from app.viewmodels.name_template import (
+    ensure_file_name,
+    fill_file_name,
+    name_fields,
+    preview_name,
+)
+from core.media.representations import StreamEntry
+from core.utils.paths import NameFields, build_section_output_paths, release_output_paths
 from tests.support.settings_db import write_settings
 
-NOW = datetime(2026, 12, 1, 20, 15, 59)
+DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너 2026-12-02)
+REGISTERED = date(2026, 12, 1)  # 카드를 등록한 날
+LATER = date(2026, 12, 3)  # 등록 뒤 다른 날 — 받기 · 해상도 바꿈을 하는 날
 
 
 def _item(
     url: str = "https://chzzk.naver.com/video/1234567",
     date: object = "2026-11-30 18:00:00",
     channel: object = "채널",
-    template: str = "{title} {resolution}",
+    title: str = "제목",
 ) -> ContentItem:
-    """1080p 카드 하나 — 제목 「제목」."""
-    metadata = {"title": "제목", "channelName": channel, "createdDate": date}
-    item = ContentItem(url, metadata, [[1080, "u1"]], 1080, "u1", "", "video", None)
-    item.name_template = template
+    """1080p · 720p 카드 하나 — 1080p를 고른 채다."""
+    metadata = {"title": title, "channelName": channel, "createdDate": date}
+    reps = [[720, "u7"], [1080, "u1"]]
+    return ContentItem(url, metadata, reps, 1080, "u1", "", "video", None)
+
+
+def _filled(template: str = DEFAULT, **values: object) -> ContentItem:
+    """그 템플릿으로 REGISTERED에 등록한 카드."""
+    item = _item(**values)
+    fill_file_name(item, template, REGISTERED)
     return item
 
 
-def test_fields_come_from_the_card() -> None:
-    """카드의 날짜 · URL 번호 · 채널명과 시각이 토큰 값이어야 한다.
+def _pick(item: ContentItem, resolution: int) -> None:
+    """카드의 해상도를 고른다 — 카드 위젯 · 편집 창이 쓰는 고르기다."""
+    item.select_rep(next(rep for rep in item.unique_reps if rep[0] == resolution))
 
-    2026-11-30 18:00:00 · video/1234567 · 「채널」 · 2026-12-01 20:15:59
-    -> 2026-11-30 · 2026-12-01 20-15 · 1234567 · 채널
+
+def test_fields_come_from_the_card() -> None:
+    """카드의 날짜 · URL 번호 · 채널명과 넘긴 날이 토큰 값이어야 한다.
+
+    2026-11-30 18:00:00 · video/1234567 · 「채널」 · 2026-12-01
+    -> 2026-11-30 · 2026-12-01 · 1234567 · 채널
     """
-    assert name_fields(_item(), NOW) == NameFields(
-        upload_date="2026-11-30",
-        download_date="2026-12-01 20-15",
+    assert name_fields(_item(), REGISTERED) == NameFields(
+        live_date="2026-11-30",
+        added_date="2026-12-01",
         video_id="1234567",
         channel="채널",
     )
@@ -49,7 +68,7 @@ def test_clip_id_is_the_video_id() -> None:
     www.chzzk.naver.com/clips/AbC12?x=1 -> "AbC12"
     """
     item = _item(url="https://www.chzzk.naver.com/clips/AbC12?x=1")
-    assert name_fields(item, NOW).video_id == "AbC12"
+    assert name_fields(item).video_id == "AbC12"
 
 
 @pytest.mark.parametrize("date", ["Unknown Date", "", None, "30.11.2026"])
@@ -58,7 +77,7 @@ def test_unknown_date_is_empty(date: object) -> None:
 
     "Unknown Date" · "" · None · 다른 꼴 -> ""
     """
-    assert name_fields(_item(date=date), NOW).upload_date == ""
+    assert name_fields(_item(date=date)).live_date == ""
 
 
 @pytest.mark.parametrize("channel", ["Unknown Channel", "", None])
@@ -67,7 +86,7 @@ def test_unknown_channel_is_empty(channel: object) -> None:
 
     조회 기본값 "Unknown Channel" · "" · None -> ""
     """
-    assert name_fields(_item(channel=channel), NOW).channel == ""
+    assert name_fields(_item(channel=channel)).channel == ""
 
 
 def test_unrecognised_url_has_no_video_id() -> None:
@@ -75,75 +94,203 @@ def test_unrecognised_url_has_no_video_id() -> None:
 
     "https://example.com/1" -> ""
     """
-    assert name_fields(_item(url="https://example.com/1"), NOW).video_id == ""
+    assert name_fields(_item(url="https://example.com/1")).video_id == ""
 
 
 def test_preview_is_the_file_name_of_a_whole_download() -> None:
     """미리 보기는 그 카드를 받을 때의 파일 이름이어야 한다.
 
-    "[{upload_date}] {channel} {title} {resolution}" -> "[2026-11-30] 채널 제목 1080p.mp4"
+    "[{live_date}] {channel} {title} {resolution}" -> "[2026-11-30] 채널 제목 1080p.mp4"
     """
-    shown = preview_name("[{upload_date}] {channel} {title} {resolution}", _item(), NOW)
+    shown = preview_name("[{live_date}] {channel} {title} {resolution}", _item())
     assert shown == "[2026-11-30] 채널 제목 1080p.mp4"
 
 
-# ================================================================ 편집 창 앞뒤 글
+# ================================================================ 등록 때 채우는 이름
 
 
-@pytest.mark.parametrize(
-    ("resolution", "tag", "sections", "expected"),
-    [
-        (1080, "", 0, " 1080p.mp4"),
-        (720, "(원본)", 0, " 720p(원본).mp4"),
-        (1080, "(원본)", 1, " 1080p_1.mp4"),
-        (480, "", 3, " 480p_1.mp4 …"),
-    ],
-)
-def test_default_template_shows_only_the_tail(
-    resolution: int, tag: str, sections: int, expected: str
-) -> None:
-    """기본 템플릿이면 앞 글이 비고 뒤 글이 파일 이름의 꼬리여야 한다(구간에는 원본 표시 없음, 둘 이상이면 「…」).
+@pytest.mark.parametrize("template", [DEFAULT, ""])
+def test_default_template_fills_id_channel_title_resolution(template: str) -> None:
+    """기본 템플릿이나 빈 템플릿으로 등록하면 파일 이름이 「id 채널 제목 해상도」여야 한다.
 
-    1080 전체 · 720 원본 전체 · 1080 원본 구간 1 · 480 구간 3
-    -> " 1080p.mp4" · " 720p(원본).mp4" · " 1080p_1.mp4" · " 480p_1.mp4 …"
+    기본 · "" -> "1234567 채널 제목 1080p"
     """
-    assert around_title(_item(), "제목", resolution, tag, sections, NOW) == ("", expected)
+    assert _filled(template).file_name == "1234567 채널 제목 1080p"
 
 
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
-        ("[{channel}] {title} {video_id}", ("[채널] ", " 1234567.mp4")),
-        ("{title}", ("", ".mp4")),
-        ("{title}-{title}", ("", "-새 이름.mp4")),
-        ("{channel} {upload_date}", ("", " → 채널 2026-11-30.mp4")),
-        ("", ("", " → video.mp4")),
+        ("[{live_date}] {title}", "[2026-11-30] 제목"),
+        ("{title} {added_date}", "제목 2026-12-01"),
+        ("{channel}", "채널"),
+        ("{resolution} {title} {resolution}", "1080p 제목 1080p"),
     ],
 )
-def test_text_around_the_title_follows_the_card_template(
-    template: str, expected: tuple[str, str]
-) -> None:
-    """앞뒤 글이 카드의 템플릿에서 첫 {title} 앞과 뒤여야 한다.
+def test_user_template_fills_the_name(template: str, expected: str) -> None:
+    """사용자 템플릿으로 등록하면 파일 이름이 그 템플릿을 카드 값으로 푼 것이어야 한다.
 
-    칸 글 「새 이름」, {title} 하나 · 둘 · 없음 -> 위 표
+    위 표
     """
-    item = _item(template=template)
-    assert around_title(item, "새 이름", 1080, "", 0, NOW) == expected
+    assert _filled(template).file_name == expected
+
+
+def test_forbidden_characters_are_taken_out_of_the_filled_name() -> None:
+    """제목 · 채널의 금지 글자는 채운 이름에 들어가지 않아야 한다.
+
+    제목 「a/b:c」 · 채널 「x?y」 -> "1234567 xy abc 1080p"
+    """
+    item = _filled(title="a/b:c", channel="x?y")
+    assert item.file_name == "1234567 xy abc 1080p"
+
+
+def test_unfilled_card_is_filled_with_the_default_template() -> None:
+    """등록을 거치지 않은 카드의 파일 이름은 기본 템플릿으로 채워야 한다.
+
+    ContentItem(...) 그대로 -> file_name "" -> ensure -> "1234567 채널 제목 1080p"
+    """
+    item = _item()
+    assert item.file_name == ""
+    assert ensure_file_name(item) == "1234567 채널 제목 1080p"
+
+
+# ================================================================ 자동 이름 · 고친 이름
+
+
+def test_registered_name_is_automatic() -> None:
+    """등록한 카드는 이름이 자동 이름이고 등록 때 템플릿을 들고 있어야 한다.
+
+    템플릿 "[{live_date}] {title}" -> name_template 그 글, is_auto_name() 참
+    """
+    item = _filled("[{live_date}] {title}")
+    assert item.name_template == "[{live_date}] {title}"
+    assert item.file_name == item.auto_file_name() == "[2026-11-30] 제목"
+    assert item.is_auto_name()
+
+
+def test_automatic_name_is_rebuilt_when_the_resolution_changes() -> None:
+    """자동 이름이면 해상도를 바꿀 때 이름 전체를 새로 만들어야 한다.
+
+    "1234567 채널 제목 1080p" · 720 고름 -> "1234567 채널 제목 720p" · 1080 -> 처음 이름
+    """
+    item = _filled()
+    _pick(item, 720)
+    assert item.file_name == "1234567 채널 제목 720p"
+    _pick(item, 1080)
+    assert item.file_name == "1234567 채널 제목 1080p"
+
+
+def test_edited_name_stays_when_the_resolution_changes() -> None:
+    """고친 이름이면 해상도를 바꿔도 이름 안의 해상도 글까지 그대로여야 한다.
+
+    "새 1080p 편집"으로 고침 · 720 고름 -> "새 1080p 편집"
+    """
+    item = _filled()
+    item.file_name = "새 1080p 편집"
+    assert not item.is_auto_name()
+    _pick(item, 720)
+    assert item.file_name == "새 1080p 편집"
+
+
+def test_name_edited_back_to_the_automatic_name_is_automatic_again() -> None:
+    """고쳤다가 자동 이름과 같게 되돌리면 다시 자동이어야 한다.
+
+    "다른 이름" → "1234567 채널 제목 1080p" · 720 고름 -> "1234567 채널 제목 720p"
+    """
+    item = _filled()
+    item.file_name = "다른 이름"
+    item.file_name = "1234567 채널 제목 1080p"
+    assert item.is_auto_name()
+    _pick(item, 720)
+    assert item.file_name == "1234567 채널 제목 720p"
+
+
+def test_same_text_in_the_title_is_not_touched() -> None:
+    """제목에 해상도와 같은 글이 있어도 자동 이름은 제목을 그대로 두고 템플릿 자리만 바뀌어야 한다.
+
+    제목 「1080p 다시보기」 · 720 고름 -> "1234567 채널 1080p 다시보기 720p"
+    """
+    item = _filled(title="1080p 다시보기")
+    _pick(item, 720)
+    assert item.file_name == "1234567 채널 1080p 다시보기 720p"
+
+
+def test_card_keeps_the_template_it_was_registered_with(tmp_path: Path) -> None:
+    """등록한 뒤 설정 템플릿을 바꿔도 카드의 자동 이름은 등록 때 템플릿을 써야 한다.
+
+    "{title} {resolution}"로 등록 → 설정 "{channel}" · 720 고름 -> "제목 720p"
+    """
+    item = _filled("{title} {resolution}")
+    write_settings({"fileNameTemplate": "{channel}"})
+    _pick(item, 720)
+    assert item.file_name == "제목 720p"
+
+
+def test_template_without_resolution_keeps_the_name() -> None:
+    """템플릿에 {resolution}이 없으면 해상도를 바꿔도 이름이 그대로여야 한다.
+
+    "{title}" · 제목 「1080p」 · 720 고름 -> "1080p"
+    """
+    item = _filled("{title}", title="1080p")
+    _pick(item, 720)
+    assert item.file_name == "1080p"
+
+
+# ================================================================ 이름 안 해상도 글
+
+
+def _streams_item() -> ContentItem:
+    """1080p 둘(원본 60fps · 30fps)과 720p — 원본 60fps를 고른 채다."""
+    metadata = {"title": "제목", "channelName": "채널", "createdDate": "2026-11-30 18:00:00"}
+    reps = [
+        StreamEntry(720, "u7", frame_rate=30.0),
+        StreamEntry(1080, "u2", frame_rate=30.0),
+        StreamEntry(1080, "u1", frame_rate=59.94, original=True),
+    ]
+    item = ContentItem(
+        "https://chzzk.naver.com/video/1234567", metadata, reps, 1080, "u1", "", "video", None
+    )
+    item.select_rep(reps[2])
+    return item
+
+
+def test_resolution_in_the_name_has_no_source_or_frame_rate() -> None:
+    """원본 · 60fps 항목을 골라도 이름의 {resolution}은 「1080p」만이어야 한다.
+
+    1080p(원본) 60fps 고름 · "{title} {resolution}" -> "제목 1080p"
+    """
+    item = _streams_item()
+    assert item.resolution_tag, "전제 — 원본 표시가 붙는 항목이다"
+    fill_file_name(item, "{title} {resolution}")
+    assert item.file_name == "제목 1080p"
+    assert preview_name("{title} {resolution}", item) == "제목 1080p.mp4"
+
+
+def test_section_files_of_a_source_stream_end_with_the_plain_resolution(tmp_path: Path) -> None:
+    """원본 · 60fps 항목의 구간 파일 이름도 해상도 글이 「1080p」만이어야 한다.
+
+    1080p(원본) 60fps · "{title} {resolution}" · 구간 둘 -> "제목 1080p_1.mp4" · "제목 1080p_2.mp4"
+    """
+    item = _streams_item()
+    fill_file_name(item, "{title} {resolution}")
+    paths = build_section_output_paths(str(tmp_path), item.file_name, item.resolution, 2, "{title}")
+    release_output_paths(paths)
+    assert [os.path.basename(path) for path in paths] == ["제목 1080p_1.mp4", "제목 1080p_2.mp4"]
 
 
 # ================================================================ 설정 · 헤드리스
 
 
-def test_setting_defaults_to_the_old_name() -> None:
+def test_setting_defaults_to_id_channel_title_resolution() -> None:
     """행이 없으면 fileNameTemplate이 기본 템플릿이어야 한다.
 
-    빈 설정 DB -> "{title} {resolution}"
+    빈 설정 DB -> "{video_id} {channel} {title} {resolution}"
     """
     write_settings({})
-    assert settings_module.load_setting("fileNameTemplate") == "{title} {resolution}"
+    assert settings_module.load_setting("fileNameTemplate") == DEFAULT
 
 
-@pytest.mark.parametrize("value", ["{channel} - {title}", "", "녹화", "a" * 100])
+@pytest.mark.parametrize("value", ["{channel} - {title}", "녹화", "a" * 100])
 def test_usable_template_is_read_as_is(value: str) -> None:
     """쓸 수 있는 템플릿이면 저장된 글 그대로 읽혀야 한다.
 
@@ -153,14 +300,23 @@ def test_usable_template_is_read_as_is(value: str) -> None:
     assert settings_module.load_setting("fileNameTemplate") == value
 
 
-def test_new_card_item_has_the_default_template() -> None:
-    """ContentItem의 템플릿은 설정과 상관없이 기본 템플릿이어야 한다.
+def test_empty_template_is_read_as_the_default() -> None:
+    """빈 템플릿을 저장했으면 기본 템플릿으로 읽혀야 한다.
 
-    설정 "{channel}" · ContentItem(...) -> "{title} {resolution}"
+    "" -> "{video_id} {channel} {title} {resolution}"
+    """
+    write_settings({"fileNameTemplate": ""})
+    assert settings_module.load_setting("fileNameTemplate") == DEFAULT
+
+
+def test_new_card_item_has_no_file_name_yet() -> None:
+    """ContentItem은 설정과 상관없이 파일 이름이 빈 채로 만들어져야 한다.
+
+    설정 "{channel}" · ContentItem(...) -> file_name ""
     """
     write_settings({"fileNameTemplate": "{channel}"})
     item = ContentItem("", {}, [], 1080, "", "", "video", None)
-    assert item.name_template == "{title} {resolution}"
+    assert item.file_name == ""
 
 
 def test_headless_ignores_the_template_setting(tmp_path: Path) -> None:
@@ -182,3 +338,57 @@ def test_headless_ignores_the_template_setting(tmp_path: Path) -> None:
     item = headless._build_item(result, "video", None)
     assert item is not None
     assert os.path.basename(item.output_path) == "제목 1080p.mp4"
+
+
+# ================================================================ 추가한 날짜 {added_date}
+
+
+class _Day(date):
+    """`date.today()`가 `_Day.current`인 날짜 — 테스트가 「오늘」을 정한다."""
+
+    current = REGISTERED
+
+    @classmethod
+    def today(cls) -> date:
+        return cls.current
+
+
+@pytest.fixture
+def later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """이름 모듈의 오늘을 LATER로 둔다."""
+    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
+    monkeypatch.setattr(_Day, "current", LATER)
+
+
+@pytest.mark.usefixtures("later")
+def test_name_keeps_the_added_date_when_the_download_starts_later() -> None:
+    """카드를 추가한 날 뒤에 받기를 시작해도 이름의 {added_date}는 추가한 날이어야 한다.
+
+    "{title} {added_date}"로 12-01 등록, 오늘 12-03 · 받을 이름 -> "제목 2026-12-01"
+    """
+    item = _filled("{title} {added_date}")
+    assert ensure_file_name(item) == "제목 2026-12-01"
+    assert item.is_auto_name()
+
+
+@pytest.mark.usefixtures("later")
+def test_rebuilt_name_keeps_the_added_date() -> None:
+    """해상도를 바꿔 자동 이름을 다시 만들어도 {added_date}는 추가한 날이어야 한다.
+
+    "{title} {resolution} {added_date}"로 12-01 등록, 오늘 12-03 · 720p 고름 -> "제목 720p 2026-12-01"
+    """
+    item = _filled("{title} {resolution} {added_date}")
+    _pick(item, 720)
+    assert item.file_name == "제목 720p 2026-12-01"
+
+
+@pytest.mark.usefixtures("later")
+def test_edited_name_with_added_date_template_stays() -> None:
+    """{added_date} 템플릿 카드의 고친 이름은 다른 날 해상도를 바꾸고 받아도 그대로여야 한다.
+
+    "{title} {added_date}"로 12-01 등록 · 이름 "내 이름", 오늘 12-03 · 720p 고름 · 받을 이름 -> "내 이름"
+    """
+    item = _filled("{title} {added_date}")
+    item.file_name = "내 이름"
+    _pick(item, 720)
+    assert ensure_file_name(item) == "내 이름"

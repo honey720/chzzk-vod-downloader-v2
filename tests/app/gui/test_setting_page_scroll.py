@@ -228,13 +228,21 @@ def test_switching_tabs_keeps_the_window_size(opened: Opener) -> None:
 # ================================================================ 여는 높이
 
 
+def _height_at(page: QWidget, width: int) -> int:
+    """쪽이 그 폭에서 다 보이는 높이 — 높이가 폭을 따르는 쪽은 heightForWidth, 아니면 sizeHint."""
+    if page.hasHeightForWidth():
+        return page.heightForWidth(width)
+    return page.sizeHint().height()
+
+
 def test_window_opens_at_the_height_that_shows_every_page(opened: Opener) -> None:
     """창을 열면 가장 높은 쪽이 다 보이는 높이이고, 화면이 낮으면 화면 작업 영역 안이어야 한다.
 
-    즐겨찾기 0개 -> 창 높이 = min(여백 + 탭 줄 + 가장 높은 쪽 + 버튼 줄 + 간격, 작업 영역 높이 - 제목 표시줄)
+    즐겨찾기 0개 -> 창 높이 = min(여백 + 탭 줄 + 가장 높은 쪽 + 버튼 줄 + 간격, 작업 영역 높이 - 제목 표시줄),
+    쪽 높이는 창 폭에서 잰 값(줄 바꿈 미리 보기가 있는 쪽은 heightForWidth, #648)
     """
     dialog = opened()
-    tallest = max(dialog.page[key].sizeHint().height() for key in TAB_KEYS)
+    tallest = max(_height_at(dialog.page[key], dialog.width()) for key in TAB_KEYS)
     chrome = OUTER * 2 + CONTROL * 2 + dialog.settingLayout.spacing() * 2
     room = dialog.screen().availableGeometry().height()
     if chrome + tallest < room - 80:  # 작업 표시줄 · 제목 표시줄 몫(px) — 넉넉한 값
