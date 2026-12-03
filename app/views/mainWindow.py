@@ -416,6 +416,9 @@ class VodDownloader(QMainWindow):
         # 상한에서 줄을 바꾼다. 「불러오는 중」 · 「가져왔다」는 글로 띄우지 않는다 — 등록 버튼의 도는 표시 · 카드의
         # 조회 중 상태가 보인다
         self.registerError = ErrorTip(self.urlInput)
+        # 언어를 바꿔 저장하면 설정 버튼 아래 툴팁 색 말풍선으로 한 번 알린다 — 언어는 다음 실행부터다(#649).
+        # 다시 시작 버튼은 두지 않는다 — 카드 목록이 실행 사이에 남지 않는다
+        self.languageNotice = ErrorTip(self.settingsButton, tone="tip", once=True)
 
         # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 칩(무엇을 볼지), 오른쪽 묶음 = 정렬 · 선택(어떻게 볼지).
         # 칩 폭은 지금 글에 맞고, 정렬 버튼은 고정 폭(가장 긴 정렬 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
@@ -1461,7 +1464,15 @@ class VodDownloader(QMainWindow):
         self.dialog.accepted.connect(self.applySaveLocations)
         self.dialog.accepted.connect(self.applyLogLevel)
         self.dialog.settingsReset.connect(self.applyReset)
+        self.dialog.languageChanged.connect(self.showLanguageNotice)
         self.dialog.exec_()
+
+    def showLanguageNotice(self) -> None:
+        """언어는 다시 시작하면 바뀐다고 설정 버튼 아래 말풍선으로 한 번 알린다 (#649).
+
+        다른 곳을 누르거나 Esc면 닫히고 다시 뜨지 않는다.
+        """
+        self.languageNotice.show(self.tr("The language changes after you restart the app."))
 
     def applyReset(self) -> None:
         """설정 초기화 뒤 기본값을 화면에 건다 — 언어만 다시 켠 뒤다 (#649).

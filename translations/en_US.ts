@@ -989,6 +989,10 @@ The language changes the next time you open the app.</translation>
         <source>Reset</source>
         <translation>Reset</translation>
     </message>
+    <message>
+        <source>Takes effect after restart</source>
+        <translation>Takes effect after restart</translation>
+    </message>
 </context>
 <context>
     <name>SortButton</name>
@@ -1070,6 +1074,10 @@ The language changes the next time you open the app.</translation>
 </context>
 <context>
     <name>VodDownloader</name>
+    <message>
+        <source>The language changes after you restart the app.</source>
+        <translation>The language changes after you restart the app.</translation>
+    </message>
     <message>
         <source>Warning</source>
         <translation>Warning</translation>

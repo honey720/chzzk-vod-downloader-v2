@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.views.dialog import TAB_KEYS, SettingDialog
+from app.views.dialog import ATTACHED_GAP, TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style
 from tests.support.settings_db import write_settings
 
@@ -303,11 +303,19 @@ def test_single_line_rows_are_48_high(
     """묶음의 한 줄 행이 48 간격으로 쌓이고 첫 컨트롤이 머리글 아래끝에서 8 아래여야 한다.
 
     ko · en, 일반 「앱」(언어 · 테마 · 애니메이션) · 화면 체크박스 둘 · 계정 입력 칸 둘
-    -> 첫 위끝 - 머리글 아래끝 = 8, 이웃 위끝 차 = 48
+    -> 첫 위끝 - 머리글 아래끝 = 8, 이웃 위끝 차 = 48. 언어 행은 딸린 안내 줄이 있어
+    언어 ↔ 테마 위끝 차 = 48 + 4 + 안내 줄 높이(#649)
     """
     dialog = opened(code)
+    general = _page(dialog, "general")
+    note = dialog.languageNote
+    assert note.isVisible(), "전제: 언어 안내 줄이 보인다"
+    tops = [_rect(w, general).top() for w in (dialog.language, dialog.theme, dialog.animations)]
+    assert tops[1] - tops[0] == ROW + ATTACHED_GAP + note.height(), f"언어 ↔ 테마 {tops}"
+    assert tops[2] - tops[1] == ROW, f"테마 ↔ 애니메이션 {tops}"
+    first = tops[0] - (_rect(_headers(general)[0], general).bottom() + 1)
+    assert first == PAD, f"general: 머리글 ↔ 첫 컨트롤 {first}"
     for key, widgets in (
-        ("general", [dialog.language, dialog.theme, dialog.animations]),
         ("display", list(dialog.displayChecks.values())),
         ("account", [dialog.nidaut, dialog.nidses]),
     ):

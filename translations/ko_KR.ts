@@ -984,6 +984,10 @@ The language changes the next time you open the app.</source>
         <source>Reset</source>
         <translation>초기화</translation>
     </message>
+    <message>
+        <source>Takes effect after restart</source>
+        <translation>다시 시작하면 적용됩니다</translation>
+    </message>
 </context>
 <context>
     <name>SortButton</name>
@@ -1065,6 +1069,10 @@ The language changes the next time you open the app.</source>
 </context>
 <context>
     <name>VodDownloader</name>
+    <message>
+        <source>The language changes after you restart the app.</source>
+        <translation>언어는 다시 시작하면 바뀝니다.</translation>
+    </message>
     <message>
         <source>Warning</source>
         <translation>경고</translation>

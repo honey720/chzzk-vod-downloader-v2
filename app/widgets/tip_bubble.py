@@ -627,17 +627,31 @@ class ErrorTip(QObject):
     누름 · Esc는 말풍선이 보이는 동안만 대상 창의 `QWindow`에 건 필터로 본다 — 그 창으로 오는 입력이 위젯보다
     먼저 지나가는 자리라 카드 위젯마다 걸지 않아도 되고, 앱 전체 필터가 아니다(전체 테스트 접근 위반 #536 기록).
     창 크기가 바뀌면 말풍선을 대상 아래로 다시 놓는다(대상이 창 안에서 움직인다).
+
+    오류가 아닌 한 번 알림(본 창의 언어 다시 시작 안내, #649)도 같은 부품을 쓴다 — `tone="tip"`(툴팁 색)에
+    `once=True`면 말풍선이 닫힐 때 글도 지워 초점이 돌아와도 다시 뜨지 않는다.
     """
 
-    def __init__(self, target: QWidget, takes_escape: bool = False) -> None:
+    def __init__(
+        self,
+        target: QWidget,
+        takes_escape: bool = False,
+        *,
+        tone: str = "error",
+        once: bool = False,
+    ) -> None:
         """
         Args:
             takes_escape: 참이면 말풍선이 보이는 동안 Esc를 여기서 쓴다 — Esc가 창을 닫는 대화상자에서 말풍선만
                 닫는다(#648). 거짓이면 Esc를 흘려 보낸다
+            tone: 말풍선 색 묶음(`TONES`의 키) — 기본은 등록 오류 색
+            once: 참이면 말풍선이 닫힐 때 글도 지운다 — 한 번 알림(#649)
         """
         super().__init__(target)
         self._target = target
         self._takesEscape = takes_escape
+        self._tone = tone
+        self._once = once
         self._bubble: TipBubble | None = None
         self._text = ""
         self._watched: list[QObject] = []
@@ -690,13 +704,19 @@ class ErrorTip(QObject):
         bubble = self.bubble()
         if bubble is None:
             # 창의 자식으로 그린다 — 창이 지워지면 함께 지워진다
-            bubble = self._bubble = TipBubble("error", self._target.window(), embedded=True)
-            bubble.setObjectName("errorTip")
+            bubble = self._bubble = TipBubble(self._tone, self._target.window(), embedded=True)
+            bubble.setObjectName("errorTip" if self._tone == "error" else "noticeTip")
         bubble.showFor(self._target, self._text, side="below")
         self._watch()
 
     def _dismiss(self) -> None:
-        """말풍선만 닫는다 — 오류 글은 남아 초점이 대상에 돌아오면 다시 뜬다(#611 오너 재실기)."""
+        """말풍선만 닫는다 — 오류 글은 남아 초점이 대상에 돌아오면 다시 뜬다(#611 오너 재실기).
+
+        한 번 알림(`once`)이면 글도 지워 다시 뜨지 않는다(#649).
+        """
+        if self._once:
+            self._text = ""
+            self._target.removeEventFilter(self)
         self._unwatch()
         bubble = self.bubble()
         if bubble is not None and bubble.isVisible():

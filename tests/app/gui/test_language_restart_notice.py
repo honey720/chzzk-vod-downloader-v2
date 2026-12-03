@@ -1,0 +1,242 @@
+"""언어는 다음 실행부터 — 설정 창 언어 칸의 딸린 안내 줄과 저장 뒤 본 창의 한 번 알림 (#649).
+
+알림은 본 창의 설정 동작으로 연 실제 설정 창에서 저장 · 취소를 눌러 본다.
+"""
+
+from collections.abc import Callable, Iterator
+
+import pytest
+from PySide6.QtCore import QPoint, Qt, QTranslator
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialogButtonBox, QWidget
+from pytestqt.qtbot import QtBot
+
+import CVDv2 as main_module
+from app.views.dialog import ATTACHED_GAP, SettingDialog
+from app.views.mainWindow import VodDownloader
+from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    make_window,
+    opened,
+    sandbox,
+)
+from tests.app.gui.test_theme_choice import _in_settings
+from tests.support.settings_db import read_settings, write_settings
+
+NOTICE_EN = "The language changes after you restart the app."  # 본 창 알림 원문
+RESTART_WORDS = ("restart", "다시 시작")  # 다시 시작 버튼이 있다면 글에 들 낱말
+FOCUS_WAIT_MS = 3000  # 창 활성 · 초점을 기다리는 한도(ms)
+
+
+@pytest.fixture
+def translated(qapp: QApplication) -> Iterator[Callable[[str], None]]:
+    """그 언어의 번역을 설치하는 함수 — 끝에 설치한 번역을 뗀다."""
+    installed: list[QTranslator] = []
+
+    def install(code: str) -> None:
+        translator = QTranslator()
+        assert translator.load(main_module.resource_path(f"translations/{code}.qm"))
+        qapp.installTranslator(translator)
+        installed.append(translator)
+
+    yield install
+    for translator in installed:
+        qapp.removeTranslator(translator)
+
+
+def _save(dialog: SettingDialog) -> None:
+    dialog.dialogButtonBox.button(QDialogButtonBox.StandardButton.Save).click()
+
+
+def _pick_other_language(dialog: SettingDialog) -> str:
+    """언어 칸을 지금과 다른 선택지로 바꾸고 그 값을 돌려준다."""
+    index = 1 - dialog.language.currentIndex()
+    dialog.language.setCurrentIndex(index)
+    return dialog.language.itemData(index)
+
+
+def _restart_buttons(root: QWidget) -> list[str]:
+    """root 아래 버튼 가운데 글에 「다시 시작」 낱말이 든 것의 글."""
+    texts = [button.text() for button in root.findChildren(QAbstractButton)]
+    return [text for text in texts if any(word in text.lower() for word in RESTART_WORDS)]
+
+
+# ============ 딸린 안내 줄 ============
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [("ko_KR", "다시 시작하면 적용됩니다"), ("en_US", "Takes effect after restart")],
+)
+def test_language_note_reads_the_restart_text_in_the_ui_language(
+    opened: Callable[[], SettingDialog],  # noqa: F811
+    translated: Callable[[str], None],
+    code: str,
+    text: str,
+) -> None:
+    """일반 탭 언어 칸 아래 안내 줄이 보이고 화면 언어로 다시 시작 안내를 적어야 한다.
+
+    ko · en 번역 -> 글 「다시 시작하면 적용됩니다」 · 「Takes effect after restart」
+    """
+    translated(code)
+    dialog = opened()
+    dialog.showTab(0)  # 일반 탭
+    assert dialog.languageNote.isVisible()
+    assert dialog.languageNote.text() == text
+
+
+def test_language_note_hangs_below_the_combo_with_the_attached_gap(
+    opened: Callable[[], SettingDialog],  # noqa: F811
+) -> None:
+    """안내 줄은 언어 칸 바로 아래 ATTACHED_GAP 떨어지고 오른쪽 끝이 칸 오른쪽 끝과 같아야 한다.
+
+    언어 칸 아래 끝 + 4 = 안내 줄 위 끝, 두 오른쪽 끝 x 같음
+    """
+    dialog = opened()
+    dialog.showTab(0)
+    combo, note = dialog.language, dialog.languageNote
+    assert combo.isVisible() and note.isVisible()
+    page = dialog.pages
+    comboRect = combo.geometry().translated(combo.parentWidget().mapTo(page, QPoint(0, 0)))
+    noteRect = note.geometry().translated(note.parentWidget().mapTo(page, QPoint(0, 0)))
+    assert noteRect.top() - (comboRect.bottom() + 1) == ATTACHED_GAP
+    assert noteRect.right() == comboRect.right()
+
+
+# ============ 저장 뒤 알림 ============
+
+
+def test_saving_a_changed_language_shows_the_notice_once(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+) -> None:
+    """언어를 바꿔 저장하면 언어 행이 쓰이고 설정 버튼 아래 알림이 떠야 한다.
+
+    language en_US 저장됨 → 설정 창에서 다른 언어 → 저장 -> 행 = 고른 값, 알림 보임 · 글 원문
+    """
+    write_settings({"language": "en_US"})
+    window = make_window()
+    picked: list[str] = []
+
+    def act(dialog: SettingDialog) -> None:
+        picked.append(_pick_other_language(dialog))
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert read_settings()["language"] == picked[0]
+    assert window.languageNotice.isShowing()
+    assert window.languageNotice.text() == NOTICE_EN
+    bubble = window.languageNotice.bubble()
+    settings_bottom = window.settingsButton.mapTo(window, QPoint(0, window.settingsButton.height()))
+    assert bubble.geometry().top() >= settings_bottom.y()  # 설정 버튼 아래로
+
+
+def test_saving_without_a_language_change_shows_no_notice(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+) -> None:
+    """언어를 두고 다른 칸만 바꿔 저장하면 알림이 뜨지 않아야 한다.
+
+    상세 로그만 켜 저장 -> 행 verboseLog 참 · 알림 안 보임 · 글 없음
+    """
+    write_settings({"language": "en_US"})
+    window = make_window()
+
+    def act(dialog: SettingDialog) -> None:
+        dialog.verboseLog.click()
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert read_settings()["verboseLog"] is True
+    assert not window.languageNotice.isShowing()
+    assert not window.languageNotice.hasError()
+
+
+def test_cancelling_a_language_change_shows_no_notice(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+) -> None:
+    """언어를 바꾸고 취소하면 행이 그대로이고 알림이 뜨지 않아야 한다.
+
+    language en_US → 다른 언어 → 취소 -> 행 en_US · 알림 안 보임
+    """
+    write_settings({"language": "en_US"})
+    window = make_window()
+
+    def act(dialog: SettingDialog) -> None:
+        _pick_other_language(dialog)
+        dialog.cancelButton.click()
+
+    _in_settings(window, act)
+    assert read_settings()["language"] == "en_US"
+    assert not window.languageNotice.isShowing()
+
+
+def test_pressed_away_notice_does_not_come_back_on_focus(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+) -> None:
+    """알림은 다른 곳을 누르면 닫히고 설정 버튼에 초점이 와도 다시 뜨지 않아야 한다.
+
+    언어 바꿔 저장 → 목록을 창(QWindow)에 합성 누름 -> 안 보임, 설정 버튼 Tab 초점 -> 여전히 안 보임
+    """
+    write_settings({"language": "en_US"})
+    window = make_window()
+
+    def act(dialog: SettingDialog) -> None:
+        _pick_other_language(dialog)
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert window.languageNotice.isShowing(), "전제: 알림이 떴다"
+    viewport = window.listView.viewport()
+    point = viewport.mapTo(window, viewport.rect().center())
+    QTest.mouseClick(
+        window.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+    )
+    QApplication.processEvents()
+    assert not window.languageNotice.isShowing()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow, timeout=FOCUS_WAIT_MS)
+    window.settingsButton.setFocus(Qt.FocusReason.TabFocusReason)
+    qtbot.waitUntil(window.settingsButton.hasFocus, timeout=FOCUS_WAIT_MS)
+    QApplication.processEvents()
+    assert not window.languageNotice.isShowing()
+
+
+def test_no_restart_button_in_the_dialog_or_after_saving(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    translated: Callable[[str], None],
+) -> None:
+    """설정 창과 저장 뒤 본 창 어디에도 다시 시작 버튼이 없고 새로 뜬 창도 없어야 한다.
+
+    ko 번역 · 언어 바꿔 저장 -> 설정 창 · 본 창 버튼 글에 「restart」 · 「다시 시작」 없음, 보이는 최상위 창 = 본 창
+    """
+    translated("ko_KR")
+    write_settings({"language": "en_US"})
+    window = make_window()
+    in_dialog: list[list[str]] = []
+
+    def act(dialog: SettingDialog) -> None:
+        in_dialog.append(_restart_buttons(dialog))
+        _pick_other_language(dialog)
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert window.languageNotice.isShowing(), "전제: 알림이 떴다"
+    assert in_dialog == [[]]
+    assert _restart_buttons(window) == []
+    shown = [w for w in QApplication.topLevelWidgets() if w.isVisible() and w.isWindow()]
+    assert shown == [window]
+
+
+def test_language_option_name_sits_on_the_combo_line(
+    opened: Callable[[], SettingDialog],  # noqa: F811
+) -> None:
+    """안내 줄이 붙어도 옵션명 「언어」 세로 가운데가 언어 칸 세로 가운데와 같아야 한다.
+
+    일반 탭 -> 라벨 가운데 y(탭 쪽 좌표) = 선택 칸 가운데 y
+    """
+    dialog = opened()
+    dialog.showTab(0)
+    page, label, combo = dialog.pages, dialog.languageLabel, dialog.language
+    assert label.isVisible() and combo.isVisible()
+    label_y = label.mapTo(page, label.rect().topLeft()).y() + label.height() / 2
+    combo_y = combo.mapTo(page, combo.rect().topLeft()).y() + combo.height() / 2
+    assert label_y == combo_y

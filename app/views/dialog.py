@@ -662,6 +662,7 @@ class SettingDialog(QDialog):
     """
 
     settingsReset = Signal()  # 설정을 모두 초기화하고 창을 닫았다 — 본 창이 기본값을 건다(#649)
+    languageChanged = Signal()  # 언어를 바꿔 저장하고 닫았다 — 본 창이 다시 시작 안내를 띄운다
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -748,9 +749,21 @@ class SettingDialog(QDialog):
         self.appHeader = self.generalRows.header("app")
         self.languageLabel = _option_label(general)
         self.languageLabel.setObjectName("languageLabel")
-        self.language = ChoiceCombo(general)
+        # 언어는 다음 실행부터 적용된다 — 칸 아래 딸린 줄에 흐린 안내 한 줄(#649). 칸 ↔ 딸린 줄은 ATTACHED_GAP,
+        # 안내 오른쪽 끝은 칸 오른쪽 끝(작은 컨트롤 자리)이다
+        self.languageBox = QWidget(general)
+        self.languageBox.setObjectName("languageBox")
+        languageColumn = QVBoxLayout(self.languageBox)
+        languageColumn.setContentsMargins(0, 0, 0, 0)
+        languageColumn.setSpacing(ATTACHED_GAP)
+        self.language = ChoiceCombo(self.languageBox)
         self.language.setObjectName("language")
-        self.generalRows.row(self.languageLabel, self.language)
+        self.languageNote = QLabel(self.languageBox)
+        self.languageNote.setObjectName("languageNote")
+        self.languageNote.setTextFormat(Qt.TextFormat.PlainText)
+        languageColumn.addWidget(self.language, 0, Qt.AlignmentFlag.AlignRight)
+        languageColumn.addWidget(self.languageNote, 0, Qt.AlignmentFlag.AlignRight)
+        self.generalRows.row(self.languageLabel, self.languageBox)
         self.themeLabel = _option_label(general)
         self.themeLabel.setObjectName("themeLabel")
         self.theme = ChoiceCombo(general)
@@ -1061,6 +1074,7 @@ class SettingDialog(QDialog):
         self.helpButton.setText(self.tr("Help"))
         self.afterDownloadLabel.setText(self.tr("After Download"))
         self.languageLabel.setText(self.tr("Language"))
+        self.languageNote.setText(self.tr("Takes effect after restart"))
         self.logsFolderLabel.setText(self.tr("Logs Folder"))
         self.downloadPathLabel.setText(self.tr("Default save location"))
         self.downloadPathBrowse.setText(self.tr("Browse…"))
@@ -1350,13 +1364,18 @@ class SettingDialog(QDialog):
     # ---- 닫기 ----
 
     def accept(self) -> None:
-        """바뀐 키만 한 번에 쓰고 닫는다 — 창을 연 뒤 다른 곳이 바꾼 키를 되돌리지 않는다 (#519)."""
+        """바뀐 키만 한 번에 쓰고 닫는다 — 창을 연 뒤 다른 곳이 바꾼 키를 되돌리지 않는다 (#519).
+
+        언어가 바뀐 키에 있으면 닫은 뒤 `languageChanged`를 낸다 — 언어는 다음 실행부터라 본 창이 한 번 알린다(#649).
+        """
         if name_template_problem(self.nameTemplate.text()) is not None:
             return  # 저장 버튼 · Ctrl+S · 닫기 확인이 이미 막는다 — 부르는 길이 더 생겨도 쓰지 않는다(#648)
         changes = self.changes()
         if changes:
             settings.update_settings(changes)
-        return super().accept()
+        super().accept()
+        if "language" in changes:
+            self.languageChanged.emit()  # 창을 닫은 뒤 — 안내가 본 창 위에 뜬다(#649)
 
     def reject(self) -> None:
         """아무것도 쓰지 않고 닫는다 — 취소 버튼 · Esc."""
