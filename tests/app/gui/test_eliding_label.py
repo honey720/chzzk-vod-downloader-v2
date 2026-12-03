@@ -228,7 +228,7 @@ class TestWithoutTip:
 
 
 class TestMaxLines:
-    """여러 줄 라벨 — 글자 단위 줄 바꿈 · 최대 줄 수 · 넘으면 마지막 줄 말줄임 (#648)."""
+    """여러 줄 라벨 — 띄어쓰기 줄 바꿈(없으면 글자 단위) · 최대 줄 수 · 넘으면 마지막 줄 말줄임 (#648)."""
 
     FIT = 10  # 한 줄에 드는 "W" 수 — 폭을 이 글자 수 + 반 글자로 잡는다
 
@@ -288,6 +288,16 @@ class TestMaxLines:
         assert not label.isElided() and label.toolTip() == ""
         self._assert_fits(label, label.heightForWidth(width))
         self._assert_fits(label, label.minimumSizeHint().height())
+
+    def test_text_with_spaces_wraps_at_the_space(self, qapp) -> None:
+        """띄어쓰기가 있는 글이면 낱말 가운데가 아니라 띄어쓰기에서 나뉘어야 한다.
+
+        max_lines=3 · "WWW WWWWWWWW" · 폭 W 10.5개 -> 줄 ["WWW", "WWWWWWWW"](첫 줄 끝 띄어쓰기 무시), 잘리지 않음
+        """
+        label = self._label("WWW " + "W" * 8)
+        lines = self._show(label, self._width(label))
+        assert [line.rstrip() for line in lines] == ["WWW", "W" * 8]
+        assert not label.isElided()
 
     def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, qapp) -> None:
         """최대 줄 수를 넘는 글이면 마지막 줄 끝이 말줄임이고 툴팁이 전체 글이어야 한다.

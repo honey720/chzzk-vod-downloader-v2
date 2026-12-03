@@ -929,7 +929,7 @@ class SettingDialog(QDialog):
             chips.setColumnStretch(column, 1)
         self._chipWidth = _SameWidth(self, list(self.nameChips.values()), fixed=False)
         box.addLayout(chips)
-        # 긴 이름은 글자 단위로 줄 바꿈해 다 보이고, 그래도 넘치면 마지막 줄 끝을 줄이고 툴팁에 전체 이름(#648)
+        # 긴 이름은 띄어쓰기에서(없으면 글자 사이에서) 줄 바꿈해 다 보이고, 그래도 넘치면 마지막 줄 끝을 줄이고 툴팁에 전체 이름(#648)
         self.namePreview = ElidingLabel(
             self.nameTemplateBox, tip_when_elided=True, max_lines=PREVIEW_MAX_LINES
         )

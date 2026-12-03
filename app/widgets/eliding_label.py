@@ -38,7 +38,7 @@ class ElidingLabel(QLabel):
                 없앤다(#550). 거짓이면 늘 전체 글을 툴팁으로 단다(기존 동작)
             with_tip: 거짓이면 툴팁을 달지 않는다 — 잘려도 그렇다. 카드 제목 · 정보 글이 쓴다(오너
                 2026-11-15 「카드 정보는 툴팁에 숨기지 않는다」, #599)
-            max_lines: 2 이상이면 폭을 넘는 글을 글자 단위로 줄 바꿈해 이 줄 수까지 보이고, 그래도 남으면
+            max_lines: 2 이상이면 폭을 넘는 글을 띄어쓰기에서 줄 바꿈해 이 줄 수까지 보이고, 그래도 남으면
                 마지막 줄을 `elide_mode`로 줄인다. 높이는 지금 폭에서 보이는 줄 수를 따른다
                 (`heightForWidth`). 1이면 한 줄 말줄임이다(기본, #648)
         """
@@ -107,9 +107,10 @@ class ElidingLabel(QLabel):
         return max(box.height(), metrics.height())
 
     def _wrap(self, width: int) -> tuple[list[str], bool]:
-        """전체 글을 폭에 맞춰 글자 단위로 줄 바꿈한 줄 목록과 잘렸는지를 돌려준다.
+        """전체 글을 폭에 맞춰 줄 바꿈한 줄 목록과 잘렸는지를 돌려준다.
 
-        띄어쓰기가 없는 긴 이름도 나뉘도록 아무 글자 사이에서나 바꾼다(`WrapAnywhere`). `max_lines`를 넘으면
+        띄어쓰기에서 먼저 바꾸고, 띄어쓰기 없이 한 줄보다 긴 낱말만 글자 사이에서 바꾼다
+        (`WrapAtWordBoundaryOrAnywhere`, #701 오너 실기). `max_lines`를 넘으면
         마지막 줄에 남은 글 전부를 넣고 `elide_mode`로 줄인다. 빈 글은 빈 줄 하나다.
         """
         text = self._full_text
@@ -120,7 +121,7 @@ class ElidingLabel(QLabel):
             return [metrics.elidedText(text, self._elide_mode, 0)], True
         layout = QTextLayout(text, self.font())
         option = QTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         layout.setTextOption(option)
         starts: list[tuple[int, int]] = []  # 줄마다 (시작 위치, 글자 수)
         layout.beginLayout()
