@@ -453,7 +453,7 @@ def test_reopened_dialog_shows_the_defaults_after_a_reset(
         "downloadPath": "",
         "favoritePaths": [],
         "defaultResolution": "best",
-        "fileNameTemplate": "{title} {resolution}",
+        "fileNameTemplate": "{video_id} {channel} {title} {resolution}",  # #648 기본 템플릿
         "theme": "system",
         "finishNotice": True,
         "verboseLog": False,
