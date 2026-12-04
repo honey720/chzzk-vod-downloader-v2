@@ -931,6 +931,68 @@ Check your connection and cookies, then open this window again.</translation>
         <source>Open</source>
         <translation>Open</translation>
     </message>
+    <message>
+        <source>Show a notification</source>
+        <translation>Show a notification</translation>
+    </message>
+    <message>
+        <source>Detailed logs</source>
+        <translation>Detailed logs</translation>
+    </message>
+    <message>
+        <source>Settings Folder</source>
+        <translation>Settings Folder</translation>
+    </message>
+    <message>
+        <source>Reset all settings</source>
+        <translation>Reset all settings</translation>
+    </message>
+    <message>
+        <source>Reset…</source>
+        <translation>Reset…</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <source>Diagnostic info</source>
+        <translation>Diagnostic info</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>Copied</translation>
+    </message>
+    <message>
+        <source>About</source>
+        <translation>About</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>Could not open &apos;{0}&apos;.</translation>
+    </message>
+    <message>
+        <source>Reset all settings to their defaults?</source>
+        <translation>Reset all settings to their defaults?</translation>
+    </message>
+    <message>
+        <source>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</source>
+        <translation>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>Reset</translation>
+    </message>
+    <message>
+        <source>Takes effect after restart</source>
+        <translation>Takes effect after restart</translation>
+    </message>
 </context>
 <context>
     <name>SortButton</name>
@@ -1012,6 +1074,10 @@ Check your connection and cookies, then open this window again.</translation>
 </context>
 <context>
     <name>VodDownloader</name>
+    <message>
+        <source>The language changes after you restart the app.</source>
+        <translation>The language changes after you restart the app.</translation>
+    </message>
     <message>
         <source>Warning</source>
         <translation>Warning</translation>

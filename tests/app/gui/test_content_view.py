@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 
 from app.viewmodels.data import ContentItem
 from app.viewmodels.model import ContentListModel
+from app.viewmodels.name_template import fill_file_name
 from app.widgets.view import ContentListView
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import shown
@@ -184,6 +185,48 @@ class TestProgressUpdate:
 
         assert v.widgetFor(a).titleLabel.text() == "A(갱신됨)"
         assert v.widgetFor(b).titleLabel.text() == "B"
+
+
+class TestFileNameLine:
+    """카드 둘째 줄의 저장될 파일 이름이 모델 · 뷰 배선으로 바뀌는지 (#703)."""
+
+    def test_name_follows_the_resolution_picked_after_insertion(self, view, qapp) -> None:
+        """뷰가 카드를 만든 뒤 기본 해상도를 고르면 둘째 줄이 고른 해상도의 이름이어야 한다.
+
+        "{title} {resolution}"으로 1080 등록("제목 1080p") · 해상도 [1080, 720] · 기본 720 -> 둘째 줄 "제목 720p"
+        """
+        v, model = view
+        item = _make_item()
+        item.unique_reps = [[1080, "u1080"], [720, "u720"]]
+        item.resolution = 1080
+        item.preferred_resolution = 720
+        fill_file_name(item, "{title} {resolution}")
+        model.addItem(item)
+        qapp.processEvents()
+
+        assert item.resolution == 720, "전제: 카드가 기본 해상도 720을 골랐다"
+        assert v.widgetFor(item).titleLabel.text() == "제목 720p"
+
+    def test_started_card_shows_the_output_name(self, view, qapp) -> None:
+        """받기를 시작한 카드가 모델 알림을 받으면 둘째 줄이 산출물 파일 이름이어야 한다.
+
+        대기 "제목 1080p" -> RUNNING · output_path ".../제목 1080p (1).mp4" · notifyChanged
+        -> 둘째 줄 "제목 1080p (1)"
+        """
+        v, model = view
+        item = _make_item()
+        item.resolution = 1080
+        item.file_name = "제목 1080p"
+        model.addItem(item)
+        qapp.processEvents()
+        assert v.widgetFor(item).titleLabel.text() == "제목 1080p", "전제: 대기 카드는 카드의 이름"
+
+        item.output_path = "/save/제목 1080p (1).mp4"
+        item.downloadState = DownloadState.RUNNING
+        model.notifyChanged(item)
+        qapp.processEvents()
+
+        assert v.widgetFor(item).titleLabel.text() == "제목 1080p (1)"
 
 
 class TestStateActionSignalsAreWired:
@@ -418,7 +461,7 @@ class TestNoHorizontalOverflow:
         )
 
     def test_title_is_elided_right_and_path_is_elided_middle(self, view, qapp) -> None:
-        """제목은 오른쪽, 경로는 가운데 말줄임인지 — **폰트 무의존 재표현** (#237).
+        """둘째 줄(저장될 파일 이름)은 오른쪽, 경로는 가운데 말줄임인지 — **폰트 무의존 재표현** (#237 · #703).
 
         원래는 `rendered_title.startswith("StartOfTitle")`처럼 정확한 글자
         수를 직접 단언했다 — 로컬 Windows(오프스크린, `QT_QPA_FONTDIR`
@@ -453,6 +496,7 @@ class TestNoHorizontalOverflow:
         full_path = widget.directoryLabel.text()  # 마지막 폴더 이름 — 말줄임의 원문
         assert full_path == "EndFolderNameThatMattersAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
+        # 둘째 줄은 저장될 파일 이름 — 기본 템플릿이 id · 채널 · 제목 차례라 앞이 남게 끝을 자른다(#703)
         assert widget.titleLabel._elide_mode == Qt.TextElideMode.ElideRight
         assert widget.directoryLabel._elide_mode == Qt.TextElideMode.ElideMiddle
 

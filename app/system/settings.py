@@ -27,9 +27,12 @@ import math
 import os
 import platform
 import sqlite3
+import sys
+import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from app.system import platform_adapter
 from core.utils.paths import name_template_problem
 
 logger = logging.getLogger(__name__)
@@ -37,11 +40,25 @@ logger = logging.getLogger(__name__)
 #: 앱 데이터 폴더 이름 — OS의 사용자 데이터 위치 아래에 이 이름으로 둔다.
 APP_NAME = "chzzk-vod-downloader-v2"
 
+#: DB 파일 이름 — 설정과 2.13.0의 카드 · 이력이 함께 드는 파일 하나.
+DATABASE_NAME = "cvdv2.db"
 
-def _default_data_dir() -> str:
-    """앱 데이터 폴더 — 설정 DB와 `logs/`를 두는 곳을 정하는 유일한 자리다.
+#: standalone zip 표지 파일 이름 — 릴리즈 워크플로가 zip의 `CVDv2/` 폴더(실행 파일 옆)에 넣는다.
+#: 있는지만 본다 — 내용은 사람이 읽는 설명글이라 판별에 쓰지 않는다(#721).
+PORTABLE_MARKER = "portable.txt"
 
-    실행 형태(onefile · zip · `.app` · 소스 실행)와 상관없이 OS의 사용자 데이터 위치다.
+#: standalone의 데이터 폴더 이름 — 실행 파일 폴더 아래에 둔다(#721).
+PORTABLE_DATA_NAME = "data"
+
+#: standalone 폴더에 쓸 수 없을 때 끝내는 종료 코드.
+UNWRITABLE_EXIT_CODE = 1
+
+
+def _user_data_dir() -> str:
+    """OS 사용자 데이터 위치 아래의 앱 폴더 — 표지가 없는 실행의 데이터 폴더다.
+
+    소스 실행 · onefile · macOS `.app` · Linux 실행 파일이 여기를 쓴다. standalone은 이 폴더를
+    쓰지 않는다(#721).
     """
     if platform.system() == "Windows":
         return os.path.join(os.getenv("APPDATA"), APP_NAME)
@@ -50,12 +67,65 @@ def _default_data_dir() -> str:
     return os.path.join(os.getenv("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), APP_NAME)
 
 
-#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
-#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다.
-DATA_DIR = _default_data_dir()
+def _executable_dir() -> str:
+    """실행 중인 실행 파일의 폴더 — standalone이면 `CVDv2.exe`가 있는 `CVDv2/` 폴더다.
 
-#: DB 파일 이름 — 설정과 2.13.0의 카드 · 이력이 함께 드는 파일 하나.
-DATABASE_NAME = "cvdv2.db"
+    소스 실행이면 파이썬 인터프리터 폴더, onefile이면 실행할 때 임시로 푼 폴더라 둘 다 표지가 없다.
+    """
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+def _writable_folder(path: str) -> bool:
+    """폴더를 만들고 임시 파일을 하나 써 본다 — 쓸 수 있으면 True.
+
+    `os.access`는 Windows에서 읽기 전용 속성만 보고 폴더 권한(Program Files)을 보지 않으므로
+    실제로 써 본다. 쓸 수 있으면 폴더를 만든 채로 둔다 — 곧 그 안에 DB와 로그가 생긴다.
+    쓸 수 없으면 이 함수가 만든 폴더는 지운다 — 앱은 뜨지 않으므로 빈 폴더만 남는다.
+    """
+    existed = os.path.isdir(path)
+    try:
+        os.makedirs(path, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError:
+        if not existed:
+            with contextlib.suppress(OSError):
+                os.rmdir(path)
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class DataDirChoice:
+    """앱 데이터 폴더를 정한 결과 (#721)."""
+
+    path: str  # 설정 DB와 `logs/`를 두는 폴더
+    portable: bool  # 표지가 있는 standalone 실행인가
+    writable: bool  # 그 폴더에 쓸 수 있는가 — 거짓이면 앱을 띄우지 않는다
+
+
+def _choose_data_dir(executable_dir: str, user_data_dir: Callable[[], str]) -> DataDirChoice:
+    """앱 데이터 폴더를 정한다 — 설정 DB와 `logs/`를 두는 곳을 정하는 유일한 자리다 (#721).
+
+    실행 파일 옆에 표지(`portable.txt`)가 있으면 standalone zip이다 — 실행 파일 폴더 아래
+    `data/`만 쓴다. onefile판 설정과 섞이지 않게 사용자 데이터 폴더는 경로도 구하지 않고,
+    거기서 설정을 복사해 오지도 않는다. `data/`에 쓸 수 없어도(Program Files 등) 사용자 데이터
+    폴더로 대신하지 않는다 — `stop_if_data_dir_unwritable()`이 안내하고 앱을 끝낸다.
+    표지가 없으면 사용자 데이터 폴더다.
+
+    Args:
+        user_data_dir: 사용자 데이터 폴더를 구하는 함수 — 표지가 없을 때만 부른다
+    """
+    if not os.path.isfile(os.path.join(executable_dir, PORTABLE_MARKER)):
+        return DataDirChoice(user_data_dir(), portable=False, writable=True)
+    portable_dir = os.path.join(executable_dir, PORTABLE_DATA_NAME)
+    return DataDirChoice(portable_dir, portable=True, writable=_writable_folder(portable_dir))
+
+
+def _default_data_dir() -> str:
+    """이 실행의 앱 데이터 폴더 — `_choose_data_dir`에 실제 실행 파일 폴더를 넣은 결과다."""
+    return _choose_data_dir(_executable_dir(), _user_data_dir).path
+
 
 #: 코드가 아는 DB 버전(`PRAGMA user_version`의 목표). 단계를 더하면 함께 올린다.
 DATABASE_VERSION = 1
@@ -63,6 +133,16 @@ DATABASE_VERSION = 1
 #: 다른 실행이 DB를 쓰는 중일 때 기다리는 최대 시간(초) — 설정 쓰기는 행 몇 개라 순간이다.
 #: 넘기면 `sqlite3.OperationalError`가 호출부로 올라간다(config.json 저장 실패와 같은 자리).
 BUSY_TIMEOUT = 5.0
+
+#: 이 실행의 앱 데이터 폴더를 정한 결과 — 모듈을 불러올 때 한 번 정한다(로그 설정보다 먼저).
+_data_dir_choice = _choose_data_dir(_executable_dir(), _user_data_dir)
+
+#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
+#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다.
+DATA_DIR = _data_dir_choice.path
+
+#: 로그 설정 뒤 남길 글이 아직 있는가 — `log_data_dir_notes()`가 한 번 남기고 끈다.
+_data_dir_note_pending = _data_dir_choice.portable
 
 
 def data_dir() -> str:
@@ -78,6 +158,48 @@ def database_path() -> str:
 def logs_dir() -> str:
     """로그 폴더 경로 — 앱 데이터 폴더의 `logs/`. 만드는 것은 로그를 쓰는 쪽이다."""
     return os.path.join(DATA_DIR, "logs")
+
+
+def unwritable_data_dir_message(path: str) -> str:
+    """standalone 폴더에 쓸 수 없을 때 보일 안내 글 — 한국어 · 영어 두 줄과 폴더 경로.
+
+    이때는 설정 DB를 열 수 없어 앱 언어 설정을 모르므로 두 언어를 함께 쓴다(#721).
+    """
+    return (
+        "이 폴더에 쓸 수 없습니다 — 쓸 수 있는 곳에 풀어 실행해 주세요.\n"
+        "This folder is not writable — extract the app to a writable location and run it.\n"
+        f"\n{path}"
+    )
+
+
+def stop_if_data_dir_unwritable() -> None:
+    """standalone `data/`에 쓸 수 없으면 안내 창을 띄우고 종료 코드 1로 끝낸다 (#721).
+
+    로그 설정보다 먼저, 앱 시작 때 한 번 부른다 — 쓸 수 없는 폴더에 로그를 만들려 하지 않고,
+    사용자 데이터 폴더에 로그를 남기지도 않는다. 폴더는 모듈을 불러올 때(Qt 앱을 만들기 전)
+    정하므로 안내 창은 Qt가 아니라 OS 대화상자다(`platform_adapter.show_startup_error`).
+    쓸 수 있으면 아무것도 하지 않는다.
+
+    Raises:
+        SystemExit: 쓸 수 없을 때 — 코드 `UNWRITABLE_EXIT_CODE`
+    """
+    if _data_dir_choice.writable:
+        return
+    folder = os.path.dirname(_data_dir_choice.path)
+    platform_adapter.show_startup_error("CVDv2", unwritable_data_dir_message(folder))
+    sys.exit(UNWRITABLE_EXIT_CODE)
+
+
+def log_data_dir_notes() -> None:
+    """standalone이면 데이터 폴더가 앱 폴더의 `data/`라는 글을 로그에 한 번 남긴다 (#721).
+
+    폴더는 모듈을 불러올 때 정하므로 그때는 로그 파일이 없다 — 로그 설정 직후 한 번 부른다
+    (`app.system.log_setup.setup_logging`). 다시 부르면 남길 것이 없다.
+    """
+    global _data_dir_note_pending
+    if _data_dir_note_pending:
+        _data_dir_note_pending = False
+        logger.info("Settings and logs are kept in the app folder's data/")
 
 
 # ============ 설정 키 표 (#257) ============
@@ -312,8 +434,11 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("cookies", {name: "" for name in COOKIE_NAMES}, _cookies),
     # 다운로드 완료 후 동작 — 설정 창(app/views/dialog.py)의 세 항목
     Setting("afterDownload", "none", _one_of(("none", "sleep", "shutdown"))),
-    # UI 언어 — 설정 창의 두 항목이자 translations/*.qm의 이름
-    Setting("language", "en_US", _one_of(("en_US", "ko_KR"))),
+    # 다운로드 끝 OS 알림 — 거짓이면 작업 표시줄 깜빡임 · 트레이 알림을 띄우지 않는다(#649)
+    Setting("finishNotice", True, _boolean),
+    # UI 언어 — "system"은 시스템 언어(한국어면 한국어, 아니면 English)다. 나머지 둘은 설정 창의 두 항목이자
+    # translations/*.qm의 이름이다. 풀이는 app/system/ui_language.py 한 곳(#649)
+    Setting("language", "system", _one_of(("system", "en_US", "ko_KR"))),
     # 기본 저장 위치 — 앱은 늘 이 위치로 시작한다(#495). 빈 값 = 미설정 → 시스템 다운로드 폴더 폴백.
     # 실존 여부는 사용처(_default_download_path)가 본다 — 외장 드라이브 분리 대비. 저장 위치를
     # 골라도 이 값은 바뀌지 않는다(바꾼 위치는 recentPaths에 남는다). 2.11까지는 마지막으로 쓴
@@ -345,6 +470,8 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("animations", None, _optional_boolean),
     # 앱 테마 — "system"은 OS 라이트/다크를 따르고 나머지 둘은 고정이다(#649). 설정 창 일반 탭이 고른다
     Setting("theme", "system", _one_of(("system", "dark", "light"))),
+    # 상세 로그 — 참이면 앱 로그에 DEBUG까지, 거짓이면 INFO부터 남긴다(app/system/log_setup.py, #649)
+    Setting("verboseLog", False, _boolean),
 )
 
 
@@ -754,7 +881,7 @@ def _repair_rows(conn: sqlite3.Connection) -> None:
 def reset_settings(key: str | None = None) -> None:
     """설정을 기본값으로 되돌린다 — 그 키의 행(키가 없으면 전부)을 지운다. 읽으면 기본값이 나온다.
 
-    설정 파일을 지워 초기화하던 길이 없어져 둔 것이다. 메뉴 항목은 화면 개편 때 붙인다.
+    설정 파일을 지워 초기화하던 길이 없어져 둔 것이다. 설정 창 고급 탭의 설정 초기화가 전부를 지운다(#649).
     표에 없는 키는 `KeyError`.
     """
     global _memory

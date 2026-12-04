@@ -45,6 +45,7 @@ from app.system.thread_handoff import MainCall
 from app.viewmodels import card_display, card_text
 from app.viewmodels.card_text import short_time  # noqa: F401 — 바깥(footer_bar · 테스트)이 이 자리에서 import한다
 from app.viewmodels.data import ContentItem
+from app.viewmodels.name_template import card_file_name
 from app.widgets.contentItemWidget import HoverShade, Ui_ContentItemWidget
 from app.widgets.focus_ring import HANDOVER
 from app.widgets.narrow_steps import step_level
@@ -812,12 +813,26 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.applyStateStyle()  # setData 전에도 카드가 무스타일로 보이지 않게 (#227)
 
     def _applyHeader(self) -> None:
-        """1 · 2줄(채널명 · 날짜 · 제목)과 3줄 저장 위치를 아이템에 맞춘다."""
+        """1 · 2줄(채널명 · 날짜 · 저장될 파일 이름)과 3줄 저장 위치를 아이템에 맞춘다.
+
+        2줄은 영상 제목이 아니라 저장될 파일 이름이다(#703). 상태가 바뀔 때마다(`setData`) 다시
+        쓴다 — 받기를 시작하면 정해진 산출물 이름으로 바뀐다.
+        """
         self.channelNameLabel.setText(self.item.channel_name)
         self._clampChannelMinWidth()
         self.dateLabel.setText(card_text.upload_date_text(self.item, self._showYear))
-        self.titleLabel.setText(self.item.title)
+        self._refreshFileName()
         self._refreshPathLabel()
+
+    def _refreshFileName(self) -> None:
+        """2줄 저장될 파일 이름을 아이템의 파일 이름 · 상태로 다시 쓴다 (#703).
+
+        해상도를 고를 때(`_pick`)도 부른다 — 카드를 만들 때는 `setData` 뒤에 기본 해상도를 고르고, 고르기가
+        이름 안의 해상도 글을 바꾼다(#648).
+        """
+        shown, whole = card_file_name(self.item)
+        self.titleLabel.setText(shown)
+        self.titleLabel.setElidedTip(whole)
 
     def _pathShown(self) -> bool:
         """저장 위치를 3줄에 보이는지 — 기본 위치와 다를 때만이다(#245 · #550).
@@ -930,6 +945,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         # 세그먼트 기반(m3u8·hls_aes)은 total_size를 미리 알 수 없어 처리하지 않음
         if not self.item.is_segment_based:
             self.item.total_size = rep[-1]
+        self._refreshFileName()  # 이름의 {resolution}이 바뀐다
         self._applyTexts()
 
     def syncPickedResolution(self) -> None:

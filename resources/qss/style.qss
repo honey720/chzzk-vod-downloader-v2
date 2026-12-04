@@ -432,7 +432,9 @@ QStackedWidget#settingsPages QPushButton[role="insert"] {
     padding: 0px 8px;
 }
 
-QStackedWidget#settingsPages QLabel#fileNamePreview {
+/* 딸린 줄의 흐린 글 — 파일명 미리 보기 · 언어 다시 시작 안내(#649) */
+QStackedWidget#settingsPages QLabel#fileNamePreview,
+QStackedWidget#settingsPages QLabel#languageNote {
     color: @textMuted;
     font-size: @fontSizeMeta;
 }

@@ -787,13 +787,14 @@ class TestCardTextTipsAfterDelay:
         assert card_helpers.bubble_text_for(label) == label.toolTip()
 
     def test_elided_title_tip_is_the_whole_title(self, tmp_path: Path) -> None:
-        """잘린 제목의 툴팁은 제목 전체여야 한다.
+        """잘린 파일 이름의 툴팁은 확장자까지 붙은 전체 파일 이름이어야 한다 (#703).
 
-        제목 LONG_TITLE -> 보이는 제목 ≠ 전체, 제목 툴팁 = LONG_TITLE
+        제목 LONG_TITLE · 1080p -> 보이는 글 ≠ 전체, 툴팁 = "제목 채널 " + 정제한 LONG_TITLE + " 1080p.mp4"
         """
         _win, card, label = _text_tip_card(tmp_path, "title")
         assert card.titleLabel.isElided()
-        assert label.toolTip() == LONG_TITLE
+        # 기본 템플릿 "{video_id} {channel} {title} {resolution}" — 영상 id는 주소 끝 "제목"이다
+        assert label.toolTip() == "제목 채널 " + LONG_TITLE.rstrip() + " 1080p.mp4"
 
     def test_fitting_title_has_no_tip(self, qtbot: QtBot, tmp_path: Path) -> None:
         """잘리지 않은 제목은 툴팁이 없고, 들어가 글 지연이 지나도 말풍선이 뜨지 않아야 한다.
@@ -817,7 +818,7 @@ class TestCardTextTipsAfterDelay:
     ) -> None:
         """창을 넓혀 제목이 다 보이게 되면 제목 툴팁이 없어지고 말풍선도 뜨지 않아야 한다.
 
-        제목 "넓히면 다 보이는 제목 " × 6 · 창을 최소폭으로 -> 제목 잘림 · 툴팁 = 제목 전체,
+        제목 "넓히면 다 보이는 제목 " × 6 · 1080p · 창을 최소폭으로 -> 잘림 · 툴팁 = 전체 파일 이름(#703),
         창 폭 ROOMY_WIDTH -> 제목 안 잘림 · 툴팁 "", 제목 들어감 · 900ms 뒤 말풍선 없음
         """
         item = _make_item(str(tmp_path))
@@ -828,7 +829,8 @@ class TestCardTextTipsAfterDelay:
         card = _hovered_card(win, item)
         title = card.titleLabel
         assert title.isVisible() and title.isElided(), "전제: 좁은 창에서 제목이 잘린다"
-        assert title.toolTip() == item.title
+        # 기본 템플릿 "{video_id} {channel} {title} {resolution}" — 영상 id는 주소 끝 "제목"이다
+        assert title.toolTip() == "제목 채널 " + item.title.rstrip() + " 1080p.mp4"
         win.resize(card_helpers.ROOMY_WIDTH, win.height())
         QApplication.processEvents()
         assert not title.isElided(), "전제: 넓힌 창에서 제목이 다 보인다"

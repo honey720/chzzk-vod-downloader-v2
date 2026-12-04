@@ -12,19 +12,21 @@
 """
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QStyleFactory
 
 import app.theme as theme
 
 import app.viewmodels.content_viewmodel as content_viewmodel_module
 import app.views.mainWindow as mw_mod
 from app.views.mainWindow import VodDownloader
+from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.error_tip_helpers import PressCounter, click_bubble
 
 
@@ -45,7 +47,23 @@ class _ControlledFetchJob(QObject):
 
 
 @pytest.fixture
-def window(qapp, monkeypatch, tmp_path) -> Iterator[VodDownloader]:
+def app_style(qapp: QApplication) -> Iterator[None]:
+    """앱 스타일(`theme.build_style()`)을 세우고, 끝나면 원래 스타일 종류로 되돌린다(#717).
+
+    macOS 기본 스타일은 layout item 여백을 위젯보다 크게 잡아 헤더 줄 높이가 달라진다.
+    """
+    before = qapp.style().name()
+    product = hold_style(theme.build_style())
+    qapp.setStyle(product)
+    yield
+    if before != product.name():
+        qapp.setStyle(hold_style(QStyleFactory.create(before)))
+
+
+@pytest.fixture
+def window(
+    qapp: QApplication, app_style: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Iterator[VodDownloader]:
     _ControlledFetchJob.made = []
     monkeypatch.setattr(content_viewmodel_module, "FetchJob", _ControlledFetchJob)
     popups = []

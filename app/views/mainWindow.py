@@ -32,6 +32,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QResizeEvent, QShortcut
 
 from app.system.free_space import FreeSpaceProbe
+from app.system.log_setup import apply_verbose
 from app.system.process_memory import log_process_memory, resident_bytes
 from app.viewmodels import card_display
 from app.viewmodels.download_viewmodel import DownloadViewModel
@@ -67,6 +68,7 @@ logger = logging.getLogger(__name__)
 FRAME_RETRY_MS = 50  # 표시 뒤 프레임 여백을 다시 보는 간격(ms) — X11 창 관리자는 테두리를 표시 뒤 비동기로 붙인다 (#487)
 FRAME_RETRIES = 10  # 그만큼(약 0.5초) 기다려도 여백이 없으면 그만둔다 — 창 관리자가 없는 X 서버 등
 MONITOR_INTERVAL_MS = 1000  # 하단바 모니터링을 고치는 간격(ms) — 설계 §2 「1초마다」 (#504)
+LANGUAGE_NOTICE_MS = 5000  # 언어 다시 시작 알림이 저절로 닫히기까지(ms) — 오너 실기(#649)
 # 설정 창 단축키 — Ctrl+,(macOS는 Qt가 Cmd+,로 읽고 그린다, #611). 툴팁도 이 값을 그 OS의 표기로 적는다
 SETTINGS_KEYS = "Ctrl+,"
 URL_MIN_WIDTH = (
@@ -275,6 +277,7 @@ class VodDownloader(QMainWindow):
         self._showMenuBubble()
         # 창이 앞에 없을 때 다운로드 끝 OS 알림(#523, 설계 §8-11)
         self.downloadEndNotice = DownloadEndNotice(self, self._bringToFront, APP_DISPLAY_NAME)
+        self._windowAtReset: dict | None = None  # 설정을 초기화한 때의 창 상태(#649)
         # 하단바 모니터링에 마지막으로 넣은 값 — 여유 공간만 바뀔 때 나머지 칸을 이 값 그대로 둔다(#578)
         self._footerSnapshot = MonitorSnapshot(receiving=False)
         self.freeSpace = FreeSpaceProbe(self)
@@ -414,6 +417,11 @@ class VodDownloader(QMainWindow):
         # 줄 자리를 비워 두지 않는다 — 오류가 떠도 목록이 움직이지 않는다. 긴 글은 말풍선 폭 상한에서 줄을 바꾼다.
         # 「불러오는 중」 · 「가져왔다」는 글로 띄우지 않는다 — 등록 버튼의 도는 표시 · 카드의 조회 중 상태가 보인다
         self.registerError = ErrorTip(self.urlInput, sticky=True)
+        # 언어를 바꿔 저장하면 설정 버튼 아래 툴팁 색 말풍선으로 한 번 알린다 — 언어는 다음 실행부터다(#649).
+        # 다시 시작 버튼은 두지 않는다 — 카드 목록이 실행 사이에 남지 않는다. 5초 뒤 저절로 닫힌다(#649 오너 실기)
+        self.languageNotice = ErrorTip(
+            self.settingsButton, tone="tip", once=True, timeout_ms=LANGUAGE_NOTICE_MS
+        )
 
         # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 칩(무엇을 볼지), 오른쪽 묶음 = 정렬 · 선택(어떻게 볼지).
         # 칩 폭은 지금 글에 맞고, 정렬 버튼은 고정 폭(가장 긴 정렬 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
@@ -754,14 +762,20 @@ class VodDownloader(QMainWindow):
         위치는 프레임 기준(`pos()`), 크기는 클라이언트 기준(`size()`) — `move()`/`resize()`와
         같은 기준이라 왕복이 같은 값을 낸다.
         """
+        state = self._windowState()
+        if state == self._windowAtReset:
+            return  # 설정을 초기화한 뒤 창을 움직이지 않았다 — 지운 기록을 되살리지 않는다(#649)
+        settings.update_settings({"window": state})  # 저장된 값과 같으면 쓰지 않는다
+
+    def _windowState(self) -> dict:
+        """지금 창 크기 · 위치 · 최대화 상태 — 설정 `window`의 꼴."""
         maximized = self.isMaximized()
         if maximized:
             geometry = self.normalGeometry()
             x, y, width, height = geometry.x(), geometry.y(), geometry.width(), geometry.height()
         else:
             x, y, width, height = self.pos().x(), self.pos().y(), self.width(), self.height()
-        state = {"x": x, "y": y, "width": width, "height": height, "maximized": maximized}
-        settings.update_settings({"window": state})  # 저장된 값과 같으면 쓰지 않는다
+        return {"x": x, "y": y, "width": width, "height": height, "maximized": maximized}
 
     def _contentMinimumWidth(self) -> int:
         """콘텐츠 열이 실제로 요구하는 최소폭 — 레이아웃에 묻는다 (#244 목록/헤더).
@@ -1458,19 +1472,47 @@ class VodDownloader(QMainWindow):
         self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)
+        self.dialog.accepted.connect(self.applyLogLevel)
+        self.dialog.settingsReset.connect(self.applyReset)
+        self.dialog.languageChanged.connect(self.showLanguageNotice)
         self.dialog.exec_()
+
+    def showLanguageNotice(self) -> None:
+        """언어는 다시 시작하면 바뀐다고 설정 버튼 아래 말풍선으로 한 번 알린다 (#649).
+
+        `LANGUAGE_NOTICE_MS` 뒤 저절로 닫힌다. 그 전에 다른 곳을 누르거나 Esc면 바로 닫힌다. 닫히면 다시 뜨지 않는다.
+        """
+        self.languageNotice.show(self.tr("The language changes after you restart the app."))
+
+    def applyReset(self) -> None:
+        """설정 초기화 뒤 기본값을 화면에 건다 — 언어만 다시 켠 뒤다 (#649).
+
+        테마는 「시스템」, 정렬은 추가된 순서로, 지금 저장 위치는 기본 위치로 돌아간다. 창 자리는 지금 그대로 두고, 닫을 때까지 움직이지 않으면
+        기록하지 않는다 — 기록하면 초기화가 지운 창 위치가 되살아난다.
+        """
+        self.applyTheme()
+        self.applyCardDisplay()
+        self.applySaveLocations(to_default=True)
+        self.applyLogLevel()
+        by, _, direction = settings.load_setting("sortOrder").partition(":")
+        self.contentManager.order.setSort(by, direction == "desc")
+        self._windowAtReset = self._windowState()
+
+    def applyLogLevel(self) -> None:
+        """설정의 상세 로그를 다시 읽어 루트 로거 레벨에 바로 건다 (#649)."""
+        apply_verbose(settings.load_setting("verboseLog"))
 
     def applyTheme(self) -> None:
         """설정의 테마를 다시 읽어 바로 건다 — 걸린 값과 같으면 아무것도 바뀌지 않는다 (#649)."""
         theme.apply_theme_choice(QApplication.instance(), settings.load_setting("theme"))
 
-    def applySaveLocations(self) -> None:
+    def applySaveLocations(self, to_default: bool = False) -> None:
         """설정의 기본 저장 위치 · 즐겨찾기를 헤더 저장 위치 버튼에 다시 건다 (#646).
 
-        지금 위치가 기본 위치였으면 새 기본 위치로 함께 옮긴다(`SaveLocations.reload`). 버튼 글 · 메뉴 ·
+        지금 위치가 기본 위치였거나 `to_default`(설정 초기화)면 새 기본 위치로 함께 옮긴다(`SaveLocations.reload`). 버튼 글 · 메뉴 ·
         카드 경로 표시 기준 · 여유 공간은 `changed`가 맞춘다(`_onSaveLocationChanged`).
         """
-        self.saveLocations.reload(_default_download_path())
+        self.saveLocations.reload(_default_download_path(), to_default)
 
     def applyCardDisplay(self, os_value: bool | None = None) -> None:
         """카드 화면 설정을 다시 읽고, 달라졌으면 목록의 카드와 창 최소폭에 건다 (#645).
@@ -1660,7 +1702,7 @@ class VodDownloader(QMainWindow):
         )
         if self.runResult.isShown() and not active and not (front and self._screen() == "vod"):
             self.menuDownloadButton.startBlink()
-        if not front:
+        if not front and settings.load_setting("finishNotice"):  # 끄면 OS 알림만 없다(#649)
             finished, failed = self.runResult.counts()
             self.downloadEndNotice.notify(*self._runEndNotice(finished, failed))
 

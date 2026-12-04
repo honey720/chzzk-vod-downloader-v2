@@ -19,3 +19,14 @@ def setup_logging(log_level: int = logging.DEBUG) -> None:
         log_level: 루트 로거에 적용할 로깅 레벨 (기본값: DEBUG)
     """
     _logging_setup.setup_logging(settings.logs_dir(), log_level)
+    # 데이터 폴더를 정한 일(standalone `data/`)은 로그 파일이 생긴 뒤에야 남길 수 있다 (#721)
+    settings.log_data_dir_notes()
+
+
+def apply_verbose(verbose: bool) -> None:
+    """상세 로그 설정을 루트 로거 레벨에 건다 — 켬이면 DEBUG, 끔이면 INFO (#649).
+
+    시작할 때 설정을 연 뒤, 설정 창에서 저장 · 초기화한 뒤에 부른다. 다운로드 로그 파일은 자기 레벨이 있어
+    바뀌지 않는다.
+    """
+    logging.getLogger().setLevel(logging.DEBUG if verbose else logging.INFO)

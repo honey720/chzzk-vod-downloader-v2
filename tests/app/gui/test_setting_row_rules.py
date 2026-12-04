@@ -53,7 +53,7 @@ SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 CODES = ("ko_KR", "en_US")  # 재는 언어
 RULE_TABS = ("general", "download", "display")  # 작은 컨트롤이 있는 탭
 #: 탭마다 띠 수 — 묶음마다 하나
-BANDS = {"general": 2, "download": 2, "display": 1, "account": 1, "advanced": 1}
+BANDS = {"general": 2, "download": 2, "display": 1, "account": 1, "advanced": 3}
 #: 묶음 머리글 글 — 탭마다 위에서 아래(`translations/*.ts`)
 HEADERS = {
     "ko_KR": {
@@ -61,14 +61,14 @@ HEADERS = {
         "download": ["저장 위치", "새 카드 기본값"],
         "display": ["카드"],
         "account": ["쿠키"],
-        "advanced": ["로그"],
+        "advanced": ["로그", "설정", "정보"],
     },
     "en_US": {
         "general": ["App", "When downloads finish"],
         "download": ["Save location", "Defaults for new cards"],
         "display": ["Cards"],
         "account": ["Cookies"],
-        "advanced": ["Logs"],
+        "advanced": ["Logs", "Settings", "About"],
     },
 }
 
@@ -180,7 +180,13 @@ def _lines(page: QWidget) -> list[QRect]:
 def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
     """탭 쪽 행마다 초점을 받는 칸 덩어리(작은 컨트롤 · 넓은 칸 · 라벨 열 버튼) — 위에서 아래."""
     units = {
-        "general": [dialog.language, dialog.theme, dialog.animations, dialog.afterDownload],
+        "general": [
+            dialog.language,
+            dialog.theme,
+            dialog.animations,
+            dialog.afterDownload,
+            dialog.finishNotice,
+        ],
         "download": [
             dialog.downloadPathRow,
             dialog.favoritesBox,
@@ -189,7 +195,14 @@ def _row_units(dialog: SettingDialog, key: str) -> list[QWidget]:
         ],
         "display": list(dialog.displayChecks.values()),
         "account": [dialog.nidaut, dialog.nidses, dialog.helpButton],
-        "advanced": [dialog.logsFolder],
+        "advanced": [
+            dialog.verboseLog,
+            dialog.logsFolder,
+            dialog.settingsFolder,
+            dialog.resetButton,
+            dialog.versionBox,
+            dialog.diagnosticsCopy,
+        ],
     }[key]
     return sorted(units, key=lambda w: w.mapTo(dialog.page[key], QPoint(0, 0)).y())
 
@@ -511,7 +524,7 @@ def test_group_headers_show_their_names(
     """탭마다 묶음 머리글 글이 위에서 아래 차례로 정한 문구여야 한다.
 
     ko -> 일반 [앱, 다운로드가 끝나면] · 다운로드 [저장 위치, 새 카드 기본값] ·
-    화면 [카드] · 계정 [쿠키] · 고급 [로그], en -> 영어 문구
+    화면 [카드] · 계정 [쿠키] · 고급 [로그, 설정, 정보], en -> 영어 문구
     """
     dialog = opened(code)
     shown = {key: [h.text() for h in _headers(_page(dialog, key))] for key in TAB_KEYS}
@@ -524,7 +537,7 @@ def test_group_headers_are_16_px_bold(
 ) -> None:
     """묶음 머리글 글꼴이 16px 굵게여야 한다.
 
-    ko · en, 다섯 탭 머리글 일곱 -> font pixelSize 16 · bold
+    ko · en, 다섯 탭 머리글 아홉 -> font pixelSize 16 · bold
     """
     dialog = opened(code)
     for key in TAB_KEYS:
@@ -605,6 +618,7 @@ def test_option_names_under_a_header_start_on_the_header_left(
             dialog.themeLabel,
             dialog.animationsRow.label,
             dialog.afterDownloadLabel,
+            dialog.finishNoticeRow.label,
         ],
         "download": [
             dialog.downloadPathLabel,
@@ -614,7 +628,14 @@ def test_option_names_under_a_header_start_on_the_header_left(
         ],
         "display": [row.label for row in dialog.displayRows.values()],
         "account": [dialog.nidautLabel, dialog.nidsesLabel, dialog.helpButton],
-        "advanced": [dialog.logsFolderLabel],
+        "advanced": [
+            dialog.verboseLogRow.label,
+            dialog.logsFolderLabel,
+            dialog.settingsFolderLabel,
+            dialog.resetLabel,
+            dialog.versionLabel,
+            dialog.diagnosticsLabel,
+        ],
     }
     for key in TAB_KEYS:
         page = _page(dialog, key)
@@ -688,7 +709,7 @@ def test_bands_run_from_window_edge_to_window_edge(
 ) -> None:
     """띠가 창 왼쪽 끝부터 오른쪽 끝까지여야 한다.
 
-    ko · en, 최소폭 · 창 최대 폭(584), 다섯 탭 -> 띠 수 2 · 2 · 1 · 1 · 1, 띠마다 (왼쪽 끝, 폭) = (0, 창 폭)
+    ko · en, 최소폭 · 창 최대 폭(584), 다섯 탭 -> 띠 수 2 · 2 · 1 · 1 · 3, 띠마다 (왼쪽 끝, 폭) = (0, 창 폭)
     """
     dialog = opened(code)
     if widest:

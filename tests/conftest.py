@@ -7,6 +7,7 @@
 import ctypes
 import faulthandler
 import gc
+import logging
 import os
 import re
 import socket
@@ -49,6 +50,7 @@ start_worker_display(os.environ, sys.platform)
 
 import app.system.settings as settings_module  # noqa: E402 — sys.path 삽입 후에 와야 한다
 import app.system.motion_preference as motion_preference  # noqa: E402
+import app.system.ui_language as ui_language  # noqa: E402
 import app.viewmodels.card_display as card_display  # noqa: E402
 import core.sources.hls_aes_downloader as hls_aes_module  # noqa: E402
 import core.sources.m3u8_downloader as m3u8_module  # noqa: E402
@@ -243,6 +245,29 @@ def _pin_os_animations(monkeypatch: pytest.MonkeyPatch) -> None:
     gsettings 유무)을 따른다. OS 읽기는 tests/app/logic/test_motion_preference.py가 갈래마다 잰다.
     """
     monkeypatch.setattr(motion_preference, "system_animations", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _pin_system_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    """시스템 언어 읽기(`ui_language.system_language`)를 영어로 고정한다 (#649).
+
+    고정하지 않으면 언어를 고르지 않은 테스트의 설정 창이 그 머신의 화면 언어를 보인다. OS 읽기는
+    tests/app/logic/test_ui_language.py가 갈래마다 잰다.
+    """
+    monkeypatch.setattr(ui_language, "system_language", lambda: "en_US")
+
+
+@pytest.fixture(autouse=True)
+def _keep_root_log_level() -> Iterator[None]:
+    """루트 로거 레벨을 테스트 끝에 되돌린다 (#649).
+
+    설정 창 저장 · 초기화가 본 창에서 루트 레벨을 바꾼다 — 되돌리지 않으면 뒤 테스트의 로그 캡처가 앞 테스트의
+    레벨을 잰다.
+    """
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 # ============ 전역 choose_temp_dir 격리 (#192) ============

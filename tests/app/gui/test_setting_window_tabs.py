@@ -54,6 +54,19 @@ ITEM_TABS = {
     "helpButton": "account",
     "logsFolder": "advanced",
     "logsFolderLabel": "advanced",
+    # 일반 · 고급 탭(#649)
+    "finishNotice": "general",
+    "finishNoticeLabel": "general",
+    "verboseLog": "advanced",
+    "verboseLogLabel": "advanced",
+    "settingsFolder": "advanced",
+    "settingsFolderLabel": "advanced",
+    "resetSettings": "advanced",
+    "resetSettingsLabel": "advanced",
+    "versionText": "advanced",
+    "versionCopy": "advanced",
+    "diagnosticsCopy": "advanced",
+    "diagnosticsLabel": "advanced",
     # 일반 탭 「앱」(#649)
     "theme": "general",
     "themeLabel": "general",
@@ -80,6 +93,8 @@ SAVED = {
     "animations": False,
     "theme": "light",
     "fileNameTemplate": "{channel} {title}",
+    "finishNotice": False,
+    "verboseLog": True,
 }
 
 
@@ -129,6 +144,8 @@ FIELDS: dict[str, tuple[Callable[[SettingDialog], None], str, object]] = {
     "cardCompactThumbnail": (_toggle("cardCompactThumbnail"), "cardCompactThumbnail", False),
     "animations": (_toggle("animations"), "animations", True),
     "theme": (_change_theme, "theme", "dark"),
+    "finishNotice": (_toggle("finishNotice"), "finishNotice", True),
+    "verboseLog": (_toggle("verboseLog"), "verboseLog", False),
     "fileNameTemplate": (_change_template, "fileNameTemplate", "{title}"),
 }
 
@@ -355,11 +372,11 @@ FIELD_SWITCHES = {
         [_NEXT_TAB] * 3 + [Qt.KeyboardModifier.NoModifier],
         "nidaut",
         "advanced",
-        "logsFolder",
+        "verboseLog",
     ),
     "wraps-to-first-field": (
         [_PREVIOUS_TAB, Qt.KeyboardModifier.NoModifier],
-        "logsFolder",
+        "verboseLog",
         "general",
         "language",
     ),
@@ -402,11 +419,13 @@ def test_tab_switch_key_skips_controls_tab_does_not_stop_at(
 ) -> None:
     """Tab이 글 칸에만 가는 규칙에서 Tab이 멈추지 않는 위젯만 있는 탭으로 넘기면 포커스가 탭 버튼으로 가야 한다(#659).
 
-    tabFocusBehavior = TabFocusTextControls(macOS 「키보드 탐색」 꺼짐), logsFolder 포커스 정책 = TabFocus
+    tabFocusBehavior = TabFocusTextControls(macOS 「키보드 탐색」 꺼짐), 고급 탭 컨트롤 포커스 정책 = TabFocus
     계정 탭 nidaut 포커스에서 Control+Tab -> 고급 탭, 포커스 = 고급 탭 버튼
     """
     dialog = _open_settled(opened, qtbot)
-    dialog.logsFolder.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # Tab만 받는 위젯 — macOS 단추 정책
+    for widget in dialog.page["advanced"].findChildren(QWidget):
+        if widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+            widget.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # Tab만 받는 위젯 — macOS 단추 정책
     for earlier in [_NEXT_TAB] * 3 + [Qt.KeyboardModifier.NoModifier]:
         _key(earlier)
     assert _focus_name() == "nidaut", "전제: 칸 포커스"

@@ -18,7 +18,7 @@ from app.widgets import tip_bubble
 from app.widgets.tip_bubble import ErrorTip
 from tests.app.gui.error_tip_helpers import PressCounter, bubble_point_over, click_window_at_global
 from tests.app.gui.test_name_template_row import opened  # noqa: F401 — 픽스처
-from tests.app.gui.test_register_error_line import window  # noqa: F401 — 픽스처
+from tests.app.gui.test_register_error_line import app_style, window  # noqa: F401 — 픽스처
 
 # 설정 창을 활성으로 만드는 테스트가 있다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
