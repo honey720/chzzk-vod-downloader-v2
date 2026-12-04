@@ -18,12 +18,13 @@ from app.widgets import tip_bubble
 from app.widgets.tip_bubble import ErrorTip
 from tests.app.gui.error_tip_helpers import PressCounter, bubble_point_over, click_window_at_global
 from tests.app.gui.test_name_template_row import opened  # noqa: F401 — 픽스처
-from tests.app.gui.test_register_error_line import _press_enter, window  # noqa: F401 — 픽스처
+from tests.app.gui.test_register_error_line import window  # noqa: F401 — 픽스처
 
 # 설정 창을 활성으로 만드는 테스트가 있다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
 
 WAIT_MS = 3000  # 말풍선 · 창을 기다리는 한도(ms)
+LONG_URL = "https://chzzk.naver.com/video/" + "1" * 80  # 말풍선을 폭 상한까지 넓히는 주소
 SLOW_FADE_OUT_MS = 5000  # 닫히는 페이드 시간(ms) — 누르는 동안 말풍선이 아직 보이게
 POPUP_GUARD_MS = 300  # 잘못 열린 메뉴를 닫는 때(ms) — 메뉴가 실행 루프를 막아 테스트가 멈추지 않게
 
@@ -132,10 +133,17 @@ def test_pressing_the_url_error_over_the_filter_dropdown_does_not_open_it(
 ) -> None:
     """상태 필터 드롭다운 위에 뜬 URL 등록 오류 말풍선을 누르면 말풍선이 닫히고 메뉴가 열리지 않으며 값이 그대로여야 한다.
 
-    빈 칸 Enter(드롭다운 줄 모드 — 칩 숨음) → 말풍선과 드롭다운이 겹친 자리 누름
+    창 최소폭 · 상태 필터 드롭다운 모양(setCompact(True)), 조회 실패 「까닭 · 긴 주소」(말풍선 폭 상한까지 넓음)
+    → 말풍선과 드롭다운이 겹친 자리 누름
     -> isShowing 거짓 · 드롭다운 누름 0 · 메뉴 aboutToShow 0 · 드롭다운 글 그대로
     """
-    _press_enter(window, "")
+    window.resize(window.minimumWidth(), window.height())
+    QApplication.processEvents()
+    assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
+    window.filterChipBar.setCompact(True)  # 칩이 들어가는 폭(글꼴)이어도 드롭다운 모양으로 잰다
+    QApplication.processEvents()
+    window.onFetchError(LONG_URL + "\nVideo not found")
+    QApplication.processEvents()
     drop = window.filterChipBar.dropButton
     before = drop.fullText()
     shown: list[bool] = []
