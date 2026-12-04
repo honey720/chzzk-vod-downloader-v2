@@ -1,8 +1,8 @@
 """헤더바 등록 오류 말풍선 · 등록 버튼 도는 표시 · 완료 지우기 자리 게이트 (#495 — 셸 S1 · #536 — 설계 알림 자리).
 
 - 잘못된 URL · 조회 실패는 대화상자가 아니라 URL 칸 아래 오류 말풍선이다(#536 — 그 전에는 빨간 글 한 줄).
-  포인터가 나가도 남고, Esc · 다른 곳 누름 · 초점이 떠나면 말풍선만 닫히며(빨간 테두리는 남음) 초점이
-  돌아오면 다시 뜬다. 입력을 고치면 둘 다 사라진다(#611)
+  포인터가 나가도 · 다른 곳을 눌러도 · 초점이 떠나도 남는다. 말풍선을 누르거나 Esc면 말풍선만 닫히고, URL 칸을
+  누르면 빨간 테두리만 꺼진다. 입력을 고치거나 다시 등록하면 둘 다 사라진다(#713 — 그 전에는 초점을 따름, #611)
 - 헤더바에 오류 줄 자리가 없다 — 말풍선이 떠 있어 오류가 뜨고 사라져도 목록이 움직이지 않는다
 - 불러오는 동안 등록 버튼 안에 도는 표시가 있고, 버튼 폭은 그대로다
 - 완료 지우기는 헤더바 2줄 오른쪽 끝이다
@@ -27,6 +27,7 @@ import app.viewmodels.content_viewmodel as content_viewmodel_module
 import app.views.mainWindow as mw_mod
 from app.views.mainWindow import VodDownloader
 from tests.app.gui.card_helpers import hold_style
+from tests.app.gui.error_tip_helpers import PressCounter, click_bubble
 
 
 class _ControlledFetchJob(QObject):
@@ -139,14 +140,17 @@ class TestErrorLine:
         QApplication.processEvents()
         assert not window.registerError.isShowing()
 
-    def test_pressing_elsewhere_closes_the_bubble(self, window) -> None:
-        """오류가 뜬 뒤 목록(URL 칸 밖)을 누르면 오류 말풍선이 닫혀야 한다.
+    def test_pressing_elsewhere_keeps_the_bubble(self, window) -> None:
+        """오류가 뜬 뒤 목록(URL 칸 밖)을 누르면 오류 말풍선이 남고 누름은 목록에 가야 한다(#713).
 
         누름 = 창(QWindow)에 보내는 합성 누름 — 실제 입력이 지나가는 자리(위젯에 바로 보내면 창을 건너뛴다)
+        -> isShowing 참 · 목록 viewport 누름 1번
         """
         _press_enter(window, "")
+        presses = PressCounter(window.listView.viewport())
         _click_window_at(window, window.listView.viewport())
-        assert not window.registerError.isShowing()
+        assert window.registerError.isShowing()
+        assert presses.count == 1
 
     def test_pressing_inside_the_input_keeps_the_bubble(self, window) -> None:
         """오류가 뜬 뒤 URL 칸 안을 누르면 오류 말풍선이 남아야 한다(고치러 들어가는 누름)."""
@@ -243,44 +247,71 @@ def _error_shown_with_focus(qtbot: QtBot, win: VodDownloader) -> None:
     assert win.urlInput.hasFocus(), "전제: 초점이 URL 칸에 있다"
 
 
-class TestErrorFollowsFocus:
-    """오류 말풍선은 초점을 따르고 빨간 테두리는 입력을 고칠 때까지 남는다(#611)."""
+class TestErrorStaysUntilPressed:
+    """오류 말풍선은 누르거나 Esc로만 닫히고, 빨간 테두리는 URL 칸을 누르면 꺼진다(#713)."""
 
-    def test_focus_leaving_the_input_hides_only_the_bubble(
+    def test_focus_leaving_the_input_keeps_the_bubble_and_border(
         self, qtbot: QtBot, window: VodDownloader
     ) -> None:
-        """오류가 뜬 뒤 초점이 목록으로 가면 말풍선은 닫히고 빨간 테두리 · 오류는 남아야 한다.
+        """오류가 뜬 뒤 초점이 목록으로 가도 말풍선 · 빨간 테두리가 남아야 한다.
 
-        URL 칸 초점 · 빈 칸 Enter → 목록에 Tab 초점 -> isShowing 거짓 · invalid 참 · hasError 참
+        URL 칸 초점 · 빈 칸 Enter → 목록에 Tab 초점 -> isShowing 참 · invalid 참
         """
         _error_shown_with_focus(qtbot, window)
         window.listView.setFocus(Qt.FocusReason.TabFocusReason)
         QApplication.processEvents()
-        assert not window.registerError.isShowing()
+        assert not window.urlInput.hasFocus(), "전제: 초점이 URL 칸을 떠났다"
+        assert window.registerError.isShowing()
         assert window.urlInput.property("invalid") is True
+
+    def test_pressing_elsewhere_keeps_the_red_border(
+        self, qtbot: QtBot, window: VodDownloader
+    ) -> None:
+        """오류가 뜬 뒤 목록을 누르면 말풍선 · 빨간 테두리가 남아야 한다.
+
+        누름 = 창(QWindow)에 합성 누름 -> isShowing 참 · invalid 참
+        """
+        _error_shown_with_focus(qtbot, window)
+        _click_window_at(window, window.listView.viewport())
+        assert window.registerError.isShowing()
+        assert window.urlInput.property("invalid") is True
+
+    def test_pressing_the_input_turns_off_only_the_border(
+        self, qtbot: QtBot, window: VodDownloader
+    ) -> None:
+        """오류가 뜬 뒤 URL 칸을 한 번 누르면 빨간 테두리는 꺼지고 말풍선은 남아야 한다.
+
+        빈 칸 Enter → URL 칸 가운데에 창 합성 누름 -> invalid 거짓 · isShowing 참 · hasError 참
+        """
+        _error_shown_with_focus(qtbot, window)
+        _click_window_at(window, window.urlInput)
+        assert window.urlInput.property("invalid") is False
+        assert window.registerError.isShowing()
         assert window.registerError.hasError()
 
-    def test_focus_coming_back_shows_the_same_error_again(
+    def test_pressing_the_bubble_closes_it_for_good(
         self, qtbot: QtBot, window: VodDownloader
     ) -> None:
-        """초점이 떠났다가 URL 칸에 돌아오면 같은 오류 글로 말풍선이 다시 떠야 한다.
+        """말풍선을 누르면 닫히고 빨간 테두리는 남으며, 초점이 떠났다 돌아와도 다시 뜨지 않아야 한다.
 
-        목록에 Tab 초점 → URL 칸에 Tab 초점 -> isShowing 참 · 글 "Please enter VOD URL."
+        말풍선 몸통 가운데에 창 합성 누름 -> isShowing 거짓 · invalid 참,
+        목록 초점 → URL 칸 초점 -> isShowing 거짓
         """
         _error_shown_with_focus(qtbot, window)
+        click_bubble(window, window.registerError)
+        assert not window.registerError.isShowing()
+        assert window.urlInput.property("invalid") is True
         window.listView.setFocus(Qt.FocusReason.TabFocusReason)
-        QApplication.processEvents()
         window.urlInput.setFocus(Qt.FocusReason.TabFocusReason)
         QApplication.processEvents()
-        assert window.registerError.isShowing()
-        assert window.registerError.text() == "Please enter VOD URL."
+        assert not window.registerError.isShowing()
 
-    def test_escape_keeps_the_red_border_and_focus_return_shows_it(
+    def test_escape_closes_the_bubble_for_good_and_keeps_the_border(
         self, qtbot: QtBot, window: VodDownloader
     ) -> None:
-        """Esc는 말풍선만 닫고 빨간 테두리를 남기며, 초점이 떠났다 돌아오면 말풍선이 다시 떠야 한다.
+        """Esc는 말풍선만 닫고 빨간 테두리를 남기며, 초점이 떠났다 돌아와도 말풍선이 다시 뜨지 않아야 한다.
 
-        Esc -> isShowing 거짓 · invalid 참, 목록 초점 → URL 칸 초점 -> isShowing 참
+        Esc -> isShowing 거짓 · invalid 참, 목록 초점 → URL 칸 초점 -> isShowing 거짓
         """
         _error_shown_with_focus(qtbot, window)
         QTest.keyClick(window.urlInput, Qt.Key.Key_Escape)
@@ -290,32 +321,40 @@ class TestErrorFollowsFocus:
         window.listView.setFocus(Qt.FocusReason.TabFocusReason)
         window.urlInput.setFocus(Qt.FocusReason.TabFocusReason)
         QApplication.processEvents()
-        assert window.registerError.isShowing()
-
-    def test_pressing_elsewhere_keeps_the_red_border(
-        self, qtbot: QtBot, window: VodDownloader
-    ) -> None:
-        """오류가 뜬 뒤 목록을 누르면 말풍선은 닫히고 빨간 테두리는 남아야 한다.
-
-        누름 = 창(QWindow)에 합성 누름 -> isShowing 거짓 · invalid 참
-        """
-        _error_shown_with_focus(qtbot, window)
-        _click_window_at(window, window.listView.viewport())
         assert not window.registerError.isShowing()
-        assert window.urlInput.property("invalid") is True
 
-    def test_editing_after_the_bubble_hid_clears_both_for_good(
+    def test_editing_after_the_bubble_closed_clears_both(
         self, qtbot: QtBot, window: VodDownloader
     ) -> None:
-        """말풍선이 초점을 따라 닫힌 뒤 입력을 고치면 오류가 지워져 초점이 돌아와도 다시 뜨지 않아야 한다.
+        """말풍선을 눌러 닫은 뒤 입력을 고치면 빨간 테두리 · 오류가 함께 지워져야 한다.
 
-        목록 초점 → URL 칸에 글 "h" → URL 칸 초점 -> isShowing 거짓 · invalid 거짓 · hasError 거짓
+        말풍선 누름 → URL 칸에 글 "h" -> isShowing 거짓 · invalid 거짓 · hasError 거짓
         """
         _error_shown_with_focus(qtbot, window)
-        window.listView.setFocus(Qt.FocusReason.TabFocusReason)
-        window.urlInput.setText("h")
-        window.urlInput.setFocus(Qt.FocusReason.TabFocusReason)
+        click_bubble(window, window.registerError)
+        QTest.keyClicks(window.urlInput, "h")
         QApplication.processEvents()
+        assert not window.registerError.isShowing()
+        assert not window.urlInput.property("invalid")
+        assert not window.registerError.hasError()
+
+    def test_registering_again_clears_the_error_left_by_a_failed_fetch(
+        self, window: VodDownloader
+    ) -> None:
+        """조회 실패 오류가 빈 URL 칸에 남은 채 주소를 다시 등록하면 말풍선 · 빨간 테두리가 없어야 한다.
+
+        등록 "…/404" → 조회 실패(칸은 이미 비었음) → 등록 요청 시그널로 "…/2" 등록
+        -> isShowing 거짓 · invalid 거짓 · hasError 거짓
+        """
+        url = "https://chzzk.naver.com/video/404"
+        _press_enter(window, url)
+        _ControlledFetchJob.made[-1].error.emit(f"{url}\nVideo not found")
+        QApplication.processEvents()
+        assert window.registerError.isShowing(), "전제: 조회 실패 오류가 떴다"
+        assert window.urlInput.text() == "", "전제: URL 칸이 비었다"
+        window.contentManager.fetchRequested.emit("https://chzzk.naver.com/video/2")
+        QApplication.processEvents()
+        assert len(_ControlledFetchJob.made) == 2, "전제: 두 번째 조회가 시작됐다"
         assert not window.registerError.isShowing()
         assert not window.urlInput.property("invalid")
         assert not window.registerError.hasError()

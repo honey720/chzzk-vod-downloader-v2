@@ -38,11 +38,13 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
+    Signal,
 )
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout,
     QColor,
     QFont,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
@@ -198,7 +200,13 @@ class TipBubble(QWidget):
 
     `embedded=True`면 따로 뜬 창이 아니라 `parent`의 자식 위젯으로 그린다 — 자리는 화면 대신 `parent` 사각형
     안에서 잡는다. 따로 뜬 최상위 창은 본 창을 Alt+Tab으로 뒤로 보내도 화면 맨 위에 남는다(#536 오너 실기).
+
+    창 안에 그리는 말풍선(등록 오류 등 `ErrorTip`)만 누름을 받는다 — 누름을 여기서 받아 끝내고 `pressed`를
+    알린다. 마우스를 투과시키면 말풍선을 누른 클릭이 아래에 겹친 위젯(드롭다운 등)에 그대로 간다(#713). 닫히는
+    페이드 동안에는 다시 투과시킨다 — 이미 닫힌 말풍선이 다음 클릭을 가로채지 않게.
     """
+
+    pressed = Signal()  # 창 안 말풍선을 눌렀다 — 닫히는 중에는 알리지 않는다
 
     def __init__(
         self, tone: str = "tip", parent: QWidget | None = None, embedded: bool = False
@@ -216,7 +224,8 @@ class TipBubble(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setObjectName("tipBubble")
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # 따로 뜬 툴팁은 포인터를 받지 않는다 — 창 안 말풍선은 누름을 받아 아래 위젯으로 넘기지 않는다(#713)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not embedded)
         # 창 안 자식으로 그리는지 — 등록 오류는 본 창과 함께 뒤로 가고 · 최소화되고 · 움직인다(#536 오너 실기)
         self.embedded = embedded
         self.tone = tone  # 색 묶음 — TONES의 키
@@ -333,6 +342,8 @@ class TipBubble(QWidget):
         if host is not None:
             geometry.translate(-screen.topLeft())
         self.setGeometry(geometry)
+        if self.embedded:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self._opacity = 1.0
         if appear and _animated(TIP_FADE_IN_MS):
             self._startFade(0.0, 1.0, TIP_FADE_IN_MS, QEasingCurve.Type.OutCubic)
@@ -347,6 +358,9 @@ class TipBubble(QWidget):
         """
         if not self.isVisible() or self._fadingOut:
             return
+        if self.embedded:
+            # 닫히는 말풍선은 다음 클릭을 가로채지 않는다 — 다시 띄울 때(`showFor`) 되돌린다
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         if not _animated(TIP_FADE_OUT_MS):
             self.hideNow()
             return
@@ -387,6 +401,16 @@ class TipBubble(QWidget):
         if animation is not None:
             animation.stop()
             animation.deleteLater()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """누름을 여기서 끝내고 `pressed`를 알린다 — 아래에 겹친 위젯으로 넘기지 않는다(#713)."""
+        event.accept()
+        if not self._fadingOut:
+            self.pressed.emit()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        """뗌도 여기서 끝낸다 — 누름과 짝이 맞지 않는 뗌이 창으로 올라가지 않게."""
+        event.accept()
 
     def globalRect(self) -> QRect:
         """말풍선 사각형(전역) — 따로 뜬 창이든 자식이든 같은 좌표로 잰다."""
@@ -628,9 +652,15 @@ class ErrorTip(QObject):
     먼저 지나가는 자리라 카드 위젯마다 걸지 않아도 되고, 앱 전체 필터가 아니다(전체 테스트 접근 위반 #536 기록).
     창 크기가 바뀌면 말풍선을 대상 아래로 다시 놓는다(대상이 창 안에서 움직인다).
 
+    말풍선을 누르면 말풍선만 닫힌다 — 그 누름은 말풍선이 받아 끝내고 아래에 겹친 위젯(드롭다운 등)으로 가지
+    않는다(#713). 말풍선 밖을 누른 클릭은 그대로 원래 대상에 간다.
+
+    `sticky=True`(URL 등록 오류, #713 오너 요청)면 초점을 따르지 않는다 — 대상 밖을 누르거나 초점이 떠나도
+    말풍선이 떠 있고, 말풍선을 누르거나 Esc면 닫혀 다시 뜨지 않는다. 입력 고침(`hide`) · 새 오류(`show`)는 같다.
+
     오류가 아닌 한 번 알림(본 창의 언어 다시 시작 안내, #649)도 같은 부품을 쓴다 — `tone="tip"`(툴팁 색)에
     `once=True`면 말풍선이 닫힐 때 글도 지워 초점이 돌아와도 다시 뜨지 않는다. `timeout_ms`를 주면 띄운 뒤 그
-    시간이 지나 저절로 닫힌다 — 다른 곳 누름 · Esc로 그 전에 닫히는 것은 그대로다(#649 오너 실기).
+    시간이 지나 저절로 닫힌다 — 다른 곳 누름 · 말풍선 누름 · Esc로 그 전에 닫히는 것은 그대로다(#649 오너 실기).
     """
 
     def __init__(
@@ -638,6 +668,7 @@ class ErrorTip(QObject):
         target: QWidget,
         takes_escape: bool = False,
         *,
+        sticky: bool = False,
         tone: str = "error",
         once: bool = False,
         timeout_ms: int = 0,
@@ -646,6 +677,7 @@ class ErrorTip(QObject):
         Args:
             takes_escape: 참이면 말풍선이 보이는 동안 Esc를 여기서 쓴다 — Esc가 창을 닫는 대화상자에서 말풍선만
                 닫는다(#648). 거짓이면 Esc를 흘려 보낸다
+            sticky: 참이면 대상 밖 누름 · 초점 이동으로 닫히지 않고, 말풍선 누름 · Esc로만 닫힌다(#713)
             tone: 말풍선 색 묶음(`TONES`의 키) — 기본은 등록 오류 색
             once: 참이면 말풍선이 닫힐 때 글도 지운다 — 한 번 알림(#649)
             timeout_ms: 0보다 크면 띄운 뒤 이 시간(ms)이 지나 저절로 닫는다. 0(기본)이면 저절로 닫지 않는다 —
@@ -654,6 +686,7 @@ class ErrorTip(QObject):
         super().__init__(target)
         self._target = target
         self._takesEscape = takes_escape
+        self._sticky = sticky
         self._tone = tone
         self._once = once
         self._closeTimer = QTimer(self)  # 저절로 닫는 시간 — timeout_ms가 0이면 쓰지 않는다
@@ -714,6 +747,7 @@ class ErrorTip(QObject):
             # 창의 자식으로 그린다 — 창이 지워지면 함께 지워진다
             bubble = self._bubble = TipBubble(self._tone, self._target.window(), embedded=True)
             bubble.setObjectName("errorTip" if self._tone == "error" else "noticeTip")
+            bubble.pressed.connect(self._dismiss)  # 말풍선을 누르면 닫힌다(#713)
         bubble.showFor(self._target, self._text, side="below")
         self._watch()
         if self._closeTimer.interval() > 0:
@@ -739,7 +773,7 @@ class ErrorTip(QObject):
         창 활성 변화(`ActiveWindowFocusReason` — Alt+Tab · 최소화)는 대상 안 초점이 그대로라 따르지 않는다.
         말풍선은 창의 자식이라 창과 함께 뒤로 가고, 돌아오면 닫히기 전 상태 그대로다.
         """
-        if event.reason() == Qt.FocusReason.ActiveWindowFocusReason:
+        if self._sticky or event.reason() == Qt.FocusReason.ActiveWindowFocusReason:
             return
         if event.type() == QEvent.Type.FocusOut:
             self._dismiss()
@@ -765,10 +799,13 @@ class ErrorTip(QObject):
         kind = event.type()
         if kind in (QEvent.Type.FocusIn, QEvent.Type.FocusOut) and obj is self._target:
             self._onFocus(event)
-        elif kind == QEvent.Type.MouseButtonPress and not obj.isWidgetType():
+        elif kind == QEvent.Type.MouseButtonPress and not obj.isWidgetType() and not self._sticky:
             point = event.globalPosition().toPoint()
             inside = QRect(self._target.mapToGlobal(QPoint(0, 0)), self._target.size())
-            if not inside.contains(point):
+            # 말풍선 위 누름은 말풍선이 받아 닫는다 — 여기서 먼저 닫으면 말풍선이 투과로 바뀌어 누름이 아래
+            # 위젯으로 간다(#713)
+            on_bubble = self.isShowing() and self.bubble().globalRect().contains(point)
+            if not inside.contains(point) and not on_bubble:
                 self._dismiss()  # 대상 밖을 눌렀다 — 누름은 그대로 흘려 보낸다
         elif kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             if self.isShowing():
