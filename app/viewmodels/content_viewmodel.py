@@ -31,6 +31,7 @@ import os
 import tempfile
 import threading
 import time
+from datetime import date
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
@@ -39,7 +40,12 @@ from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
 from app.viewmodels.model import ContentListModel
-from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name, fill_file_name
+from app.viewmodels.name_template import (
+    AS_IS_TEMPLATE,
+    added_today,
+    ensure_file_name,
+    fill_file_name,
+)
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
 from app.system import settings
@@ -281,6 +287,8 @@ class ContentViewModel(QObject):
         self._pendingResolutions: dict[FetchJob, int | None] = {}
         # 조회 중인 등록의 파일명 템플릿 — 등록한 때의 설정(#648)
         self._pendingTemplates: dict[FetchJob, str] = {}
+        # 조회 중인 등록의 {added_date} — URL을 넣은 날이다. 조회가 자정을 넘겨 끝나도 이 날을 쓴다(#719)
+        self._pendingDays: dict[FetchJob, date] = {}
         # 구간 편집 창이 열려 있는 카드 (#309). 다운로드 대상에서 건너뛴다 — 상태
         # (DownloadState)로 만들지 않는다. 엔진과 카드는 이 값을 모른다
         self._editingItem: ContentItem | None = None
@@ -322,6 +330,7 @@ class ContentViewModel(QObject):
         self._relays[worker] = relay
         self._pendingResolutions[worker] = preferred_resolution()
         self._pendingTemplates[worker] = settings.load_setting("fileNameTemplate")
+        self._pendingDays[worker] = added_today()
         if len(self._pendingPlaceholders) == 1:
             self.fetchingChanged.emit(True)
 
@@ -336,6 +345,7 @@ class ContentViewModel(QObject):
         self._relays.pop(worker, None)
         preferred = self._pendingResolutions.pop(worker, None)
         template = self._pendingTemplates.pop(worker, None)
+        added_day = self._pendingDays.pop(worker, None)
         self._emitFetchingDone()
         if placeholder is None:
             return
@@ -367,7 +377,7 @@ class ContentViewModel(QObject):
         )
         item.preferred_resolution = preferred
         # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
-        fill_file_name(item, template or "")
+        fill_file_name(item, template or "", added_day)
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -376,6 +386,7 @@ class ContentViewModel(QObject):
         self._relays.pop(worker, None)
         self._pendingResolutions.pop(worker, None)
         self._pendingTemplates.pop(worker, None)
+        self._pendingDays.pop(worker, None)
         self._emitFetchingDone()
         if placeholder is not None:
             row = self.model.getRow(placeholder)

@@ -13,7 +13,7 @@
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QAbstractButton, QLineEdit, QWidget
+from PySide6.QtWidgets import QAbstractButton, QLineEdit, QScrollArea, QWidget
 
 
 class BlankPressFocus(QObject):
@@ -48,11 +48,18 @@ class BlankPressFocus(QObject):
     def blank_at(self, spot: QPoint) -> bool:
         """창 좌표 한 점이 빈 곳인지 — 초점을 받는 컨트롤도, `controls` 종류도 아니다.
 
-        머리글 · 옵션명이 아닌 글 · 경로 글은 누름에 아무 일도 하지 않으므로 빈 곳이다.
+        머리글 · 옵션명이 아닌 글 · 경로 글은 누름에 아무 일도 하지 않으므로 빈 곳이다. 행을 담는 `QScrollArea`는
+        Qt 기본 초점 정책(`StrongFocus`)이라 초점을 받지만 컨트롤이 아니다 — 목록 안의 글 · 빈 곳도 빈 곳이다
+        (구간 창 행 목록, #719). 목록을 직접 그리는 `QAbstractScrollArea`(`QTextEdit` 등)는 컨트롤로 친다.
         """
         widget = self._dialog.childAt(spot)
         while widget is not None and widget is not self._dialog:
-            if isinstance(widget, self._controls) or widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+            if isinstance(widget, self._controls):
+                return False
+            if (
+                not isinstance(widget, QScrollArea)
+                and widget.focusPolicy() != Qt.FocusPolicy.NoFocus
+            ):
                 return False
             widget = widget.parentWidget()
         return True

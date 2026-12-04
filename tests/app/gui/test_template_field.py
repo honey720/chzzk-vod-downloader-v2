@@ -292,6 +292,30 @@ def test_shift_arrow_back_shrinks_by_the_whole_token(qtbot: QtBot) -> None:
     assert (field.selectedText(), field.cursorPosition()) == ("a", 1)
 
 
+def test_shift_arrow_extends_over_a_whole_emoji(qtbot: QtBot) -> None:
+    """선택을 Shift+→로 넓힐 때 이모지 하나를 통째로 넘어가야 한다.
+
+    "a😀{title}" · 커서 0 · Shift+→ 두 번 -> 선택 "a😀", 커서 3(😀은 UTF-16 두 단위)
+    """
+    field = _field(qtbot, "a😀{title}")
+    field.setCursorPosition(0)
+    _key(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert field.selectedText() == "a", "전제 — 글자 하나를 골랐다"
+    _key(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert (field.selectedText(), field.cursorPosition()) == ("a😀", 3)
+
+
+def test_shift_arrow_back_shrinks_by_a_whole_emoji(qtbot: QtBot) -> None:
+    """선택을 Shift+←로 줄일 때 이모지 하나가 통째로 빠져야 한다.
+
+    "a😀{title}" · 선택 0 → 3("a😀") · Shift+← -> 선택 "a", 커서 1
+    """
+    field = _field(qtbot, "a😀{title}")
+    field.setSelection(0, 3)
+    _key(field, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+    assert (field.selectedText(), field.cursorPosition()) == ("a", 1)
+
+
 def test_double_click_word_inside_a_token_selects_the_token(qtbot: QtBot) -> None:
     """토큰 안 낱말을 선택하면 선택이 토큰 전체로 넓어져야 한다.
 

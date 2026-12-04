@@ -36,6 +36,7 @@ from core.utils.paths import (
 # 설정 창(View)이 쓰는 템플릿 검사 이름은 이 모듈을 거쳐 내보낸다 — View는 core를 직접 부르지 않는다
 __all__ = [
     "AS_IS_TEMPLATE",
+    "added_today",
     "card_file_name",
     "DEFAULT_FILE_NAME_TEMPLATE",
     "MAX_NAME_TEMPLATE",
@@ -67,6 +68,14 @@ _STARTED = (
 )
 
 
+def added_today() -> date:
+    """지금 카드를 추가하면 {added_date}로 적힐 날 — 로컬 오늘이다.
+
+    등록은 조회를 시작할 때 이 값을 받아 두고, 조회가 끝나면 `fill_file_name`에 넘긴다(#719).
+    """
+    return date.today()
+
+
 def name_fields(item: ContentItem, today: date | None = None) -> NameFields:
     """카드에서 템플릿 토큰 값을 꺼낸다 — 모르는 값은 빈 글이다.
 
@@ -79,7 +88,7 @@ def name_fields(item: ContentItem, today: date | None = None) -> NameFields:
     live = _DATE_HEAD.match(str(item.live_open_date or ""))
     return NameFields(
         live_date=live.group(0) if live else "",
-        added_date=(today or date.today()).isoformat(),
+        added_date=(today or added_today()).isoformat(),
         video_id=extract_content_no(item.vod_url)[1] or "",
         channel=_known(item.channel_name),
     )
