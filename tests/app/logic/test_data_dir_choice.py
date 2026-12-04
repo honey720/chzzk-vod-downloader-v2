@@ -4,6 +4,7 @@
 기존 설정 씨앗은 제품 함수 없이 쓴다(tests/support/settings_db.py).
 """
 
+import json
 import logging
 import subprocess
 import sys
@@ -19,24 +20,23 @@ from tests.support.settings_db import (
     read_settings,
     user_version,
     write_config_json,
+    write_rows,
     write_settings,
 )
 
 MARKER_TEXT = "Chzzk VOD Downloader portable build\n"  # 표지 내용 — 판별에 쓰지 않는 설명글
 
-# 원본 DB에 커밋하지 않은 쓰기를 하다 끝나는 프로세스 — 페이지 캐시를 1로 줄여 커밋 전에
+# 원본 DB의 모든 행을 바꾸다 커밋 전에 끝나는 프로세스 — 페이지 캐시를 1로 줄여 커밋 전에
 # DB 파일 본체가 바뀌게 하고, 정리 없이 끝나 되돌려야 할 journal을 남긴다
 CRASHING_WRITER = """
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)
 conn.execute("PRAGMA cache_size = 1")
 conn.execute("BEGIN")
-conn.execute("UPDATE settings SET value = '\\"en_US\\"' WHERE key = 'language'")
-conn.executemany(
-    "INSERT INTO settings VALUES (?, ?)", [(f"filler{n}", "x" * 4000) for n in range(200)]
-)
+conn.execute("UPDATE settings SET value = 'x' || value")
 os._exit(0)
 """
+FILLER_ROWS = 100  # 행이 한 페이지에 다 들지 않게 — 적으면 바뀐 페이지가 캐시에만 남는다
 
 
 @pytest.fixture
@@ -137,19 +137,23 @@ def test_an_existing_database_is_copied_and_the_original_is_kept(
 def test_a_database_left_mid_write_is_copied_as_last_committed(
     folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """원본 DB가 쓰는 중에 끝난 프로세스의 journal을 남겼으면 마지막으로 커밋된 내용이 복사돼야 한다.
+    """원본 DB가 쓰는 중에 끝난 프로세스의 journal을 남겼으면 마지막으로 커밋된 행이 복사돼야 한다.
 
-    원본 {language: ko_KR} 커밋 · 다른 프로세스가 en_US · filler 200행을 커밋 전에 끝남(journal 남음)
-    -> data/ DB {language: ko_KR} · INFO 둘
+    원본 language + filler 100행 커밋 · 다른 프로세스가 모든 값 앞에 x를 붙이다 커밋 전에 끝남(journal 남음)
+    -> data/ DB 행 == 커밋된 행 · INFO 둘
     """
-    _seed_user_settings(monkeypatch, folders[1], {"language": "ko_KR"})
-    source = folders[1] / "cvdv2.db"
-    subprocess.run([sys.executable, "-c", CRASHING_WRITER, str(source)], check=True)
+    monkeypatch.setattr(settings_module, "DATA_DIR", str(folders[1]))
+    filler = {f"filler{n:03}": json.dumps("y" * 3000) for n in range(FILLER_ROWS)}
+    write_rows({"language": json.dumps("ko_KR"), **filler})
+    committed = read_rows()
+    subprocess.run(
+        [sys.executable, "-c", CRASHING_WRITER, settings_module.database_path()], check=True
+    )
     assert (folders[1] / "cvdv2.db-journal").exists()  # 전제: 되돌려야 할 journal이 남았다
     _mark_portable(folders[0])
     chosen, notes = _choose(folders)
     monkeypatch.setattr(settings_module, "DATA_DIR", str(chosen))
-    assert read_settings() == {"language": "ko_KR"}
+    assert read_rows() == committed
     assert [level for level, _ in notes] == [logging.INFO, logging.INFO]
 
 
