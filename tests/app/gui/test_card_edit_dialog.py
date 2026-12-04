@@ -6,6 +6,7 @@
 """
 
 import os
+import threading
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -494,6 +495,63 @@ class TestResolution:
         win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB")
         _pump()
         assert item.unique_reps[1][-1] == "300.00 MB"
+
+    def test_segment_variant_size_does_not_stay_checking(self, qtbot, tmp_path) -> None:
+        """세그먼트 방식(m3u8) 카드는 크기 조회가 끝나면 해상도 드롭다운 크기 칸이 「확인 중...」이 아니어야 한다.
+
+        m3u8 1080p 60fps · 480p 30fps, 카드 등록 직후 편집 창 · 메뉴 열기
+        -> 닫힌 칸 · 메뉴 줄 글에 "Checking..."이 없음, 이름은 ("1080p 60fps", "480p") (#731)
+        """
+        item = _make_item(str(tmp_path), content_type="m3u8")
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        menu = _open_resolution_menu(qtbot, dialog)
+        combo = dialog.resolutionCombo
+
+        def settled() -> bool:
+            texts = [combo.itemText(row) for row in range(combo.count())]
+            details = [ChoiceMenu.detailOf(action) for action in menu.choices()]
+            return not any("Checking..." in text for text in texts + details)
+
+        qtbot.waitUntil(settled, timeout=3000)
+        assert [ChoiceMenu.nameOf(action) for action in menu.choices()] == ["1080p 60fps", "480p"]
+
+    def test_file_variant_shows_size_when_the_lookup_arrives(
+        self, qtbot, tmp_path, monkeypatch
+    ) -> None:
+        """mp4 카드는 크기 조회가 끝나기 전에는 「확인 중...」, 조회가 오면 그 크기여야 한다.
+
+        mp4 1080p · 480p, 조회 응답 content-length = 1 GiB(1073741824) · 문을 연 뒤 도착
+        -> 도착 전 ["1080p 60fps · Checking...", "480p · Checking..."]
+        -> 도착 뒤 ["1080p 60fps · 1.00 GB", "480p · 1.00 GB"] (#731)
+        """
+        gate = threading.Event()
+
+        class _Response:
+            headers = {"content-length": str(1024**3)}
+
+            def raise_for_status(self) -> None:
+                return None
+
+        class _GatedSession:
+            def head(self, *_a: object, **_k: object) -> _Response:
+                assert gate.wait(5), "크기 조회 대역의 문이 열리지 않았다"
+                return _Response()
+
+        monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _GatedSession())
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        combo = dialog.resolutionCombo
+
+        def texts() -> list[str]:
+            return [combo.itemText(row) for row in range(combo.count())]
+
+        assert texts() == ["1080p 60fps · Checking...", "480p · Checking..."]
+        gate.set()
+        qtbot.waitUntil(
+            lambda: texts() == ["1080p 60fps · 1.00 GB", "480p · 1.00 GB"], timeout=3000
+        )
 
     def test_changing_the_resolution_refits_the_sections(
         self, qtbot, tmp_path, monkeypatch
