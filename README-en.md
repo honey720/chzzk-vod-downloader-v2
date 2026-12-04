@@ -12,7 +12,8 @@
 
 > Download Chzzk VODs and clips.
 
-![main](https://github.com/user-attachments/assets/e7873c01-8ecf-46ab-a7ea-5e8be27dd042)  
+![main](docs/images/main-cards-en.png)
+
 ---
 
 ## ✨ Features
@@ -27,7 +28,7 @@
 
 ## 💾 Download
 
-Grab the latest build from the [Releases](https://github.com/honey720/chzzk-vod-downloader-v2/releases) page and pick the file for your OS below (`<version>` is the release tag, e.g. `v2.9.0`).
+Grab the latest build from the [Releases](https://github.com/honey720/chzzk-vod-downloader-v2/releases) page and pick the file for your OS below (`<version>` is the release tag, e.g. `v2.12.0`).
 
 | OS | Support | File to download |
 |---|---|---|
@@ -43,33 +44,33 @@ Grab the latest build from the [Releases](https://github.com/honey720/chzzk-vod-
 
 ## 🚀 How to Use
 
+New to the app? The [user guide](docs/USAGE-en.md) walks through each screen.
+
 1. **Add videos**
-   - Paste a VOD or clip URL and click **Add VOD** (or press Enter) to add it to the queue.
+   - Paste a VOD or clip URL into the URL field and press Enter (or click **＋** (Add) on the right) to add it to the queue.
    - You can also drag a video card straight from the Chzzk page, or drop in a whole list of URLs from a text file.
 
 2. **Pick a quality**
-   - Click a resolution button on the card. If you don't pick one, the highest quality is used.
+   - Click **✎** (Edit) on the card and pick one under **Resolution** in the edit window. If you don't pick one, **Default resolution** in Settings is used (initially Highest).
 
 3. **Sections & save location (optional)**
-   - To download only part of a video, click **Edit sections** on the card and set the sections you want. You can add up to 20, and each one is saved as its own file. Clips don't have this option.
+   - To download only part of a video, click **✂** (Edit sections) on the card and set the sections you want. You can add up to 20, and each one is saved as its own file. Clips don't have this option.
    - Just type digits for a time — they fill in from the right, starting with seconds (`0100` = 1 minute). The frame box next to it takes a frame number.
    - Leave the start or end empty to use the start or end of the video.
-   - Click **Change save location** on the card to change that card's folder. All section files are saved there.
+   - Change that card's folder under **Save location** in the card edit window. All section files are saved there.
    - Sections and the save location can only be changed before the download starts.
 
 4. **Download**
-   - The **Download/Pause** button starts or pauses the queue; **Stop** cancels it.
+   - Click **▷** (Download) at the bottom to start. Click it again while downloading to pause all; **■** (Stop) stops the download.
 
 5. **Settings & cookies**
-   - Age-restricted and members-only videos can only be downloaded with the cookies of an account that can watch them. Register your cookies in **Settings**.
-   - If you change the language, restart the app after applying.
-
-https://github.com/user-attachments/assets/60114a53-3f3e-4ca1-9236-efff05d78d81
+   - Age-restricted and members-only videos can only be downloaded with the cookies of an account that can watch them. Register your cookies on the **Account** tab of **⚙** (Settings).
+   - If you change the language, save and then restart the app.
 
 ---
 
 <details>
-<summary><b>📖 User notes — first launch on macOS · antivirus false positives · disclaimer</b></summary>
+<summary><b>📖 User notes — first launch on macOS · antivirus false positives</b></summary>
 
 #### 🍎 First launch on macOS
 
@@ -90,11 +91,6 @@ Executables built with Nuitka carry no code signature or reputation data, so som
 
 - Every release includes a **VirusTotal full-engine scan link** in the release notes, so you can check for yourself.
 - The builds have been **verified as harmless by BitDefender Labs**.
-
-#### ⚠ Disclaimer
-
-- This is not a stable release yet.
-- The developer is not responsible for any damage arising from the use of this program.
 
 </details>
 
@@ -131,3 +127,13 @@ uv run python CVDv2.py    # run the app
 ## 💡 Feedback
 
 Found a bug or have a suggestion? Please open an [issue](https://github.com/honey720/chzzk-vod-downloader-v2/issues).
+
+---
+
+## ⚖ Disclaimer
+
+- This is not a stable release yet.
+- This is an unofficial tool made by an individual. It is not made, approved or sponsored by NAVER or CHZZK, and it is not affiliated with NAVER or CHZZK.
+- "치지직", "CHZZK", "NAVER" and related names and trademarks belong to their respective owners.
+- Copyright in downloaded videos belongs to their creators and rights holders. Follow the CHZZK Terms of Service and copyright law. Do not re-upload or redistribute downloaded videos without the rights holder's permission. You are responsible for how you use this program.
+- This program is provided "as is", under the disclaimer of warranty in the GPL-3.0 license. See [LICENSE](LICENSE) for details.
