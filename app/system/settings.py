@@ -94,12 +94,28 @@ def _writable_folder(path: str) -> bool:
     return True
 
 
+def _copy_database(source: str, target: str) -> None:
+    """SQLite backup API로 DB를 `target`에 복사한다 (#721 CodeRabbit).
+
+    파일째 복사하면 원본 옆에 롤백이 필요한 journal이 남았거나 onefile이 그 순간 쓰는 중일 때
+    어긋난 복사본이 생긴다. 원본을 보통 연결로 열면 SQLite가 journal을 먼저 되돌리고, 쓰는
+    실행이 있으면 `BUSY_TIMEOUT`까지 기다린 뒤 한 시점의 내용을 옮긴다.
+
+    Raises:
+        sqlite3.Error: 원본이 DB가 아니거나 잠금 대기를 넘김 — 부르는 쪽이 경고로 바꾼다
+    """
+    with contextlib.closing(sqlite3.connect(source, timeout=BUSY_TIMEOUT)) as origin:
+        with contextlib.closing(sqlite3.connect(target)) as copy_conn:
+            origin.backup(copy_conn)
+
+
 def _copy_settings_into(source_dir: str, target_dir: str) -> list[tuple[int, str]]:
     """`target_dir`에 설정 파일이 없으면 `source_dir`의 기존 설정 파일 하나를 복사한다 (#721).
 
     onefile에서 standalone zip으로 옮긴 사용자의 설정(쿠키 · 저장 위치 · 즐겨찾기)을 잇는다.
     원본은 지우지 않는다 — onefile을 다시 띄워도 그 설정은 그대로다. 복사는 `.copying` 이름에
     쓴 뒤 제 이름으로 바꾼다. 실패하면 남은 조각을 지우고 경고만 남긴다 — 앱은 빈 설정으로 뜬다.
+    DB는 파일째가 아니라 SQLite backup API로 복사한다(`_copy_database`).
 
     Returns:
         로그 설정 뒤에 남길 (레벨, 글) 목록 — 이 함수는 로그 설정보다 먼저 불린다.
@@ -113,12 +129,15 @@ def _copy_settings_into(source_dir: str, target_dir: str) -> list[tuple[int, str
         target = os.path.join(target_dir, name)
         partial = target + _COPYING_SUFFIX
         try:
-            shutil.copyfile(source, partial)
+            if name == DATABASE_NAME:
+                _copy_database(source, partial)
+            else:
+                shutil.copyfile(source, partial)
             os.replace(partial, target)
-        except OSError as error:
+        except (OSError, sqlite3.Error) as error:
             with contextlib.suppress(OSError):
                 os.remove(partial)
-            reason = error.strerror or type(error).__name__
+            reason = getattr(error, "strerror", None) or str(error) or type(error).__name__
             return [
                 (
                     logging.WARNING,
@@ -155,17 +174,17 @@ def _default_data_dir() -> str:
     return _choose_data_dir(_executable_dir(), _user_data_dir())[0]
 
 
-#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
-#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다. 표 둘째 값은 폴더를 정하며 생긴 일로,
-#: 로그 설정 뒤 `log_data_dir_notes()`가 남긴다(이 줄은 로그 설정보다 먼저 돈다).
-DATA_DIR, _data_dir_notes = _choose_data_dir(_executable_dir(), _user_data_dir())
-
 #: 코드가 아는 DB 버전(`PRAGMA user_version`의 목표). 단계를 더하면 함께 올린다.
 DATABASE_VERSION = 1
 
 #: 다른 실행이 DB를 쓰는 중일 때 기다리는 최대 시간(초) — 설정 쓰기는 행 몇 개라 순간이다.
 #: 넘기면 `sqlite3.OperationalError`가 호출부로 올라간다(config.json 저장 실패와 같은 자리).
 BUSY_TIMEOUT = 5.0
+
+#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
+#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다. 표 둘째 값은 폴더를 정하며 생긴 일로,
+#: 로그 설정 뒤 `log_data_dir_notes()`가 남긴다(이 줄은 로그 설정보다 먼저 돈다).
+DATA_DIR, _data_dir_notes = _choose_data_dir(_executable_dir(), _user_data_dir())
 
 
 def data_dir() -> str:

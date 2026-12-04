@@ -5,6 +5,8 @@
 """
 
 import logging
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,9 +14,29 @@ import pytest
 import app.system.log_setup as log_setup
 import app.system.settings as settings_module
 import core.utils.logging_setup as core_logging_setup
-from tests.support.settings_db import read_settings, write_config_json, write_settings
+from tests.support.settings_db import (
+    read_rows,
+    read_settings,
+    user_version,
+    write_config_json,
+    write_settings,
+)
 
 MARKER_TEXT = "Chzzk VOD Downloader portable build\n"  # 표지 내용 — 판별에 쓰지 않는 설명글
+
+# 원본 DB에 커밋하지 않은 쓰기를 하다 끝나는 프로세스 — 페이지 캐시를 1로 줄여 커밋 전에
+# DB 파일 본체가 바뀌게 하고, 정리 없이 끝나 되돌려야 할 journal을 남긴다
+CRASHING_WRITER = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("PRAGMA cache_size = 1")
+conn.execute("BEGIN")
+conn.execute("UPDATE settings SET value = '\\"en_US\\"' WHERE key = 'language'")
+conn.executemany(
+    "INSERT INTO settings VALUES (?, ?)", [(f"filler{n}", "x" * 4000) for n in range(200)]
+)
+os._exit(0)
+"""
 
 
 @pytest.fixture
@@ -97,17 +119,53 @@ def test_an_unwritable_app_folder_falls_back_to_the_user_data_folder(
 def test_an_existing_database_is_copied_and_the_original_is_kept(
     folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """data/가 비어 있고 사용자 데이터 폴더에 DB가 있으면 같은 바이트로 복사되고 원본이 남아야 한다.
+    """data/가 비어 있고 사용자 데이터 폴더에 DB가 있으면 같은 행으로 복사되고 원본이 남아야 한다.
 
-    사용자 DB {language: ko_KR} -> data/cvdv2.db 바이트 == 원본 · 원본 있음 · INFO 둘
+    사용자 DB {language: ko_KR} -> data/cvdv2.db 행 == 원본 행 · user_version 1 · 원본 있음 · INFO 둘
     """
     _seed_user_settings(monkeypatch, folders[1], {"language": "ko_KR"})
-    original = folders[1] / "cvdv2.db"
+    original_rows = read_rows()
     _mark_portable(folders[0])
     chosen, notes = _choose(folders)
-    assert (chosen / "cvdv2.db").read_bytes() == original.read_bytes()
-    assert original.exists()
+    monkeypatch.setattr(settings_module, "DATA_DIR", str(chosen))
+    assert read_rows() == original_rows
+    assert user_version() == 1
+    assert (folders[1] / "cvdv2.db").exists()
     assert [level for level, _ in notes] == [logging.INFO, logging.INFO]
+
+
+def test_a_database_left_mid_write_is_copied_as_last_committed(
+    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """원본 DB가 쓰는 중에 끝난 프로세스의 journal을 남겼으면 마지막으로 커밋된 내용이 복사돼야 한다.
+
+    원본 {language: ko_KR} 커밋 · 다른 프로세스가 en_US · filler 200행을 커밋 전에 끝남(journal 남음)
+    -> data/ DB {language: ko_KR} · INFO 둘
+    """
+    _seed_user_settings(monkeypatch, folders[1], {"language": "ko_KR"})
+    source = folders[1] / "cvdv2.db"
+    subprocess.run([sys.executable, "-c", CRASHING_WRITER, str(source)], check=True)
+    assert (folders[1] / "cvdv2.db-journal").exists()  # 전제: 되돌려야 할 journal이 남았다
+    _mark_portable(folders[0])
+    chosen, notes = _choose(folders)
+    monkeypatch.setattr(settings_module, "DATA_DIR", str(chosen))
+    assert read_settings() == {"language": "ko_KR"}
+    assert [level for level, _ in notes] == [logging.INFO, logging.INFO]
+
+
+def test_a_source_that_is_not_a_database_is_not_copied(
+    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """사용자 데이터 폴더의 cvdv2.db가 DB가 아니면 복사하지 않고 경고를 남겨야 한다.
+
+    사용자 cvdv2.db = 글자 파일 -> data/ 비어 있음 · 마지막 글 WARNING
+    """
+    folders[1].mkdir(parents=True)
+    (folders[1] / "cvdv2.db").write_bytes(b"not a database" * 100)  # SQLite 머리가 없는 파일
+    _mark_portable(folders[0])
+    chosen, notes = _choose(folders)
+    assert list(chosen.iterdir()) == []
+    assert notes[-1][0] == logging.WARNING
 
 
 def test_the_copied_database_opens_with_the_old_settings(
@@ -174,20 +232,26 @@ def test_settings_already_in_data_are_not_overwritten(
     assert [level for level, _ in notes] == [logging.INFO]
 
 
+@pytest.mark.parametrize("source", ["cvdv2.db", "config.json"])
 def test_a_failed_copy_leaves_no_file_and_starts_empty(
-    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     """복사가 중간에 실패하면 data/에 파일 조각이 남지 않고 경고가 남고 설정은 기본값으로 열려야 한다.
 
-    copyfile이 조각을 쓴 뒤 OSError -> data/ 비어 있음 · 마지막 글 WARNING · 연 뒤 data/ DB에 행 없음
+    DB · config.json 복사가 조각을 쓴 뒤 실패 -> data/ 비어 있음 · 마지막 글 WARNING · 연 뒤 data/ DB에 행 없음
     """
-    _seed_user_settings(monkeypatch, folders[1], {"language": "ko_KR"})
+    if source == "cvdv2.db":
+        _seed_user_settings(monkeypatch, folders[1], {"language": "ko_KR"})
+    else:
+        monkeypatch.setattr(settings_module, "DATA_DIR", str(folders[1]))
+        write_config_json({"language": "ko_KR"})
     _mark_portable(folders[0])
 
     def broken_copy(source: str, target: str) -> None:
         Path(target).write_bytes(b"half")
         raise OSError(28, "No space left on device")
 
+    monkeypatch.setattr(settings_module, "_copy_database", broken_copy)
     monkeypatch.setattr(settings_module.shutil, "copyfile", broken_copy)
     chosen, notes = _choose(folders)
     assert list(chosen.iterdir()) == []
