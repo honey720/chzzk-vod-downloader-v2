@@ -582,6 +582,50 @@ def test_pressing_a_blank_spot_clears_the_focus(qtbot, tmp_path, basis) -> None:
     assert dialog.focusWidget() is None
 
 
+def _row_number(dialog: SectionEditDialog) -> QWidget:
+    """첫 행의 번호 글 — 행 목록(스크롤 영역) 안의 글이다."""
+    return dialog._rows[0].numberLabel
+
+
+def _list_blank(dialog: SectionEditDialog) -> QWidget:
+    """행 목록의 마지막 행 아래 빈 자리 — 행을 담는 위젯 자신이다."""
+    return dialog._rowContainer
+
+
+@pytest.mark.parametrize("target", [_row_number, _list_blank], ids=["number", "list-blank"])
+def test_pressing_a_blank_spot_in_the_row_list_clears_the_focus(
+    qtbot: QtBot,
+    tmp_path: Path,
+    basis: object,  # noqa: F811
+    target: object,
+) -> None:
+    """행 목록 안의 글 · 빈 곳을 누르면 창의 초점 위젯이 없어야 한다.
+
+    행 A · B, A의 시작 시분초 칸 초점 · 첫 행 번호 글 가운데 / 마지막 행 아래 빈 자리 누름
+    -> focusWidget() None
+    """
+    dialog = _editor(qtbot, tmp_path, basis, [A, B])
+    assert QTest.qWaitForWindowActive(dialog), "전제: 구간 창이 활성이다"
+    dialog._rows[0].startEdit.clockEdit.setFocus()
+    _pump()
+    assert dialog.focusWidget() is dialog._rows[0].startEdit.clockEdit, "전제"
+    widget = target(dialog)
+    if widget is dialog._rowContainer:
+        last = dialog._rows[-1]
+        below = last.geometry().bottom() + (widget.height() - last.geometry().bottom()) // 2
+        local = QPoint(widget.width() // 2, below)
+    else:
+        local = widget.rect().center()
+    spot = widget.mapTo(dialog, local)
+    assert dialog.childAt(spot) is widget, "전제: 누를 자리에 그 위젯이 있다"
+    assert widget.focusPolicy() == Qt.FocusPolicy.NoFocus, "전제: 누를 위젯은 초점을 받지 않는다"
+    QTest.mouseClick(
+        dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot
+    )
+    _pump()
+    assert dialog.focusWidget() is None
+
+
 def test_enter_in_a_field_moves_on_and_does_not_close(qtbot, tmp_path, basis) -> None:  # noqa: F811
     """시각 칸에서 친 Enter는 창을 닫지 않고 다음 시각의 시분초 칸으로 가야 한다.
 

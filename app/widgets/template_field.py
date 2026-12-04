@@ -21,7 +21,7 @@
 import re
 from collections.abc import Iterable
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTextBoundaryFinder, QTimer
 from PySide6.QtGui import QColor, QFocusEvent, QInputMethodEvent, QKeyEvent, QTextCharFormat
 from PySide6.QtWidgets import QWidget
 
@@ -213,7 +213,8 @@ class TemplateField(TextField):
         """Shift+화살표로 선택의 커서 쪽 끝을 한 칸 옮긴다 — 토큰 안으로 들어가면 가던 쪽 끝까지 간다.
 
         선택 넓힘(`_snapSelection`)은 두 끝을 토큰 밖으로 넓히므로, 반대 방향 키로 줄인 선택이 다시 토큰 전체로
-        돌아가 해제할 수 없었다. 커서 쪽 끝은 여기서 가던 쪽으로 맞춘다(#648).
+        돌아가 해제할 수 없었다. 커서 쪽 끝은 여기서 가던 쪽으로 맞춘다(#648). 한 칸은 글자 하나(grapheme)다 —
+        UTF-16 한 단위씩 옮기면 이모지 같은 보조 평면 문자의 절반만 선택된다(#719).
 
         Args:
             step: -1(왼쪽) 또는 1(오른쪽)
@@ -222,7 +223,7 @@ class TemplateField(TextField):
         end = start + _units(self.selectedText())
         cursor = self.cursorPosition()
         anchor = end if cursor == start else start
-        target = min(max(cursor + step, 0), _units(self.text()))
+        target = self._nextBoundary(cursor, step)
         span = self._spanAround(target)
         if span is not None:
             target = span[1] if step > 0 else span[0]
@@ -232,6 +233,13 @@ class TemplateField(TextField):
         finally:
             self._snapping = False
         self._lastCursor = self.cursorPosition()
+
+    def _nextBoundary(self, position: int, step: int) -> int:
+        """그 자리에서 step 쪽으로 한 글자(grapheme) 옮긴 자리 — 끝이면 그 자리 그대로다."""
+        finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Grapheme, self.text())
+        finder.setPosition(position)
+        found = finder.toNextBoundary() if step > 0 else finder.toPreviousBoundary()
+        return position if found < 0 else found
 
     # ---- 실행 취소 ----
 

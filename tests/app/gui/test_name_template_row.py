@@ -28,6 +28,7 @@ from tests.app.gui.card_helpers import bubble_text_for, send_enter
 from tests.app.gui.test_card_edit_dialog import _open as _open_edit
 from tests.app.gui.test_card_edit_dialog import _pick as _pick_edit
 from tests.app.gui.test_download_tab import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    CARD_WAIT_MS,
     _drop_windows,
     _in_settings,
     _production_style,
@@ -970,6 +971,30 @@ def test_added_date_stays_when_the_download_starts_on_a_later_day(
     win.contentManager.onDownload(item)
     _pump()
     assert os.path.basename(started[0].output_path) == "제목 2026-12-01.mp4"
+
+
+@pytest.mark.usefixtures("fetch_streams")
+def test_added_date_is_the_day_the_fetch_started(
+    qtbot: QtBot,
+    open_window: Callable[[], VodDownloader],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """조회가 다음 날 끝나도 {added_date}는 URL을 넣어 카드를 추가한 날이어야 한다 (#719).
+
+    "{title} {added_date}", 12-01에 가져오기를 누르고 조회 결과가 오기 전에 12-03으로 넘김
+    -> 이름 "제목 2026-12-01"
+    """
+    write_settings({"fileNameTemplate": "{title} {added_date}"})
+    win = open_window()
+    monkeypatch.setattr("app.viewmodels.name_template.date", _Day)
+    monkeypatch.setattr(_Day, "current", ADDED)
+    win.urlInput.setText("https://chzzk.naver.com/video/1")
+    win.fetchButton.click()
+    # 조회 결과는 큐 연결 시그널로 오므로 이벤트 루프를 돌리기 전에 날을 넘기면 자정을 넘긴 조회다
+    monkeypatch.setattr(_Day, "current", LATER)
+    win.contentManager.threadpool.waitForDone(CARD_WAIT_MS)
+    qtbot.waitUntil(lambda: not win.contentManager.isFetching(), timeout=CARD_WAIT_MS)
+    assert win.contentManager.model.itemAt(0).file_name == "제목 2026-12-01"
 
 
 @pytest.mark.usefixtures("fetch_streams")
