@@ -5,6 +5,7 @@
 동작(호버 면 `menuHover`, 고른 항목 ✓ + 굵은 글)이다.
 """
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QStyle, QStyleOptionComboBox, QWidget
@@ -116,11 +117,11 @@ class ChoiceCombo(QComboBox):
     def hidePopup(self) -> None:
         """열린 메뉴를 닫는다.
 
-        창을 부수는 동안 Qt가 부르면 파이썬 속성이 먼저 사라져 `menuWidget`이 없을 수 있다 — 그때는 할 일이
-        없다(macOS 실제 화면, #710).
+        창을 부수는 동안 Qt가 부르면 파이썬 속성이 먼저 사라졌거나(macOS 실제 화면) 메뉴 C++ 객체가 먼저
+        파괴됐을 수 있다(본 창 파괴 — CI) — 그때는 닫을 메뉴가 없다(#710).
         """
         menu = getattr(self, "menuWidget", None)
-        if menu is not None:
+        if menu is not None and shiboken6.isValid(menu):
             menu.close()
 
     def isPopupVisible(self) -> bool:
