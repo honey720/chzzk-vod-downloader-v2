@@ -199,6 +199,27 @@ def test_touchpad_pixels_during_a_slide_to_the_end_stop_the_slide_and_move_from_
     assert bar.value() == before + 7
 
 
+def test_a_notch_past_the_end_target_keeps_the_slide_to_the_end(
+    opened: Opener, animation_ms: Callable[[int], None], qtbot: QtBot
+) -> None:
+    """맨 끝으로 굴러가는 중에 아래로 한 칸 더 오면 굴리기와 목표가 그대로여야 한다(#725 리뷰).
+
+    애니메이션 5000ms · 다운로드 탭 · 아래로 50칸 -> 목표 맨 끝 · 값 < 맨 끝, 아래로 1칸 -> 굴리는 중 ·
+    목표 맨 끝
+    """
+    animation_ms(LONG_ANIMATION_MS)
+    dialog = _tall_download_page(opened)
+    page = _page(dialog, "download")
+    bar = page.verticalScrollBar()
+    _page_wheel(dialog, "download", -50 * NOTCH)
+    qtbot.waitUntil(lambda: bar.value() > 0, timeout=SETTLE_MS)
+    assert page.scroller.isAnimating() and page.scroller.target() == bar.maximum(), "전제"
+    assert bar.value() < bar.maximum(), "전제 — 지금 자리는 아직 맨 끝이 아니다"
+    _page_wheel(dialog, "download", -NOTCH)
+    assert page.scroller.isAnimating()
+    assert page.scroller.target() == bar.maximum()
+
+
 def test_a_high_resolution_wheel_moves_its_share_of_an_option_row(
     opened: Opener, animation_ms: Callable[[int], None]
 ) -> None:
@@ -309,6 +330,47 @@ def test_one_notch_in_the_section_list_moves_one_section_row(
     assert bar.value() == pitch
     _wheel(dialog, viewport, QPoint(2, viewport.height() // 2), -NOTCH)
     assert bar.value() == 2 * pitch
+
+
+def test_tab_from_a_hidden_row_during_a_wheel_slide_stops_the_slide_and_shows_the_next_field(
+    qtbot: QtBot,
+    tmp_path: Path,
+    basis: type,
+    animation_ms: Callable[[int], None],
+) -> None:
+    """구간 목록을 휠로 굴리는 중에 가려진 첫 행에서 Tab을 누르면 굴리기가 멈추고 다음 칸이 보여야 한다(#725 리뷰).
+
+    애니메이션 5000ms · 행 12 · 첫 행 시작 칸 초점 · 아래로 6칸 -> 첫 행이 가려진 굴리는 중, Tab -> 굴리지 않음 ·
+    초점 칸이 뷰포트 안 · 그 뒤 값 그대로
+    """
+    animation_ms(LONG_ANIMATION_MS)
+    dialog: SectionEditDialog = _editor(qtbot, tmp_path, basis, [])
+    while len(dialog._rows) < SECTION_ROWS:
+        dialog.addButton.click()
+        _pump()
+    area = dialog.scrollArea
+    bar = area.verticalScrollBar()
+    viewport = area.viewport()
+    first = dialog._rows[0].startEdit.clockEdit
+    bar.setValue(0)
+    first.setFocus(Qt.FocusReason.TabFocusReason)
+    qtbot.waitUntil(first.hasFocus, timeout=SETTLE_MS)
+    _wheel(dialog, viewport, QPoint(2, viewport.height() // 2), -6 * NOTCH)
+    bottom = first.mapTo(dialog._rowContainer, QPoint(0, first.height())).y()
+    qtbot.waitUntil(lambda: bar.value() >= bottom, timeout=LONG_ANIMATION_MS)
+    assert dialog.rowScroller.isAnimating(), "전제 — 굴리는 중"
+    QTest.keyClick(first, Qt.Key.Key_Tab)
+    _pump()
+    focused = QApplication.focusWidget()
+    assert (
+        focused is not None and focused is not first and dialog._rowContainer.isAncestorOf(focused)
+    )
+    assert not dialog.rowScroller.isAnimating()
+    top = focused.mapTo(dialog._rowContainer, QPoint(0, 0)).y()
+    assert bar.value() <= top and top + focused.height() <= bar.value() + viewport.height()
+    shown_at = bar.value()
+    qtbot.wait(ANIMATION_MS)
+    assert bar.value() == shown_at
 
 
 # ================================================================ 카드 목록

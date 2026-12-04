@@ -517,6 +517,23 @@ class _RowList(QWidget):
         painter.end()
 
 
+class _RowScrollArea(QScrollArea):
+    """구간 목록의 스크롤 영역 — Tab으로 초점을 옮기기 전에 휠 굴리기를 멈춘다(#725 리뷰).
+
+    Qt 스크롤 영역은 Tab으로 옮긴 초점 위젯을 `ensureWidgetVisible`로 보인다. 휠로 굴리는 중이면 다음
+    애니메이션 걸음이 그 자리를 덮어 초점 칸이 다시 가려진다.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.scroller: StepScroller | None = None  # 멈출 휠 굴리기 — 창이 만든 뒤 넣는다
+
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        if self.scroller is not None:
+            self.scroller.stop()
+        return super().focusNextPrevChild(forward)
+
+
 class SectionEditDialog(QDialog):
     """구간 편집 창. 뷰모델의 상태를 그리고 입력을 뷰모델에 넘긴다."""
 
@@ -604,7 +621,7 @@ class SectionEditDialog(QDialog):
         self.headerLabel.setObjectName("sectionHeaderLabel")
         layout.addWidget(self.headerLabel)
 
-        self.scrollArea = QScrollArea(self)
+        self.scrollArea = _RowScrollArea(self)
         self.scrollArea.setObjectName("sectionScrollArea")
         self.scrollArea.setWidgetResizable(True)
         self.scrollArea.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -623,6 +640,7 @@ class SectionEditDialog(QDialog):
             animate=lambda: card_display.current().animations,
             snap=False,
         )
+        self.scrollArea.scroller = self.rowScroller
         # 세로 스크롤바는 필요할 때만 보이고, 보이는 동안은 행 컨테이너의 오른쪽 여백 안에
         # 들어간다 — 바가 생기고 사라져도 행의 폭과 칸의 자리가 같다(메인 카드 목록과 같은
         # 방식). 여백이 바보다 좁으면 모자란 만큼 행이 좁아지므로 바의 폭 이상으로 둔다

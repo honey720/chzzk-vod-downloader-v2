@@ -198,9 +198,14 @@ class StepScroller(QObject):
         # 가던 목표로 보면 맨 끝으로 굴러가는 중에 온 같은 방향 손가락 입력이 남은 거리가 있어도 버려진다
         start = bar.value() if by_pixels and not self._snap else target
         # 휠을 위로(+) 굴리면 위치가 줄어든다 — 그 방향의 끝이면 부모에 넘긴다
-        if (amount > 0 and start <= bar.minimum()) or (amount < 0 and start >= bar.maximum()):
+        if self._atEnd(start, amount):
             self._rest = 0
-            event.ignore()
+            # 가던 목표만 끝이면 받고 굴리기를 그대로 둔다 — 넘기면 스크롤바의 기본 처리가 굴리기를 멈추고
+            # 지금 자리에서 Qt 거리만큼 움직인다(#725 리뷰)
+            if self._atEnd(bar.value(), amount):
+                event.ignore()
+            else:
+                event.accept()
             return
         if not self._snap:
             self._glide(amount, by_pixels)
@@ -213,6 +218,11 @@ class StepScroller(QObject):
         if steps:
             self.scrollTo(self._place(self._index(target) - steps))
         event.accept()
+
+    def _atEnd(self, value: int, amount: int) -> bool:
+        """value가 휠 amount 방향의 끝인지 — 위로(+)면 맨 위, 아래로(−)면 맨 끝."""
+        bar = self._bar()
+        return (amount > 0 and value <= bar.minimum()) or (amount < 0 and value >= bar.maximum())
 
     def _glide(self, amount: int, by_pixels: bool) -> None:
         """칸 경계에 맞추지 않는 영역의 휠 — pixelDelta는 바로 따라가고 angleDelta는 비율만큼 미끄러진다.
