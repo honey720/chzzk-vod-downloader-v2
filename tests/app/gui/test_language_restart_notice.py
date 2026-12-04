@@ -6,7 +6,7 @@
 from collections.abc import Callable, Iterator
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt, QTranslator
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QTranslator
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialogButtonBox, QWidget
 from pytestqt.qtbot import QtBot
@@ -15,6 +15,11 @@ import CVDv2 as main_module
 from app.views.dialog import ATTACHED_GAP, COLUMN_GAP, SettingDialog
 import app.views.mainWindow as main_window_module
 from app.views.mainWindow import VodDownloader
+from tests.app.gui.error_tip_helpers import (
+    PressCounter,
+    bubble_point_over,
+    click_window_at_global,
+)
 from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     make_window,
     opened,
@@ -28,6 +33,7 @@ NOTICE_EN = "The language changes after you restart the app."  # 본 창 알림 
 RESTART_WORDS = ("restart", "다시 시작")  # 다시 시작 버튼이 있다면 글에 들 낱말
 FOCUS_WAIT_MS = 3000  # 창 활성 · 초점을 기다리는 한도(ms)
 SHORT_NOTICE_MS = 200  # 테스트에서 알림이 저절로 닫히는 시간(ms) — 5초를 기다리지 않는다
+POPUP_GUARD_MS = 300  # 잘못 열린 메뉴를 닫는 때(ms) — 메뉴가 실행 루프를 막아 테스트가 멈추지 않게
 
 
 @pytest.fixture
@@ -300,6 +306,82 @@ def test_pressed_away_notice_does_not_come_back_on_focus(
     qtbot.waitUntil(window.settingsButton.hasFocus, timeout=FOCUS_WAIT_MS)
     QApplication.processEvents()
     assert not window.languageNotice.isShowing()
+
+
+def _close_popup_later() -> None:
+    """잘못 열린 팝업(메뉴)을 잠시 뒤 닫는다 — 열렸는지는 테스트가 따로 센다."""
+
+    def close() -> None:
+        popup = QApplication.activePopupWidget()
+        if popup is not None:
+            popup.close()
+
+    QTimer.singleShot(POPUP_GUARD_MS, close)
+
+
+def _notice_over_save_location(window: VodDownloader) -> QPoint:
+    """언어를 바꿔 저장해 알림을 띄우고, 알림과 저장 위치 드롭다운이 겹친 자리(전역)를 돌려준다.
+
+    창을 최소폭으로 둔다 — 알림이 드롭다운 위에 겹치는지가 창 폭에 달리지 않게(#713).
+    """
+    window.resize(window.minimumWidth(), window.height())
+    QApplication.processEvents()
+    assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
+
+    def act(dialog: SettingDialog) -> None:
+        _pick_other_language(dialog)
+        _save(dialog)
+
+    _in_settings(window, act)
+    assert window.languageNotice.isShowing(), "전제: 알림이 떴다"
+    return bubble_point_over(window.languageNotice, window.saveLocationButton)
+
+
+def test_pressing_the_notice_over_the_save_location_dropdown_closes_only_the_notice(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+) -> None:
+    """저장 위치 드롭다운 위에 뜬 언어 알림을 누르면 알림만 닫히고 드롭다운은 눌리지 않아야 한다.
+
+    language en_US · 창 최소폭 → 다른 언어 저장 → 알림과 드롭다운이 겹친 자리를 창(QWindow)에 합성 누름
+    -> 알림 안 보임 · 글 없음, 드롭다운 누름 0 · 메뉴 aboutToShow 0 · 드롭다운 글 그대로
+    """
+    write_settings({"language": "en_US"})
+    window = make_window()
+    point = _notice_over_save_location(window)
+    drop = window.saveLocationButton
+    before = drop.fullText()
+    shown: list[bool] = []
+    drop.menuWidget.aboutToShow.connect(lambda: shown.append(True))
+    presses = PressCounter(drop)
+    _close_popup_later()
+    click_window_at_global(window, point)
+    assert not window.languageNotice.isShowing()
+    assert not window.languageNotice.hasError()
+    assert presses.events == 0
+    assert shown == []
+    assert drop.fullText() == before
+
+
+def test_notice_closed_by_its_timeout_lets_the_press_reach_the_dropdown(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """누르지 않은 언어 알림은 정한 시간 뒤 저절로 닫히고, 그 뒤 같은 자리 누름은 저장 위치 드롭다운에 가야 한다.
+
+    LANGUAGE_NOTICE_MS = 200, language en_US · 창 최소폭 → 다른 언어 저장 → 알림 창이 숨을 때까지 조건 대기
+    → 겹쳤던 자리를 창(QWindow)에 합성 누름 -> 드롭다운 누름 1
+    """
+    monkeypatch.setattr(main_window_module, "LANGUAGE_NOTICE_MS", SHORT_NOTICE_MS)
+    write_settings({"language": "en_US"})
+    window = make_window()
+    point = _notice_over_save_location(window)
+    bubble = window.languageNotice.bubble()
+    qtbot.waitUntil(lambda: not bubble.isVisible(), timeout=FOCUS_WAIT_MS)
+    presses = PressCounter(window.saveLocationButton)
+    _close_popup_later()
+    click_window_at_global(window, point)
+    assert presses.count == 1
 
 
 def test_no_restart_button_in_the_dialog_or_after_saving(
