@@ -157,6 +157,8 @@ def set_language(app_config, translator) -> list[QTranslator]:
 
 
 if __name__ == "__main__":
+    # standalone 폴더에 쓸 수 없으면 로그를 만들기 전에 안내하고 끝낸다 (#721)
+    settings.stop_if_data_dir_unwritable()
     # 공통 로깅 설정 (콘솔 + logs/ 회전 파일)
     setup_logging()
     # 충돌 순간의 스택 · 처리되지 않은 예외를 로그 폴더에 남긴다 (#427) — 앱 로그 설정 뒤에 건다

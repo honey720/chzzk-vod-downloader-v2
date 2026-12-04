@@ -26,13 +26,13 @@ import logging
 import math
 import os
 import platform
-import shutil
 import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from app.system import platform_adapter
 from core.utils.paths import name_template_problem
 
 logger = logging.getLogger(__name__)
@@ -50,19 +50,15 @@ PORTABLE_MARKER = "portable.txt"
 #: standalone의 데이터 폴더 이름 — 실행 파일 폴더 아래에 둔다(#721).
 PORTABLE_DATA_NAME = "data"
 
-#: standalone `data/`로 복사해 오는 기존 설정 파일 — 앞의 것이 있으면 그것 하나만(#721).
-#: `config.json`은 2.12.0 전 버전의 설정이다 — 복사본은 첫 열기에서 DB로 가져오고 지운다.
-CARRIED_SETTINGS_FILES = (DATABASE_NAME, "config.json")
-
-#: 복사 중인 파일에 붙이는 꼬리 — 다 쓴 뒤 제 이름으로 바꾼다(반쯤 쓴 DB를 열지 않게).
-_COPYING_SUFFIX = ".copying"
+#: standalone 폴더에 쓸 수 없을 때 끝내는 종료 코드.
+UNWRITABLE_EXIT_CODE = 1
 
 
 def _user_data_dir() -> str:
     """OS 사용자 데이터 위치 아래의 앱 폴더 — 표지가 없는 실행의 데이터 폴더다.
 
-    소스 실행 · onefile · macOS `.app` · Linux 실행 파일이 여기를 쓴다. standalone이라도
-    실행 파일 폴더에 쓸 수 없으면 여기로 돌아온다(#721).
+    소스 실행 · onefile · macOS `.app` · Linux 실행 파일이 여기를 쓴다. standalone은 이 폴더를
+    쓰지 않는다(#721).
     """
     if platform.system() == "Windows":
         return os.path.join(os.getenv("APPDATA"), APP_NAME)
@@ -83,95 +79,52 @@ def _writable_folder(path: str) -> bool:
     """폴더를 만들고 임시 파일을 하나 써 본다 — 쓸 수 있으면 True.
 
     `os.access`는 Windows에서 읽기 전용 속성만 보고 폴더 권한(Program Files)을 보지 않으므로
-    실제로 써 본다. 폴더는 만든 채로 둔다 — 쓸 수 있으면 곧 그 안에 DB와 로그가 생긴다.
+    실제로 써 본다. 쓸 수 있으면 폴더를 만든 채로 둔다 — 곧 그 안에 DB와 로그가 생긴다.
+    쓸 수 없으면 이 함수가 만든 폴더는 지운다 — 앱은 뜨지 않으므로 빈 폴더만 남는다.
     """
+    existed = os.path.isdir(path)
     try:
         os.makedirs(path, exist_ok=True)
         with tempfile.TemporaryFile(dir=path):
             pass
     except OSError:
+        if not existed:
+            with contextlib.suppress(OSError):
+                os.rmdir(path)
         return False
     return True
 
 
-def _copy_database(source: str, target: str) -> None:
-    """SQLite backup API로 DB를 `target`에 복사한다 (#721 CodeRabbit).
+@dataclass(frozen=True)
+class DataDirChoice:
+    """앱 데이터 폴더를 정한 결과 (#721)."""
 
-    파일째 복사하면 원본 옆에 롤백이 필요한 journal이 남았거나 onefile이 그 순간 쓰는 중일 때
-    어긋난 복사본이 생긴다. 원본을 보통 연결로 열면 SQLite가 journal을 먼저 되돌리고, 쓰는
-    실행이 있으면 `BUSY_TIMEOUT`까지 기다린 뒤 한 시점의 내용을 옮긴다.
-
-    Raises:
-        sqlite3.Error: 원본이 DB가 아니거나 잠금 대기를 넘김 — 부르는 쪽이 경고로 바꾼다
-    """
-    with contextlib.closing(sqlite3.connect(source, timeout=BUSY_TIMEOUT)) as origin:
-        with contextlib.closing(sqlite3.connect(target)) as copy_conn:
-            origin.backup(copy_conn)
+    path: str  # 설정 DB와 `logs/`를 두는 폴더
+    portable: bool  # 표지가 있는 standalone 실행인가
+    writable: bool  # 그 폴더에 쓸 수 있는가 — 거짓이면 앱을 띄우지 않는다
 
 
-def _copy_settings_into(source_dir: str, target_dir: str) -> list[tuple[int, str]]:
-    """`target_dir`에 설정 파일이 없으면 `source_dir`의 기존 설정 파일 하나를 복사한다 (#721).
-
-    onefile에서 standalone zip으로 옮긴 사용자의 설정(쿠키 · 저장 위치 · 즐겨찾기)을 잇는다.
-    원본은 지우지 않는다 — onefile을 다시 띄워도 그 설정은 그대로다. 복사는 `.copying` 이름에
-    쓴 뒤 제 이름으로 바꾼다. 실패하면 남은 조각을 지우고 경고만 남긴다 — 앱은 빈 설정으로 뜬다.
-    DB는 파일째가 아니라 SQLite backup API로 복사한다(`_copy_database`).
-
-    Returns:
-        로그 설정 뒤에 남길 (레벨, 글) 목록 — 이 함수는 로그 설정보다 먼저 불린다.
-    """
-    if any(os.path.exists(os.path.join(target_dir, name)) for name in CARRIED_SETTINGS_FILES):
-        return []
-    for name in CARRIED_SETTINGS_FILES:
-        source = os.path.join(source_dir, name)
-        if not os.path.isfile(source):
-            continue
-        target = os.path.join(target_dir, name)
-        partial = target + _COPYING_SUFFIX
-        try:
-            if name == DATABASE_NAME:
-                _copy_database(source, partial)
-            else:
-                shutil.copyfile(source, partial)
-            os.replace(partial, target)
-        except (OSError, sqlite3.Error) as error:
-            with contextlib.suppress(OSError):
-                os.remove(partial)
-            reason = getattr(error, "strerror", None) or str(error) or type(error).__name__
-            return [
-                (
-                    logging.WARNING,
-                    f"Could not copy {name} from the user data folder ({reason}) "
-                    "— starting with empty settings",
-                )
-            ]
-        return [(logging.INFO, f"Copied {name} from the user data folder")]
-    return []
-
-
-def _choose_data_dir(executable_dir: str, user_data_dir: str) -> tuple[str, list[tuple[int, str]]]:
+def _choose_data_dir(executable_dir: str, user_data_dir: Callable[[], str]) -> DataDirChoice:
     """앱 데이터 폴더를 정한다 — 설정 DB와 `logs/`를 두는 곳을 정하는 유일한 자리다 (#721).
 
     실행 파일 옆에 표지(`portable.txt`)가 있으면 standalone zip이다 — 실행 파일 폴더 아래
-    `data/`를 쓰고, 처음이면 사용자 데이터 폴더의 기존 설정을 복사해 온다. 그 폴더에 쓸 수
-    없으면(Program Files 등) 사용자 데이터 폴더를 쓴다. 표지가 없으면 사용자 데이터 폴더다.
+    `data/`만 쓴다. onefile판 설정과 섞이지 않게 사용자 데이터 폴더는 경로도 구하지 않고,
+    거기서 설정을 복사해 오지도 않는다. `data/`에 쓸 수 없어도(Program Files 등) 사용자 데이터
+    폴더로 대신하지 않는다 — `stop_if_data_dir_unwritable()`이 안내하고 앱을 끝낸다.
+    표지가 없으면 사용자 데이터 폴더다.
 
-    Returns:
-        (데이터 폴더, 로그 설정 뒤에 남길 (레벨, 글) 목록)
+    Args:
+        user_data_dir: 사용자 데이터 폴더를 구하는 함수 — 표지가 없을 때만 부른다
     """
     if not os.path.isfile(os.path.join(executable_dir, PORTABLE_MARKER)):
-        return user_data_dir, []
+        return DataDirChoice(user_data_dir(), portable=False, writable=True)
     portable_dir = os.path.join(executable_dir, PORTABLE_DATA_NAME)
-    if not _writable_folder(portable_dir):
-        note = "The app folder is not writable — settings and logs stay in the user data folder"
-        return user_data_dir, [(logging.WARNING, note)]
-    notes = [(logging.INFO, "Settings and logs are kept in the app folder's data/")]
-    return portable_dir, notes + _copy_settings_into(user_data_dir, portable_dir)
+    return DataDirChoice(portable_dir, portable=True, writable=_writable_folder(portable_dir))
 
 
 def _default_data_dir() -> str:
     """이 실행의 앱 데이터 폴더 — `_choose_data_dir`에 실제 실행 파일 폴더를 넣은 결과다."""
-    return _choose_data_dir(_executable_dir(), _user_data_dir())[0]
+    return _choose_data_dir(_executable_dir(), _user_data_dir).path
 
 
 #: 코드가 아는 DB 버전(`PRAGMA user_version`의 목표). 단계를 더하면 함께 올린다.
@@ -181,10 +134,15 @@ DATABASE_VERSION = 1
 #: 넘기면 `sqlite3.OperationalError`가 호출부로 올라간다(config.json 저장 실패와 같은 자리).
 BUSY_TIMEOUT = 5.0
 
+#: 이 실행의 앱 데이터 폴더를 정한 결과 — 모듈을 불러올 때 한 번 정한다(로그 설정보다 먼저).
+_data_dir_choice = _choose_data_dir(_executable_dir(), _user_data_dir)
+
 #: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
-#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다. 표 둘째 값은 폴더를 정하며 생긴 일로,
-#: 로그 설정 뒤 `log_data_dir_notes()`가 남긴다(이 줄은 로그 설정보다 먼저 돈다).
-DATA_DIR, _data_dir_notes = _choose_data_dir(_executable_dir(), _user_data_dir())
+#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다.
+DATA_DIR = _data_dir_choice.path
+
+#: 로그 설정 뒤 남길 글이 아직 있는가 — `log_data_dir_notes()`가 한 번 남기고 끈다.
+_data_dir_note_pending = _data_dir_choice.portable
 
 
 def data_dir() -> str:
@@ -202,15 +160,46 @@ def logs_dir() -> str:
     return os.path.join(DATA_DIR, "logs")
 
 
+def unwritable_data_dir_message(path: str) -> str:
+    """standalone 폴더에 쓸 수 없을 때 보일 안내 글 — 한국어 · 영어 두 줄과 폴더 경로.
+
+    이때는 설정 DB를 열 수 없어 앱 언어 설정을 모르므로 두 언어를 함께 쓴다(#721).
+    """
+    return (
+        "이 폴더에 쓸 수 없습니다 — 쓸 수 있는 곳에 풀어 실행해 주세요.\n"
+        "This folder is not writable — extract the app to a writable location and run it.\n"
+        f"\n{path}"
+    )
+
+
+def stop_if_data_dir_unwritable() -> None:
+    """standalone `data/`에 쓸 수 없으면 안내 창을 띄우고 종료 코드 1로 끝낸다 (#721).
+
+    로그 설정보다 먼저, 앱 시작 때 한 번 부른다 — 쓸 수 없는 폴더에 로그를 만들려 하지 않고,
+    사용자 데이터 폴더에 로그를 남기지도 않는다. 폴더는 모듈을 불러올 때(Qt 앱을 만들기 전)
+    정하므로 안내 창은 Qt가 아니라 OS 대화상자다(`platform_adapter.show_startup_error`).
+    쓸 수 있으면 아무것도 하지 않는다.
+
+    Raises:
+        SystemExit: 쓸 수 없을 때 — 코드 `UNWRITABLE_EXIT_CODE`
+    """
+    if _data_dir_choice.writable:
+        return
+    folder = os.path.dirname(_data_dir_choice.path)
+    platform_adapter.show_startup_error("CVDv2", unwritable_data_dir_message(folder))
+    sys.exit(UNWRITABLE_EXIT_CODE)
+
+
 def log_data_dir_notes() -> None:
-    """앱 데이터 폴더를 정하며 생긴 일(대체 · 복사)을 로그에 남기고 비운다 (#721).
+    """standalone이면 데이터 폴더가 앱 폴더의 `data/`라는 글을 로그에 한 번 남긴다 (#721).
 
     폴더는 모듈을 불러올 때 정하므로 그때는 로그 파일이 없다 — 로그 설정 직후 한 번 부른다
     (`app.system.log_setup.setup_logging`). 다시 부르면 남길 것이 없다.
     """
-    while _data_dir_notes:
-        level, message = _data_dir_notes.pop(0)
-        logger.log(level, message)
+    global _data_dir_note_pending
+    if _data_dir_note_pending:
+        _data_dir_note_pending = False
+        logger.info("Settings and logs are kept in the app folder's data/")
 
 
 # ============ 설정 키 표 (#257) ============

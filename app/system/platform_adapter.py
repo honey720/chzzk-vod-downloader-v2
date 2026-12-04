@@ -229,3 +229,27 @@ def _release_timer_resolution(period_ms: int) -> None:
         library.timeEndPeriod(period_ms)
     except OSError:
         return
+
+
+#: `MessageBoxW` 모양 — 확인 단추 하나(`MB_OK` 0) · 오류 아이콘(`MB_ICONERROR` 0x10).
+_STARTUP_ERROR_STYLE = 0x10
+
+
+def show_startup_error(title: str, text: str) -> None:
+    """Qt 앱을 만들기 전에 사용자에게 오류를 알린다 — Windows는 메시지 상자, 그 밖은 표준 오류.
+
+    Qt 대화상자는 `QApplication`이 있어야 뜨므로 앱 시작 전에는 표준 라이브러리 `ctypes`로
+    `user32.MessageBoxW`를 부른다. 사용자가 닫을 때까지 돌아오지 않는다. Windows가 아니거나
+    `user32`를 열 수 없으면 표준 오류에 쓴다 (#721).
+    """
+    import ctypes
+
+    loader = getattr(ctypes, "WinDLL", None)  # Windows에만 있다
+    if loader is not None:
+        try:
+            loader("user32").MessageBoxW(None, text, title, _STARTUP_ERROR_STYLE)
+            return
+        except (OSError, AttributeError):
+            pass
+    if sys.stderr is not None:  # 콘솔 없는 실행이면 None이다
+        print(f"{title}: {text}", file=sys.stderr)
