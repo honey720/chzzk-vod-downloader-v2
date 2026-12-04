@@ -1519,14 +1519,15 @@ class TestFocusRing:
     ) -> None:
         """필터가 위 카드를 숨겨 초점 카드가 올라가면 focus ring이 그 자리를 둘러야 한다.
 
-        완료 · 대기 카드, 대기 카드에 키보드 초점 -> 「대기」 필터 -> 완료 카드가 숨고 대기 카드의 y가 줄어듦,
+        완료 · 대기 카드, 대기 카드에 키보드 초점 -> 「대기」 필터(뷰모델) -> 완료 카드가 숨고 대기 카드의 y가 줄어듦,
         키보드 초점은 그대로, focus ring이 대기 카드를 두름
         """
         items = _add(window, D.FINISHED, D.WAITING)
         card = _focus_by_key(qtbot, window, items[1])
         qtbot.waitUntil(lambda: _ring_wraps(window, card))
         before = card.y()
-        pick_status(window, "waiting")
+        # 선택 칸 메뉴를 열면 팝업이 카드 초점을 가져간다 — 초점을 건드리지 않고 필터만 바꾼다(#710)
+        window.contentManager.order.setFilter("waiting")
         qtbot.waitUntil(lambda: card.y() < before)
         assert _card(window, items[0]).isHidden()
         assert card.hasKeyFocus()
