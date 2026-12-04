@@ -14,12 +14,14 @@
 그대로 걸린다.
 """
 
+import os
 import re
 from datetime import date
 
 from app.system.settings import DEFAULT_FILE_NAME_TEMPLATE
 from app.viewmodels.data import ContentItem
 from core.chzzk.url_parser import extract_content_no
+from core.models.download_state import DownloadState
 from core.utils.paths import (
     MAX_NAME_TEMPLATE,
     NAME_TOKENS,
@@ -34,6 +36,7 @@ from core.utils.paths import (
 # 설정 창(View)이 쓰는 템플릿 검사 이름은 이 모듈을 거쳐 내보낸다 — View는 core를 직접 부르지 않는다
 __all__ = [
     "AS_IS_TEMPLATE",
+    "card_file_name",
     "DEFAULT_FILE_NAME_TEMPLATE",
     "MAX_NAME_TEMPLATE",
     "NAME_TOKENS",
@@ -52,6 +55,16 @@ __all__ = [
 AS_IS_TEMPLATE = "{title}"
 # 카드 날짜 글(`YYYY-MM-DD HH:MM:SS`)의 앞 — 모르는 꼴이면 {live_date}는 빈 글이다
 _DATE_HEAD = re.compile(r"\d{4}-\d{2}-\d{2}")
+_EXT = ".mp4"  # 산출물 확장자 — 카드 둘째 줄은 이 앞까지 보인다
+# 구간이 둘 이상일 때 첫 구간 이름 뒤에 붙는 표시
+_MORE = " …"
+# 받기를 시작해 산출물 경로가 정해진 상태 — 카드는 그 경로의 이름을 보인다(#703)
+_STARTED = (
+    DownloadState.RUNNING,
+    DownloadState.PAUSED,
+    DownloadState.FINISHED,
+    DownloadState.FAILED,
+)
 
 
 def name_fields(item: ContentItem, today: date | None = None) -> NameFields:
@@ -119,3 +132,44 @@ def usable_file_name(text: str) -> str:
     이름이 실제 파일 이름과 같다.
     """
     return sanitize_filename(text)
+
+
+def card_file_name(item: ContentItem) -> tuple[str, str]:
+    """카드 둘째 줄에 보일 저장 파일 이름의 (보일 글, 전체 이름)을 만든다 (#703).
+
+    보일 글은 확장자 앞까지다. 전체 이름은 확장자까지 붙은 것으로, 잘렸을 때의 툴팁이다. 카드는 고치지 않는다.
+
+    - 받기를 시작한 카드(받는 중 · 일시정지 · 완료 · 실패)는 정해진 산출물 경로의 이름이다 — 중복 회피
+      「 (n)」과 길이 맞춤이 든 실제 이름이다. 구간 카드는 첫 구간 파일 이름이고, 구간이 둘 이상이면 뒤에
+      「…」를 붙인다
+    - 대기 카드는 카드에 든 파일 이름(편집 창 파일명 칸의 값)이다 — 구간 카드면 `_1`을, 구간이 둘 이상이면
+      「…」를 더 붙인다. 등록을 거치지 않아 이름이 빈 카드는 기본 템플릿으로 푼 이름을 보인다
+    - 조회 중 카드(해상도를 모름)는 카드 제목(주소) 그대로다
+    """
+    if item.downloadState in _STARTED:
+        # 구간 경로는 구간 다운로드만 쓰고 전체 다운로드는 지우지 않는다 — 구간을 모두 뺀 뒤 다시 받은 카드는
+        # 앞 실행의 구간 이름이 아니라 새 산출물 이름이어야 한다
+        if item.section_paths and item.selections:
+            more = _MORE if len(item.section_paths) > 1 else ""
+            return _named(os.path.basename(item.section_paths[0]), more)
+        if item.output_path:
+            return _named(os.path.basename(item.output_path), "")
+    if not item.resolution:
+        return item.title, item.title
+    name = item.file_name or _default_name(item)
+    sections = len(item.selections or ())
+    if sections:
+        return _named(name + "_1" + _EXT, _MORE if sections > 1 else "")
+    return _named(name + _EXT, "")
+
+
+def _default_name(item: ContentItem) -> str:
+    """카드를 고치지 않고 기본 템플릿으로 푼 이름 — 등록을 거치지 않은 카드의 표시다."""
+    return output_name(
+        item.title, item.resolution, "", DEFAULT_FILE_NAME_TEMPLATE, name_fields(item)
+    )
+
+
+def _named(name: str, more: str) -> tuple[str, str]:
+    """파일 이름(확장자 포함)에서 (확장자 앞까지 + more, 이름 + more)를 만든다."""
+    return name.removesuffix(_EXT) + more, name + more

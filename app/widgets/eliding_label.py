@@ -54,6 +54,7 @@ class ElidingLabel(QLabel):
             0  # 여러 줄 라벨이 지금 보이는 글을 그리는 데 드는 높이(px, 0이면 아직 안 잼)
         )
         self._detail_tip = ""  # 잘렸는지와 무관하게 다는 툴팁(setDetailTip)
+        self._elided_tip = ""  # 잘렸을 때 전체 글 대신 다는 툴팁(setElidedTip)
         # Ignored였던 첫 시도는 실제로 폭 0에 눌렸다(PR #229 오너 실기 확인 후속 실측 — 아래 참고).
         # Preferred(QLabel 기본값)를 유지하되 sizeHint를 작고 고정된 값으로
         # 바꿔치기하는 쪽이 맞다 — Ignored는 "sizeHint를 아예 안 본다"는
@@ -188,10 +189,19 @@ class ElidingLabel(QLabel):
         self._detail_tip = tip
         self._syncElidedTip()
 
+    def setElidedTip(self, tip: str) -> None:
+        """잘렸을 때 전체 글 대신 달 툴팁을 정한다 — 빈 글이면 전체 글로 돌아간다.
+
+        보이는 글이 긴 값의 일부일 때 쓴다 — 카드 둘째 줄은 확장자 앞까지 보이고 툴팁은 전체 파일
+        이름이다(#703). 잘리지 않으면 툴팁을 달지 않는 것은 그대로다.
+        """
+        self._elided_tip = tip
+        self._syncElidedTip()
+
     def _syncElidedTip(self) -> None:
         """잘렸을 때만 툴팁을 다는 라벨이면 툴팁을 지금 표시에 맞춘다."""
         if self._with_tip and self._tip_when_elided:
-            elided = self._full_text if self.isElided() else ""
+            elided = (self._elided_tip or self._full_text) if self.isElided() else ""
             tip = self._detail_tip or elided
             if tip != self.toolTip():
                 self.setToolTip(tip)

@@ -291,6 +291,8 @@ class TestSaveAndCancel:
         _pump()
         assert (item.file_name, item.resolution, item.download_path) == ("NewName", 480, other)
         assert item.selections == (TimeRange(60.0, 120.0),)
+        # 카드 둘째 줄은 저장될 파일 이름 — 구간 하나라 "_1"(#703)
+        assert shown(win.listView.widgetFor(item).titleLabel) == "NewName_1"
 
     def test_cancel_writes_nothing(self, qtbot, tmp_path, basis, folder) -> None:  # noqa: F811
         """취소를 누르면 바꾼 것(구간 초안 포함)이 하나도 카드에 들어가지 않아야 한다.
