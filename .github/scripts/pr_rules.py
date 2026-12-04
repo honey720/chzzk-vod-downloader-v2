@@ -28,6 +28,24 @@ def issue_labels(repo: str, number: str) -> list[str] | None:
     return json.loads(r.stdout) if r.returncode == 0 else None
 
 
+def pr_files(repo: str, number: int) -> list[str] | None:
+    """PR이 바꾼 파일 경로를 읽는다. 읽지 못하면 None — CLI 리뷰 줄은 어느 꼴이든 채워졌는지만 본다."""
+    r = subprocess.run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/pulls/{number}/files?per_page=100",
+            "--jq",
+            ".[].filename",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r.stdout.splitlines() if r.returncode == 0 else None
+
+
 def main() -> int:
     """이벤트의 PR을 검사하고 결과를 Actions 주석으로 남긴다."""
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -47,6 +65,7 @@ def main() -> int:
         milestone=(pr.get("milestone") or {}).get("title"),
         issue_labels=il,
         owner_pr=own,
+        files=pr_files(repo, pr["number"]),
     )
     if not own:
         print("::notice title=external::외부 기여자 PR — 모든 항목을 알리기로만 남긴다")
