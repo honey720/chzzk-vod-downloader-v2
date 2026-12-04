@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -220,3 +221,44 @@ def test_rewrapping_ts_segments_stops_when_told_to(tmp_path, launched) -> None:
 
     assert launched and all(process.poll() is not None for process in launched)
     assert not os.path.exists(joined)
+
+
+def test_rewrapping_ts_segments_feeds_nothing_after_told_to_stop(
+    tmp_path, launched, monkeypatch
+) -> None:
+    """TS 세그먼트를 다시 싸는 도중 멈추라고 하면 그 뒤의 조각은 ffmpeg에 넘기지 않아야 한다.
+
+    세그먼트 파일 둘(첫째는 0x00 752바이트, 둘째는 0x01 752바이트 — 한 조각씩 읽힌다).
+    should_stop이 둘째 조각을 흘려 넣기 전에 참이 됨. remux_stream이 흘려 넣기에서 꺼낸 조각을 적음
+    -> CutCancelled, 꺼낸 조각을 이으면 첫째 세그먼트의 바이트와 같다
+    """
+    segments = []
+    for number in range(2):
+        path = tmp_path / f"{number}.ts"
+        path.write_bytes(bytes([number]) * 188 * 4)  # 세그먼트마다 바이트가 달라 어느 것인지 가린다
+        segments.append(str(path))
+    taken: list[bytes] = []  # remux_stream이 흘려 넣기에서 꺼낸 조각
+    real_remux_stream = ts_cut_module.remux_stream
+
+    def counting_remux_stream(chunks: Iterator[bytes], *args: Any, **kwargs: Any) -> None:
+        def counted() -> Iterator[bytes]:
+            try:
+                for chunk in chunks:
+                    taken.append(chunk)
+                    yield chunk
+            finally:
+                chunks.close()  # 감싼 쪽이 닫히면 읽던 세그먼트 파일도 놓는다
+
+        real_remux_stream(counted(), *args, **kwargs)
+
+    monkeypatch.setattr(ts_cut_module, "remux_stream", counting_remux_stream)
+    asked = []
+
+    def should_stop() -> bool:
+        asked.append(1)
+        return len(asked) > 1
+
+    with pytest.raises(CutCancelled):
+        ts_cut_module._remux(segments, str(tmp_path / "joined.mp4"), should_stop)
+
+    assert b"".join(taken) == bytes(188 * 4)
