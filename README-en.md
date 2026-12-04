@@ -31,9 +31,11 @@ Grab the latest build from the [Releases](https://github.com/honey720/chzzk-vod-
 
 | OS | Support | File to download |
 |---|---|---|
-| Windows | Windows 10 / 11 (x64) | `CVDv2-<version>-windows.exe` |
+| Windows | Windows 10 / 11 (x64) | `CVDv2-<version>-windows.zip` |
 | macOS | **Apple Silicon (M1 or later) only — Intel Macs are not supported** | `CVDv2-<version>-macos-arm64.zip` |
 | Linux | Ubuntu 22.04 or newer, or equivalent (x64) | `CVDv2-<version>-linux` |
+
+> **Windows**: extract the zip first, then run `CVDv2.exe` in the `CVDv2` folder. Settings and logs are saved in `data/` inside that folder. The single-file `CVDv2-<version>-windows.exe` is still published through this version (2.12).
 
 > On a different setup? You can also run the app from source — see **Developer notes** below.
 

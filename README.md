@@ -31,9 +31,11 @@
 
 | OS | 지원 범위 | 받을 파일 |
 |---|---|---|
-| Windows | Windows 10 / 11 (x64) | `CVDv2-<버전>-windows.exe` |
+| Windows | Windows 10 / 11 (x64) | `CVDv2-<버전>-windows.zip` |
 | macOS | **Apple Silicon(M1 이상) 전용 — 인텔 맥은 지원하지 않습니다** | `CVDv2-<버전>-macos-arm64.zip` |
 | Linux | Ubuntu 22.04 이상 상당 (x64) | `CVDv2-<버전>-linux` |
+
+> **Windows**: zip은 압축을 먼저 풀고 `CVDv2` 폴더의 `CVDv2.exe`를 실행하세요. 설정과 로그는 그 폴더 안 `data/`에 저장됩니다. 실행 파일 하나짜리 `CVDv2-<버전>-windows.exe`는 이번 버전(2.12)까지 함께 냅니다.
 
 > 여기에 해당하지 않는 환경이라면 소스에서 직접 실행할 수도 있습니다 — 아래 **개발자 안내**를 펼쳐 보세요.
 
