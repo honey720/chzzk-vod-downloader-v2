@@ -993,6 +993,8 @@ def test_hide_popup_after_the_menu_is_destroyed_does_nothing(qtbot: QtBot) -> No
     """
     dialog, combo = _host(qtbot)
     shiboken6.delete(combo.menuWidget)
-    assert not shiboken6.isValid(combo.menuWidget), "전제: 메뉴 C++ 객체가 파괴됐다"
-    combo.hidePopup()
-    shiboken6.delete(dialog)  # 메뉴 없는 칸이 다시 그려지지 않게 창째 파괴한다
+    try:
+        assert not shiboken6.isValid(combo.menuWidget), "전제: 메뉴 C++ 객체가 파괴됐다"
+        combo.hidePopup()
+    finally:
+        shiboken6.delete(dialog)  # 메뉴 없는 칸이 다시 그려지지 않게 창째 파괴한다
