@@ -26,7 +26,10 @@ import logging
 import math
 import os
 import platform
+import shutil
 import sqlite3
+import sys
+import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
@@ -37,11 +40,29 @@ logger = logging.getLogger(__name__)
 #: 앱 데이터 폴더 이름 — OS의 사용자 데이터 위치 아래에 이 이름으로 둔다.
 APP_NAME = "chzzk-vod-downloader-v2"
 
+#: DB 파일 이름 — 설정과 2.13.0의 카드 · 이력이 함께 드는 파일 하나.
+DATABASE_NAME = "cvdv2.db"
 
-def _default_data_dir() -> str:
-    """앱 데이터 폴더 — 설정 DB와 `logs/`를 두는 곳을 정하는 유일한 자리다.
+#: standalone zip 표지 파일 이름 — 릴리즈 워크플로가 zip의 `CVDv2/` 폴더(실행 파일 옆)에 넣는다.
+#: 있는지만 본다 — 내용은 사람이 읽는 설명글이라 판별에 쓰지 않는다(#721).
+PORTABLE_MARKER = "portable.txt"
 
-    실행 형태(onefile · zip · `.app` · 소스 실행)와 상관없이 OS의 사용자 데이터 위치다.
+#: standalone의 데이터 폴더 이름 — 실행 파일 폴더 아래에 둔다(#721).
+PORTABLE_DATA_NAME = "data"
+
+#: standalone `data/`로 복사해 오는 기존 설정 파일 — 앞의 것이 있으면 그것 하나만(#721).
+#: `config.json`은 2.12.0 전 버전의 설정이다 — 복사본은 첫 열기에서 DB로 가져오고 지운다.
+CARRIED_SETTINGS_FILES = (DATABASE_NAME, "config.json")
+
+#: 복사 중인 파일에 붙이는 꼬리 — 다 쓴 뒤 제 이름으로 바꾼다(반쯤 쓴 DB를 열지 않게).
+_COPYING_SUFFIX = ".copying"
+
+
+def _user_data_dir() -> str:
+    """OS 사용자 데이터 위치 아래의 앱 폴더 — 표지가 없는 실행의 데이터 폴더다.
+
+    소스 실행 · onefile · macOS `.app` · Linux 실행 파일이 여기를 쓴다. standalone이라도
+    실행 파일 폴더에 쓸 수 없으면 여기로 돌아온다(#721).
     """
     if platform.system() == "Windows":
         return os.path.join(os.getenv("APPDATA"), APP_NAME)
@@ -50,12 +71,94 @@ def _default_data_dir() -> str:
     return os.path.join(os.getenv("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), APP_NAME)
 
 
-#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
-#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다.
-DATA_DIR = _default_data_dir()
+def _executable_dir() -> str:
+    """실행 중인 실행 파일의 폴더 — standalone이면 `CVDv2.exe`가 있는 `CVDv2/` 폴더다.
 
-#: DB 파일 이름 — 설정과 2.13.0의 카드 · 이력이 함께 드는 파일 하나.
-DATABASE_NAME = "cvdv2.db"
+    소스 실행이면 파이썬 인터프리터 폴더, onefile이면 실행할 때 임시로 푼 폴더라 둘 다 표지가 없다.
+    """
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+def _writable_folder(path: str) -> bool:
+    """폴더를 만들고 임시 파일을 하나 써 본다 — 쓸 수 있으면 True.
+
+    `os.access`는 Windows에서 읽기 전용 속성만 보고 폴더 권한(Program Files)을 보지 않으므로
+    실제로 써 본다. 폴더는 만든 채로 둔다 — 쓸 수 있으면 곧 그 안에 DB와 로그가 생긴다.
+    """
+    try:
+        os.makedirs(path, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError:
+        return False
+    return True
+
+
+def _copy_settings_into(source_dir: str, target_dir: str) -> list[tuple[int, str]]:
+    """`target_dir`에 설정 파일이 없으면 `source_dir`의 기존 설정 파일 하나를 복사한다 (#721).
+
+    onefile에서 standalone zip으로 옮긴 사용자의 설정(쿠키 · 저장 위치 · 즐겨찾기)을 잇는다.
+    원본은 지우지 않는다 — onefile을 다시 띄워도 그 설정은 그대로다. 복사는 `.copying` 이름에
+    쓴 뒤 제 이름으로 바꾼다. 실패하면 남은 조각을 지우고 경고만 남긴다 — 앱은 빈 설정으로 뜬다.
+
+    Returns:
+        로그 설정 뒤에 남길 (레벨, 글) 목록 — 이 함수는 로그 설정보다 먼저 불린다.
+    """
+    if any(os.path.exists(os.path.join(target_dir, name)) for name in CARRIED_SETTINGS_FILES):
+        return []
+    for name in CARRIED_SETTINGS_FILES:
+        source = os.path.join(source_dir, name)
+        if not os.path.isfile(source):
+            continue
+        target = os.path.join(target_dir, name)
+        partial = target + _COPYING_SUFFIX
+        try:
+            shutil.copyfile(source, partial)
+            os.replace(partial, target)
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                os.remove(partial)
+            reason = error.strerror or type(error).__name__
+            return [
+                (
+                    logging.WARNING,
+                    f"Could not copy {name} from the user data folder ({reason}) "
+                    "— starting with empty settings",
+                )
+            ]
+        return [(logging.INFO, f"Copied {name} from the user data folder")]
+    return []
+
+
+def _choose_data_dir(executable_dir: str, user_data_dir: str) -> tuple[str, list[tuple[int, str]]]:
+    """앱 데이터 폴더를 정한다 — 설정 DB와 `logs/`를 두는 곳을 정하는 유일한 자리다 (#721).
+
+    실행 파일 옆에 표지(`portable.txt`)가 있으면 standalone zip이다 — 실행 파일 폴더 아래
+    `data/`를 쓰고, 처음이면 사용자 데이터 폴더의 기존 설정을 복사해 온다. 그 폴더에 쓸 수
+    없으면(Program Files 등) 사용자 데이터 폴더를 쓴다. 표지가 없으면 사용자 데이터 폴더다.
+
+    Returns:
+        (데이터 폴더, 로그 설정 뒤에 남길 (레벨, 글) 목록)
+    """
+    if not os.path.isfile(os.path.join(executable_dir, PORTABLE_MARKER)):
+        return user_data_dir, []
+    portable_dir = os.path.join(executable_dir, PORTABLE_DATA_NAME)
+    if not _writable_folder(portable_dir):
+        note = "The app folder is not writable — settings and logs stay in the user data folder"
+        return user_data_dir, [(logging.WARNING, note)]
+    notes = [(logging.INFO, "Settings and logs are kept in the app folder's data/")]
+    return portable_dir, notes + _copy_settings_into(user_data_dir, portable_dir)
+
+
+def _default_data_dir() -> str:
+    """이 실행의 앱 데이터 폴더 — `_choose_data_dir`에 실제 실행 파일 폴더를 넣은 결과다."""
+    return _choose_data_dir(_executable_dir(), _user_data_dir())[0]
+
+
+#: 앱 데이터 폴더 — 테스트는 이 값을 임시 폴더로 돌린다(tests/conftest.py). 경로를 쓰는 곳은
+#: 아래 함수들을 거친다 — 부르는 시점에 이 값을 읽는다. 표 둘째 값은 폴더를 정하며 생긴 일로,
+#: 로그 설정 뒤 `log_data_dir_notes()`가 남긴다(이 줄은 로그 설정보다 먼저 돈다).
+DATA_DIR, _data_dir_notes = _choose_data_dir(_executable_dir(), _user_data_dir())
 
 #: 코드가 아는 DB 버전(`PRAGMA user_version`의 목표). 단계를 더하면 함께 올린다.
 DATABASE_VERSION = 1
@@ -78,6 +181,17 @@ def database_path() -> str:
 def logs_dir() -> str:
     """로그 폴더 경로 — 앱 데이터 폴더의 `logs/`. 만드는 것은 로그를 쓰는 쪽이다."""
     return os.path.join(DATA_DIR, "logs")
+
+
+def log_data_dir_notes() -> None:
+    """앱 데이터 폴더를 정하며 생긴 일(대체 · 복사)을 로그에 남기고 비운다 (#721).
+
+    폴더는 모듈을 불러올 때 정하므로 그때는 로그 파일이 없다 — 로그 설정 직후 한 번 부른다
+    (`app.system.log_setup.setup_logging`). 다시 부르면 남길 것이 없다.
+    """
+    while _data_dir_notes:
+        level, message = _data_dir_notes.pop(0)
+        logger.log(level, message)
 
 
 # ============ 설정 키 표 (#257) ============
