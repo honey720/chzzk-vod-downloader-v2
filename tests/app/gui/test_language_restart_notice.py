@@ -6,13 +6,13 @@
 from collections.abc import Callable, Iterator
 
 import pytest
-from PySide6.QtCore import QPoint, Qt, QTranslator
+from PySide6.QtCore import QPoint, QRect, Qt, QTranslator
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialogButtonBox, QWidget
 from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
-from app.views.dialog import ATTACHED_GAP, SettingDialog
+from app.views.dialog import ATTACHED_GAP, COLUMN_GAP, SettingDialog
 import app.views.mainWindow as main_window_module
 from app.views.mainWindow import VodDownloader
 from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
@@ -128,6 +128,58 @@ def test_language_note_elides_with_a_full_tooltip_when_short_of_room(
     box.setFixedWidth(combo.width() + ATTACHED_GAP + text_width + 8)
     qtbot.waitUntil(lambda: not note.isElided())
     assert note.isVisible() and note.toolTip() == ""
+
+
+def _in_page(widget: QWidget, page: QWidget) -> QRect:
+    """위젯 사각형을 탭 쪽 좌표로 옮긴다."""
+    return widget.rect().translated(widget.mapTo(page, QPoint(0, 0)))
+
+
+LANGUAGES = ["ko_KR", "en_US"]  # 설정 창 화면 언어 — 기본 크기가 언어마다 다르다
+
+
+@pytest.mark.parametrize("code", LANGUAGES)
+def test_language_note_starts_a_column_gap_after_the_option_name(
+    styled: None,  # noqa: F811
+    opened: Callable[[], SettingDialog],  # noqa: F811
+    translated: Callable[[str], None],
+    code: str,
+) -> None:
+    """안내 줄 왼쪽 끝이 옵션명 「언어」 오른쪽 끝에서 COLUMN_GAP 떨어진 자리여야 한다.
+
+    앱 스타일 · QSS(다크), ko · en, 설정 창 기본 크기, 일반 탭
+    -> 안내 왼쪽 끝 = 옵션명 오른쪽 끝 + 1 + 16(탭 쪽 좌표)
+    """
+    translated(code)
+    dialog = opened()
+    dialog.showTab(0)
+    label, note = dialog.languageLabel, dialog.languageNote
+    assert label.isVisible() and note.isVisible()
+    labelRect, noteRect = _in_page(label, dialog.pages), _in_page(note, dialog.pages)
+    assert noteRect.left() == labelRect.right() + 1 + COLUMN_GAP
+
+
+@pytest.mark.parametrize("code", LANGUAGES)
+def test_language_note_shows_the_whole_text_at_the_default_size(
+    styled: None,  # noqa: F811
+    opened: Callable[[], SettingDialog],  # noqa: F811
+    translated: Callable[[str], None],
+    code: str,
+) -> None:
+    """설정 창 기본 크기에서 안내 글이 잘리지 않고 옵션명과 겹치지 않아야 한다.
+
+    앱 스타일 · QSS(다크), ko · en, 설정 창 기본 크기, 일반 탭
+    -> 글 전체 폭 ≤ 안내 줄 폭, 말줄임 아님 · 툴팁 "", 안내 왼쪽 끝 > 옵션명 오른쪽 끝
+    """
+    translated(code)
+    dialog = opened()
+    dialog.showTab(0)
+    label, note = dialog.languageLabel, dialog.languageNote
+    assert label.isVisible() and note.isVisible()
+    text_width = note.fontMetrics().horizontalAdvance(note.text())
+    assert text_width <= note.contentsRect().width()
+    assert not note.isElided() and note.toolTip() == ""
+    assert _in_page(note, dialog.pages).left() > _in_page(label, dialog.pages).right()
 
 
 def test_saving_a_changed_language_shows_the_notice_once(

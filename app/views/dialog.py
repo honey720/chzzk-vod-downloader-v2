@@ -496,11 +496,32 @@ class _RowStack:
         self.headers.append(head)
         return head
 
-    def row(self, label: QWidget, control: QWidget | None, *, wide: bool = False) -> int:
-        """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼)."""
+    def row(
+        self,
+        label: QWidget,
+        control: QWidget | None,
+        *,
+        wide: bool = False,
+        label_room: bool = False,
+    ) -> int:
+        """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼).
+
+        `label_room`이면 옵션명과 칸을 한 칸에 담아 두 열에 걸쳐 놓는다 — 칸은 옵션명 오른쪽 `COLUMN_GAP`부터
+        칸 열 오른쪽 끝까지 쓴다(넓은 칸). 라벨 열 폭은 그 탭에서 가장 긴 옵션명이라, 짧은 옵션명 뒤에 남는 자리를
+        칸 안의 안내 글이 쓰게 한다(#649 오너 실기 — 언어 안내 글이 빈 자리를 두고 잘림). 옵션명 왼쪽 끝 · 위끝과
+        칸 오른쪽 끝은 다른 행과 같다.
+        """
         row = self._take()
         if self._bandTop is None:
             self._bandTop = row
+        if label_room and control is not None:
+            cell = QHBoxLayout()
+            cell.setContentsMargins(self._side, ROW_PAD, self._side, ROW_PAD)
+            cell.setSpacing(COLUMN_GAP)
+            cell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            cell.addWidget(control, 1)
+            self.grid.addLayout(cell, row, _LABEL_COLUMN, 1, 2)
+            return row
         labelCell = QVBoxLayout()
         labelCell.setContentsMargins(self._side, ROW_PAD, 0, ROW_PAD)
         labelCell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -750,7 +771,8 @@ class SettingDialog(QDialog):
         self.languageLabel = _option_label(general)
         self.languageLabel.setObjectName("languageLabel")
         # 언어는 다음 실행부터 적용된다 — 같은 줄 선택 칸 바로 왼쪽에 흐린 안내 한 줄(#649 오너 실기). 행 높이는 48
-        # 그대로다. 안내는 오른쪽 정렬로 칸에 붙고(ATTACHED_GAP), 자리가 모자라면 말줄임 · 잘렸을 때만 전체 글 툴팁
+        # 그대로다. 안내는 오른쪽 정렬로 칸에 붙고(ATTACHED_GAP), 옵션명 「언어」 오른쪽 빈 자리(라벨 열 남는 폭)까지
+        # 쓴다(label_room). 그래도 옵션명과 부딪칠 만큼 좁으면 말줄임 · 잘렸을 때만 전체 글 툴팁
         self.languageBox = QWidget(general)
         self.languageBox.setObjectName("languageBox")
         languageLine = QHBoxLayout(self.languageBox)
@@ -764,7 +786,7 @@ class SettingDialog(QDialog):
         self.language.setObjectName("language")
         languageLine.addWidget(self.languageNote, 1)
         languageLine.addWidget(self.language, 0)
-        self.generalRows.row(self.languageLabel, self.languageBox, wide=True)
+        self.generalRows.row(self.languageLabel, self.languageBox, label_room=True)
         self.themeLabel = _option_label(general)
         self.themeLabel.setObjectName("themeLabel")
         self.theme = ChoiceCombo(general)
