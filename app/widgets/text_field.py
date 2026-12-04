@@ -8,6 +8,8 @@
 평소 모양 그대로이고, 오류는 그 칸이 따로 보인다.
 """
 
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 import app.theme as theme
@@ -19,7 +21,9 @@ ERROR_EDGE_PROPERTY = "errorEdge"
 
 
 class TextField(QLineEdit):
-    """앱의 한 줄 입력 칸. `QLineEdit` 그대로에 오류 상태 속성 둘을 더한다."""
+    """앱의 한 줄 입력 칸. `QLineEdit` 그대로에 오류 상태 속성 둘과 누름 시그널을 더한다."""
+
+    pressed = Signal()  # 칸을 마우스로 눌렀다 — URL 칸 오류 테두리를 끈다(#713)
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         """
@@ -30,6 +34,11 @@ class TextField(QLineEdit):
         # 처음부터 값을 심는다 — 속성이 없으면 QSS 선택자가 「거짓」과 「없음」을 다르게 본다
         self.setProperty(INVALID_PROPERTY, False)
         self.setProperty(ERROR_EDGE_PROPERTY, True)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """누름을 `QLineEdit`대로 처리한 뒤 `pressed`를 알린다."""
+        super().mousePressEvent(event)
+        self.pressed.emit()
 
     def isInvalid(self) -> bool:
         """오류 상태인지."""

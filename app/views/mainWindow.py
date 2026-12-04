@@ -409,11 +409,11 @@ class VodDownloader(QMainWindow):
         self.headerFrameLayout.addLayout(self.urlRowLayout)
 
         # 등록 오류(#536 — 설계 §2 알림 자리 · §12.1): 잘못된 URL · 조회 실패를 URL 칸 아래 오류 말풍선(꼬리 위,
-        # 실패 색 계열)으로. 포인터가 나가도 남고, 입력을 고치거나 Esc · 다른 곳을 누르면 닫힌다. 말풍선은 떠 있는
-        # 창이라 헤더바에 오류 줄 자리를 비워 두지 않는다 — 오류가 떠도 목록이 움직이지 않는다. 긴 글은 말풍선 폭
-        # 상한에서 줄을 바꾼다. 「불러오는 중」 · 「가져왔다」는 글로 띄우지 않는다 — 등록 버튼의 도는 표시 · 카드의
-        # 조회 중 상태가 보인다
-        self.registerError = ErrorTip(self.urlInput)
+        # 실패 색 계열)으로. 저절로 닫히지 않고 떠 있다 — 말풍선을 누르거나 Esc · 입력을 고치거나 다시 등록하면
+        # 닫힌다(#713 오너 요청 — 다른 곳 누름 · 초점 이동으로 닫히지 않음). 말풍선은 떠 있는 창이라 헤더바에 오류
+        # 줄 자리를 비워 두지 않는다 — 오류가 떠도 목록이 움직이지 않는다. 긴 글은 말풍선 폭 상한에서 줄을 바꾼다.
+        # 「불러오는 중」 · 「가져왔다」는 글로 띄우지 않는다 — 등록 버튼의 도는 표시 · 카드의 조회 중 상태가 보인다
+        self.registerError = ErrorTip(self.urlInput, sticky=True)
 
         # 헤더바 2줄(#495 — 셸 S1 · #651): 왼쪽 = 상태 칩(무엇을 볼지), 오른쪽 묶음 = 정렬 · 선택(어떻게 볼지).
         # 칩 폭은 지금 글에 맞고, 정렬 버튼은 고정 폭(가장 긴 정렬 이름)이다 — 남는 폭은 가운데 빈칸이 받는다.
@@ -1057,9 +1057,9 @@ class VodDownloader(QMainWindow):
     def _showRegisterError(self, text: str) -> None:
         """등록 오류를 URL 칸 아래 오류 말풍선으로 띄우고 URL 칸 테두리를 빨강으로 한다 (#495 · #536 — 설계 §12.1).
 
-        말풍선은 떠 있어 목록이 움직이지 않는다. 입력을 고치면 말풍선 · 빨간 테두리가 함께 사라진다
-        (`_clearRegisterError`). Esc · 다른 곳 누름 · 초점이 URL 칸을 떠나면 말풍선만 닫히고 빨간 테두리는 남으며,
-        URL 칸에 초점이 돌아오면 말풍선이 다시 뜬다(`ErrorTip`, #611). 테두리는 전역 QSS의
+        말풍선은 떠 있어 목록이 움직이지 않는다. 입력을 고치거나 다시 등록하면 말풍선 · 빨간 테두리가 함께
+        사라진다(`_clearRegisterError`). 말풍선은 누르거나 Esc면 닫히고(`ErrorTip` `sticky`), 빨간 테두리는 URL 칸을
+        한 번 누르면 꺼진다(`_onUrlPressed`) — 둘은 따로 꺼진다(#713 오너 요청). 테두리는 전역 QSS의
         오류 테두리 규칙이 칠한다(`TextField.setInvalid`).
         """
         self.registerError.show(text)
@@ -1071,6 +1071,10 @@ class VodDownloader(QMainWindow):
         빈 칸에서 Enter는 그대로 등록 오류 말풍선(「VOD URL을 입력하세요」)을 띄운다 — 버튼만 끈 모양이다.
         """
         self.fetchButton.setEnabled(bool(self.urlInput.text().strip()))
+
+    def _onUrlPressed(self) -> None:
+        """URL 칸을 누르면 빨간 테두리만 끈다 — 오류 말풍선은 그대로 떠 있다(#713 오너 요청)."""
+        self.urlInput.setInvalid(False)
 
     def _clearRegisterError(self) -> None:
         """등록 오류 말풍선을 닫고 URL 칸 테두리를 되돌린다 — URL 입력이 바뀔 때."""
@@ -1099,6 +1103,7 @@ class VodDownloader(QMainWindow):
         self.fetchButton.clicked.connect(self.onFetch)
         self.saveLocationButton.errorOccurred.connect(self._showRegisterError)
         self.urlInput.textChanged.connect(self._clearRegisterError)
+        self.urlInput.pressed.connect(self._onUrlPressed)
         self.urlInput.textChanged.connect(self._syncFetchButton)
         self._syncFetchButton()
         self.settingsButton.clicked.connect(self.onSetting)
@@ -1402,7 +1407,9 @@ class VodDownloader(QMainWindow):
 
         self.contentManager.fetchContent(vod_url, cookies, downloadPath)
 
-        self.urlInput.clear()  # 입력이 바뀌어 앞 오류 말풍선도 닫힌다
+        self.urlInput.clear()
+        # 다시 등록하면 앞 오류를 지운다 — 칸이 이미 비어 있으면(끌어 놓은 주소) clear가 입력 변경을 알리지 않는다
+        self._clearRegisterError()
 
     def onFetchError(self, errorMessage: str) -> None:
         """조회 실패를 등록 오류 말풍선에 띄운다 — 대화상자를 띄우지 않는다 (#495 · #536 — 설계 알림 자리).
