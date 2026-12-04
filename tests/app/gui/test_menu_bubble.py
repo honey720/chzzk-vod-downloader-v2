@@ -542,6 +542,24 @@ def test_os_notice_text_when_the_window_is_behind(
 
 
 @pytest.mark.usefixtures("answers")
+def test_no_os_notice_when_the_setting_is_off(tmp_path: Path, notices: dict[str, list]) -> None:
+    """다운로드 끝 알림을 끄면 창이 뒤에 있어도 OS 알림이 없고 메뉴 깜빡임은 그대로여야 한다 (#649).
+
+    finishNotice 끔, 대기 1장 → 창 최소화 → 완료 -> 깜빡임(작업 표시줄) 0 · 트레이 알림 0 · 메뉴 깜빡임 켜짐
+    """
+    from app.system import settings
+
+    settings.update_settings({"finishNotice": False})
+    win, _items, engine = footer._window(tmp_path)
+    win.downloadButton.click()
+    footer._pump()
+    _send_behind(win)
+    footer._finish(engine)
+    assert (notices["alerts"], notices["messages"]) == ([], [])
+    assert win.menuDownloadButton.isBlinking()
+
+
+@pytest.mark.usefixtures("answers")
 def test_os_notice_when_the_window_is_minimized(tmp_path: Path, notices: dict[str, list]) -> None:
     """창이 최소화돼 있을 때 작업이 끝나도 OS 알림을 띄워야 한다.
 

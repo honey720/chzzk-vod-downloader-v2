@@ -47,3 +47,21 @@ def test_setup_logging_writes_to_config_dir_logs(isolated_logging) -> None:
     log_file = isolated_logging / "logs" / core_logging_setup.LOG_FILE_NAME
     assert log_file.exists()
     assert "hello via entrypoint" in log_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("verbose", "expected"), [(True, ["detail", "normal"]), (False, ["normal"])]
+)
+def test_verbose_setting_decides_whether_debug_lines_are_kept(
+    isolated_logging: Path, verbose: bool, expected: list[str]
+) -> None:
+    """상세 로그가 켬이면 DEBUG 줄까지, 끔이면 INFO 줄부터 앱 로그에 남아야 한다 (#649).
+
+    켬 · 끔, debug "detail" · info "normal" -> app.log에 남은 글
+    """
+    log_setup.setup_logging()
+    log_setup.apply_verbose(verbose)
+    logging.getLogger("smoke.verbose").debug("detail")
+    logging.getLogger("smoke.verbose").info("normal")
+    text = (isolated_logging / "logs" / core_logging_setup.LOG_FILE_NAME).read_text("utf-8")
+    assert [word for word in ("detail", "normal") if word in text] == expected

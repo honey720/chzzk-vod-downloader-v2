@@ -9,8 +9,9 @@ from app.views.mainWindow import VodDownloader
 from app.system import settings
 import app.theme as theme
 from app.system.crash_diagnostics import crash_if_requested, install_crash_diagnostics
-from app.system.log_setup import setup_logging
+from app.system.log_setup import apply_verbose, setup_logging
 from app.system.platform_adapter import enable_responsive_timing
+from app.system.ui_language import resolve_language
 from app.system.user_activity import watch_user_input
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,10 @@ def set_language(app_config, translator) -> list[QTranslator]:
         # 설정 파일에 언어가 없는 경우 시스템 언어 사용
         language = QLocale.system().name()
         logger.debug("local_language : %s", language)
+    elif language == "system":
+        # 고르지 않은 사용자 — 이번 실행의 시스템 언어로 풀기만 하고 저장하지 않는다(#649)
+        language = resolve_language(language)
+        logger.debug("system_language : %s", language)
 
     # 2. 번역 파일 로드 시도
     translation_file = resource_path(f"translations/{language}.qm")
@@ -168,6 +173,7 @@ if __name__ == "__main__":
     # 설정 열기 — DB 버전을 올리고(처음이면 옛 설정 파일을 가져온다) 깨진 행을 고친다 (#475)
     # 테마보다 먼저 연다 — 첫 화면부터 고른 테마로 그린다 (#649)
     app_config = settings.open_settings()
+    apply_verbose(app_config["verboseLog"])  # 여기까지는 DEBUG로 남긴다(#649)
 
     # 전역 스타일시트 — 위젯이 만들어지기 전에 적용해야 첫 렌더부터 반영된다 (#227)
     # 실행 중 OS 테마 전환 추종은 apply_theme() 안에서 함께 건다 — #227 때는

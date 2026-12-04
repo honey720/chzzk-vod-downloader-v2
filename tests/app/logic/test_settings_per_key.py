@@ -65,10 +65,10 @@ class TestLoadSetting:
     def test_a_row_that_is_not_json_reads_the_default(self) -> None:
         """JSON이 아닌 행은 기본값으로 읽어야 한다.
 
-        language 행 "{" -> load_setting("language") == "en_US"
+        language 행 "{" -> load_setting("language") == "system"
         """
         write_rows({"language": "{"})
-        assert settings_module.load_setting("language") == "en_US"
+        assert settings_module.load_setting("language") == "system"
 
     def test_other_broken_rows_are_not_read(self, caplog) -> None:
         """다른 키의 행이 깨져 있어도 읽는 키에는 경고가 나지 않아야 한다 — 그 행만 읽는다.

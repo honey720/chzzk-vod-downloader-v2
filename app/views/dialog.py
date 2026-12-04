@@ -5,7 +5,10 @@ from collections.abc import Callable
 from datetime import date, timedelta
 
 import app.theme as theme
+import config.config as config
 from app.system import settings
+from app.system.diagnostics import DiagnosticsReader
+from app.system.ui_language import resolve_language
 from app.viewmodels import card_display
 from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import (
@@ -50,6 +53,7 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QStackedWidget,
     QStyle,
+    QStyleOptionButton,
     QStyleOptionComboBox,
     QVBoxLayout,
     QWidget,
@@ -60,6 +64,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QFocusEvent,
     QGuiApplication,
+    QHideEvent,
     QKeySequence,
     QMouseEvent,
     QShortcut,
@@ -76,6 +81,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QUrl,
+    Signal,
 )
 
 
@@ -88,7 +94,7 @@ ROWS_MAX_WIDTH = 560  # 행 칸 최대 폭(px, 띠 좌우 여백 제외) — 창
 PREVIEW_MAX_LINES = 3  # 파일명 미리 보기 최대 줄 수 — 넘으면 마지막 줄 끝을 줄인다(#648)
 ATTACHED_GAP = 4  # 넓은 칸 ↔ 딸린 버튼 줄 · 딸린 버튼 사이(px) — 한 덩어리로 읽히는 간격
 MIN_ROWS = 3  # 창 최소 높이에서 탭 쪽이 보이는 한 줄 행 수(#676)
-# 화면 · 고급 탭이 스크롤 없이 다 보인다
+# 화면 탭이 스크롤 없이 다 보인다
 # 키보드 초점이 온 위젯을 보이게 굴릴 때 위아래 여유(px, QScrollArea 기본값). 컨트롤 32 + 여유 둘 = 132는 MIN_ROWS
 # 행(144) 안에 든다
 FOCUS_MARGIN = 50
@@ -115,6 +121,7 @@ SAMPLE_URL = "https://chzzk.naver.com/video/10482937"  # {video_id} 10482937
 SAMPLE_RESOLUTION = 1080  # {resolution} 1080p
 SAMPLE_LIVE_DAYS_AGO = 2  # {live_date} — 오늘에서 이만큼 앞 날(일)
 SAMPLE_LIVE_TIME = "20:00:00"  # 라이브 시작 시각 — 카드 날짜 꼴만 맞춘다({live_date}는 날짜만)
+COPIED_MS = 1500  # 복사 버튼이 「복사됨」을 보이는 시간(ms)
 CLOSE_SAVE = "save"  # 닫기 확인 — 저장하고 닫는다
 CLOSE_DISCARD = "discard"  # 닫기 확인 — 저장하지 않고 닫는다
 CLOSE_BACK = "back"  # 닫기 확인 — 닫지 않고 설정 창으로 돌아간다(기본 · Esc)
@@ -320,6 +327,56 @@ class _CheckRow:
         self.check.setAccessibleName(text)
 
 
+class _CopyButton(QPushButton):
+    """누르면 글을 클립보드에 넣고 잠시 「복사됨」을 보이는 버튼 — 버전 · 진단 정보 (#649).
+
+    폭은 두 글 가운데 넓은 쪽이라 글이 바뀌어도 옆 글이 움직이지 않는다. 누르면 `request`를 부르고, 글이 준비되면
+    부르는 쪽이 `put`에 넘긴다 — 진단 정보는 나중에 온다.
+    """
+
+    def __init__(self, parent: QWidget, object_name: str, request: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self._idle = ""
+        self._done = ""
+        self._back = QTimer(self)
+        self._back.setSingleShot(True)
+        self._back.setInterval(COPIED_MS)
+        self._back.timeout.connect(self._showIdle)
+        self.clicked.connect(lambda: request())
+
+    def setTexts(self, idle: str, done: str) -> None:
+        """평소 글과 복사한 뒤의 글을 넣는다."""
+        self._idle, self._done = idle, done
+        self._showIdle()
+
+    def put(self, text: str) -> None:
+        """글을 클립보드에 넣고 「복사됨」을 보인다."""
+        QGuiApplication.clipboard().setText(text)
+        self.setText(self._done)
+        self._back.start()
+
+    def _showIdle(self) -> None:
+        self.setText(self._idle)
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        for text in (self._idle, self._done):
+            option.text = text
+            contents = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic.value, text)
+            hint = hint.expandedTo(
+                self.style().sizeFromContents(
+                    QStyle.ContentsType.CT_PushButton, option, contents, self
+                )
+            )
+        return hint
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class _SameWidth(QObject):
     """위젯 여럿의 폭을 그 가운데 가장 큰 바라는 폭(`measure`, 기본 sizeHint 폭)으로 맞춘다 (#673).
 
@@ -439,11 +496,32 @@ class _RowStack:
         self.headers.append(head)
         return head
 
-    def row(self, label: QWidget, control: QWidget | None, *, wide: bool = False) -> int:
-        """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼)."""
+    def row(
+        self,
+        label: QWidget,
+        control: QWidget | None,
+        *,
+        wide: bool = False,
+        label_room: bool = False,
+    ) -> int:
+        """행 하나를 놓고 그 격자 줄을 돌려준다 — `control`이 None이면 라벨 열만 쓴다(도움말 버튼).
+
+        `label_room`이면 옵션명과 칸을 한 칸에 담아 두 열에 걸쳐 놓는다 — 칸은 옵션명 오른쪽 `COLUMN_GAP`부터
+        칸 열 오른쪽 끝까지 쓴다(넓은 칸). 라벨 열 폭은 그 탭에서 가장 긴 옵션명이라, 짧은 옵션명 뒤에 남는 자리를
+        칸 안의 안내 글이 쓰게 한다(#649 오너 실기 — 언어 안내 글이 빈 자리를 두고 잘림). 옵션명 왼쪽 끝 · 위끝과
+        칸 오른쪽 끝은 다른 행과 같다.
+        """
         row = self._take()
         if self._bandTop is None:
             self._bandTop = row
+        if label_room and control is not None:
+            cell = QHBoxLayout()
+            cell.setContentsMargins(self._side, ROW_PAD, self._side, ROW_PAD)
+            cell.setSpacing(COLUMN_GAP)
+            cell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            cell.addWidget(control, 1)
+            self.grid.addLayout(cell, row, _LABEL_COLUMN, 1, 2)
+            return row
         labelCell = QVBoxLayout()
         labelCell.setContentsMargins(self._side, ROW_PAD, 0, ROW_PAD)
         labelCell.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -581,8 +659,9 @@ class SettingDialog(QDialog):
 
     탭 줄은 헤더바 상태 필터 칩과 같은 부품(`FilterChip`, `role="filter"`)이고 모양은 전역 QSS
     `QFrame#settingsTabs`가 칠한다. 탭을 누르면 아래 쪽(`QStackedWidget`)이 바뀐다. 항목 자리:
-    일반 = 언어 · 테마(#649) · 부드러운 애니메이션(#645) · 다운로드 후 동작, 다운로드 = 기본 저장 위치 · 즐겨찾기 ·
-    기본 해상도(#646) · 파일명 템플릿(#648), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말, 고급 = 로그 폴더.
+    일반 = 언어 · 테마(#649) · 부드러운 애니메이션(#645) · 다운로드 후 동작 · 다운로드 끝 알림(#649), 다운로드 = 기본 저장 위치 · 즐겨찾기 ·
+    기본 해상도(#646) · 파일명 템플릿(#648), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말,
+    고급 = 상세 로그 · 로그 폴더 · 설정 폴더 · 설정 초기화 · 버전 · 진단 정보(#649).
     다섯 탭 모두 묶음 머리글이 있다(#649).
 
     다운로드 탭의 즐겨찾기는 헤더 저장 위치 메뉴와 같은 설정 `favoritePaths`이고 검증도 같은 함수
@@ -595,10 +674,16 @@ class SettingDialog(QDialog):
     않고 닫는다. 바뀐 값이 있는 채로 창을 닫으면(제목 줄 ✕ · `close`) 확인 대화상자를 띄운다 — 저장 /
     저장 안 함 / 돌아가기, 기본은 돌아가기.
 
+    설정 초기화(`resetSettings`)는 저장 · 취소와 따로다 — 확인하면 바로 모든 키를 지우고 창을 닫은 뒤
+    `settingsReset`을 낸다. 바꾸고 저장하지 않은 값은 버린다(#649).
+
     ⚠️ objectName 넷(`nidaut`·`nidses`·`afterDownload`·`language`)은 계약 게이트
     (tests/app/gui/test_setting_dialog_contract.py)의 일부다. 번역 컨텍스트는 클래스 이름
     (`SettingDialog`)이라 클래스 이름 · 원문을 바꾸면 `.ts` 항목이 바뀐다(`.qm` 재컴파일 = rc 대상).
     """
+
+    settingsReset = Signal()  # 설정을 모두 초기화하고 창을 닫았다 — 본 창이 기본값을 건다(#649)
+    languageChanged = Signal()  # 언어를 바꿔 저장하고 닫았다 — 본 창이 다시 시작 안내를 띄운다
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -606,6 +691,10 @@ class SettingDialog(QDialog):
         self.worker = None
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
+        )
+
+        self.resetPrompt: QMessageBox | None = (
+            None  # 열린 초기화 확인 대화상자(테스트가 버튼을 누른다)
         )
 
         self._opened = False  # 한 번이라도 보였는지 — 여는 높이는 처음 한 번만 정한다(#676)
@@ -675,15 +764,29 @@ class SettingDialog(QDialog):
         # ---- 탭 쪽 — 행 규칙(#673): 묶음 머리글 · 띠 안의 행(옵션명 | 칸). 작은 컨트롤은 칸 열 오른쪽 끝 ----
         bar = theme.METRICS["barControl"]
 
-        # ---- 일반 — 「앱」 언어 · 테마 · 애니메이션(앱 설정, #649) / 「다운로드가 끝나면」 다운로드 후 동작 ----
+        # ---- 일반 — 「앱」 언어 · 테마 · 애니메이션(앱 설정, #649) / 「다운로드가 끝나면」 다운로드 후 동작 · 알림 ----
         general = self.page["general"]
         self.generalRows = _RowStack(general, "generalGridLayout")
         self.appHeader = self.generalRows.header("app")
         self.languageLabel = _option_label(general)
         self.languageLabel.setObjectName("languageLabel")
-        self.language = ChoiceCombo(general)
+        # 언어는 다음 실행부터 적용된다 — 같은 줄 선택 칸 바로 왼쪽에 흐린 안내 한 줄(#649 오너 실기). 행 높이는 48
+        # 그대로다. 안내는 오른쪽 정렬로 칸에 붙고(ATTACHED_GAP), 옵션명 「언어」 오른쪽 빈 자리(라벨 열 남는 폭)까지
+        # 쓴다(label_room). 그래도 옵션명과 부딪칠 만큼 좁으면 말줄임 · 잘렸을 때만 전체 글 툴팁
+        self.languageBox = QWidget(general)
+        self.languageBox.setObjectName("languageBox")
+        languageLine = QHBoxLayout(self.languageBox)
+        languageLine.setContentsMargins(0, 0, 0, 0)
+        languageLine.setSpacing(ATTACHED_GAP)
+        self.languageNote = ElidingLabel(self.languageBox, tip_when_elided=True)
+        self.languageNote.setObjectName("languageNote")
+        self.languageNote.setTextFormat(Qt.TextFormat.PlainText)
+        self.languageNote.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.language = ChoiceCombo(self.languageBox)
         self.language.setObjectName("language")
-        self.generalRows.row(self.languageLabel, self.language)
+        languageLine.addWidget(self.languageNote, 1)
+        languageLine.addWidget(self.language, 0)
+        self.generalRows.row(self.languageLabel, self.languageBox, label_room=True)
         self.themeLabel = _option_label(general)
         self.themeLabel.setObjectName("themeLabel")
         self.theme = ChoiceCombo(general)
@@ -698,6 +801,9 @@ class SettingDialog(QDialog):
         self.afterDownload = ChoiceCombo(general)
         self.afterDownload.setObjectName("afterDownload")
         self.generalRows.row(self.afterDownloadLabel, self.afterDownload)
+        self.finishNoticeRow = _CheckRow(general, "finishNotice")
+        self.finishNotice = self.finishNoticeRow.check
+        self.generalRows.row(self.finishNoticeRow.label, self.finishNotice)
         self.generalRows.end()
 
         # ---- 다운로드 — 「저장 위치」 기본 저장 위치 · 즐겨찾기 / 「새 카드 기본값」 기본 해상도(#646, 설계 §14.3) ·
@@ -805,15 +911,55 @@ class SettingDialog(QDialog):
         self.accountRows.row(self.helpButton, None)
         self.accountRows.end()
 
-        # ---- 고급 — 「로그」 로그 폴더(#649) ----
+        # ---- 고급 — 「로그」 상세 로그 · 로그 폴더 / 「설정」 설정 폴더 · 초기화 / 「정보」 버전 · 진단 정보(#649) ----
         advanced = self.page["advanced"]
         self.advancedRows = _RowStack(advanced, "advancedGridLayout")
         self.logHeader = self.advancedRows.header("log")
+        self.verboseLogRow = _CheckRow(advanced, "verboseLog")
+        self.verboseLog = self.verboseLogRow.check
+        self.advancedRows.row(self.verboseLogRow.label, self.verboseLog)
         self.logsFolderLabel = _option_label(advanced)
         self.logsFolderLabel.setObjectName("logsFolderLabel")
         self.logsFolder = QPushButton(advanced)
         self.logsFolder.setObjectName("logsFolder")
         self.advancedRows.row(self.logsFolderLabel, self.logsFolder)
+        self.settingsHeader = self.advancedRows.header("settings")
+        self.settingsFolderLabel = _option_label(advanced)
+        self.settingsFolderLabel.setObjectName("settingsFolderLabel")
+        self.settingsFolder = QPushButton(advanced)
+        self.settingsFolder.setObjectName("settingsFolder")
+        self.advancedRows.row(self.settingsFolderLabel, self.settingsFolder)
+        self.resetLabel = _option_label(advanced)
+        self.resetLabel.setObjectName("resetSettingsLabel")
+        self.resetButton = QPushButton(advanced)
+        self.resetButton.setObjectName("resetSettings")
+        self.advancedRows.row(self.resetLabel, self.resetButton)
+        self.aboutHeader = self.advancedRows.header("about")
+        self.versionLabel = _option_label(advanced)
+        self.versionLabel.setObjectName("versionLabel")
+        # 버전 글은 복사 버튼 왼쪽에 붙는다 — 개발 버전은 길어 좁은 창에서 줄인다(복사는 전체 글)
+        self.versionBox = QWidget(advanced)
+        self.versionBox.setObjectName("versionBox")
+        versionRow = QHBoxLayout(self.versionBox)
+        versionRow.setContentsMargins(0, 0, 0, 0)
+        self.versionText = ElidingLabel(self.versionBox, tip_when_elided=True)
+        self.versionText.setObjectName("versionText")
+        self.versionText.setTextFormat(Qt.TextFormat.PlainText)
+        self.versionText.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.versionCopy = _CopyButton(
+            self.versionBox,
+            "versionCopy",
+            lambda: self.versionCopy.put(config.get_app_version()),
+        )
+        versionRow.addWidget(self.versionText, 1)
+        versionRow.addWidget(self.versionCopy)
+        self.advancedRows.row(self.versionLabel, self.versionBox, wide=True)
+        self.diagnosticsLabel = _option_label(advanced)
+        self.diagnosticsLabel.setObjectName("diagnosticsLabel")
+        self.diagnostics = DiagnosticsReader(dialog)
+        self.diagnosticsCopy = _CopyButton(advanced, "diagnosticsCopy", self.diagnostics.request)
+        self.diagnostics.ready.connect(self.diagnosticsCopy.put)
+        self.advancedRows.row(self.diagnosticsLabel, self.diagnosticsCopy)
         self.advancedRows.end()
 
         # 탭 안 선택 칸은 같은 폭 — 가장 넓은 선택지에 맞춘다(선택지를 채운 뒤 · 번역 뒤 다시 맞춘다). 기본 크기 규칙
@@ -951,6 +1097,7 @@ class SettingDialog(QDialog):
         self.helpButton.setText(self.tr("Help"))
         self.afterDownloadLabel.setText(self.tr("After Download"))
         self.languageLabel.setText(self.tr("Language"))
+        self.languageNote.setText(self.tr("Takes effect after restart"))
         self.logsFolderLabel.setText(self.tr("Logs Folder"))
         self.downloadPathLabel.setText(self.tr("Default save location"))
         self.downloadPathBrowse.setText(self.tr("Browse…"))
@@ -998,7 +1145,26 @@ class SettingDialog(QDialog):
         for key, check_row in self.displayRows.items():
             check_row.setText(display_texts[key])
         self.animationsRow.setText(self.tr("Smooth animations"))
+        self.finishNoticeRow.setText(self.tr("Show a notification"))
+        self.verboseLogRow.setText(self.tr("Detailed logs"))
         self.logsFolder.setText(self.tr("Open"))
+        self.settingsFolderLabel.setText(self.tr("Settings Folder"))
+        self.settingsFolder.setText(self.tr("Open"))
+        self.resetLabel.setText(self.tr("Reset all settings"))
+        self.resetButton.setText(self.tr("Reset…"))
+        self.versionLabel.setText(self.tr("Version"))
+        self.versionText.setText(config.get_app_version())
+        self.diagnosticsLabel.setText(self.tr("Diagnostic info"))
+        # 같은 글의 버튼이 둘씩이라(열기 · 복사) 화면 낭독기가 어느 항목인지 읽게 한다
+        for button, label in (
+            (self.logsFolder, self.logsFolderLabel),
+            (self.settingsFolder, self.settingsFolderLabel),
+            (self.versionCopy, self.versionLabel),
+            (self.diagnosticsCopy, self.diagnosticsLabel),
+        ):
+            button.setAccessibleDescription(label.text())
+        for button in (self.versionCopy, self.diagnosticsCopy):
+            button.setTexts(self.tr("Copy"), self.tr("Copied"))
         self.appHeader.setText(self.tr("App"))
         self.finishHeader.setText(self.tr("When downloads finish"))
         self.saveHeader.setText(self.tr("Save location"))
@@ -1006,6 +1172,8 @@ class SettingDialog(QDialog):
         self.cardHeader.setText(self.tr("Cards"))
         self.cookieHeader.setText(self.tr("Cookies"))
         self.logHeader.setText(self.tr("Logs"))
+        self.settingsHeader.setText(self.tr("Settings"))
+        self.aboutHeader.setText(self.tr("About"))
         self._fitWidths()
 
     def _fitWidths(self) -> None:
@@ -1092,14 +1260,20 @@ class SettingDialog(QDialog):
         if index != -1:
             self.afterDownload.setCurrentIndex(index)
 
-        # 언어 이름은 그 언어로 쓴다 — 번역하지 않는다
+        self.finishNotice.setChecked(bool(settings.load_setting("finishNotice")))
+
+        # 언어 이름은 그 언어로 쓴다 — 번역하지 않는다. 고르지 않았으면 시스템 언어를 보인다 — 손대지 않고 저장하면
+        # 바뀐 키가 아니라 행을 쓰지 않는다(#649)
         self.language.addItem("English", "en_US")
         self.language.addItem("한국어", "ko_KR")
-        index = self.language.findData(settings.load_setting("language"))
+        index = self.language.findData(resolve_language(settings.load_setting("language")))
         if index != -1:
             self.language.setCurrentIndex(index)
 
         self.logsFolder.clicked.connect(self.openLogsFolder)
+        self.verboseLog.setChecked(bool(settings.load_setting("verboseLog")))
+        self.settingsFolder.clicked.connect(self.openSettingsFolder)
+        self.resetButton.clicked.connect(self.resetSettings)
 
         # 다운로드 탭(#646) — 칸 값은 창이 들고 있다가 저장 때 쓴다
         self._downloadPath: str = settings.load_setting("downloadPath")
@@ -1163,6 +1337,8 @@ class SettingDialog(QDialog):
             # 빈 칸은 설정 검증(settings._name_template)이 기본 템플릿으로 바꿔 저장한다(#648)
             "fileNameTemplate": self.nameTemplate.text(),
             "theme": self.theme.currentData(),
+            "finishNotice": self.finishNotice.isChecked(),
+            "verboseLog": self.verboseLog.isChecked(),
             card_display.ANIMATIONS_KEY: self.animations.isChecked(),
             **{key: check.isChecked() for key, check in self.displayChecks.items()},
         }
@@ -1187,7 +1363,12 @@ class SettingDialog(QDialog):
         # 말풍선은 창의 자식이라 쪽이 굴러가거나 탭이 바뀌면 자리를 다시 맞춘다(#648)
         self.pageScroll["download"].verticalScrollBar().valueChanged.connect(self.nameError.follow)
         self.pages.currentChanged.connect(self.nameError.follow)
-        for check in (self.animations, *self.displayChecks.values()):
+        for check in (
+            self.animations,
+            self.finishNotice,
+            self.verboseLog,
+            *self.displayChecks.values(),
+        ):
             check.toggled.connect(self._refreshButtons)
 
     def _refreshButtons(self) -> None:
@@ -1206,13 +1387,18 @@ class SettingDialog(QDialog):
     # ---- 닫기 ----
 
     def accept(self) -> None:
-        """바뀐 키만 한 번에 쓰고 닫는다 — 창을 연 뒤 다른 곳이 바꾼 키를 되돌리지 않는다 (#519)."""
+        """바뀐 키만 한 번에 쓰고 닫는다 — 창을 연 뒤 다른 곳이 바꾼 키를 되돌리지 않는다 (#519).
+
+        언어가 바뀐 키에 있으면 닫은 뒤 `languageChanged`를 낸다 — 언어는 다음 실행부터라 본 창이 한 번 알린다(#649).
+        """
         if name_template_problem(self.nameTemplate.text()) is not None:
             return  # 저장 버튼 · Ctrl+S · 닫기 확인이 이미 막는다 — 부르는 길이 더 생겨도 쓰지 않는다(#648)
         changes = self.changes()
         if changes:
             settings.update_settings(changes)
-        return super().accept()
+        super().accept()
+        if "language" in changes:
+            self.languageChanged.emit()  # 창을 닫은 뒤 — 안내가 본 창 위에 뜬다(#649)
 
     def reject(self) -> None:
         """아무것도 쓰지 않고 닫는다 — 취소 버튼 · Esc."""
@@ -1332,6 +1518,12 @@ class SettingDialog(QDialog):
             self._opened = True
             self._fitOpeningHeight()
         super().showEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """창이 닫히면 읽는 중인 진단 정보를 버린다 — 닫은 뒤 클립보드가 바뀌지 않게(#649). 최소화는 닫기가 아니다."""
+        if not event.spontaneous():
+            self.diagnostics.cancel()
+        super().hideEvent(event)
 
     def event(self, event: QEvent) -> bool:
         """레이아웃 요청을 처리한 뒤 창 최대 폭을 다시 맞춘다 — 그때 최소폭이 바뀌었을 수 있다."""
@@ -1528,7 +1720,58 @@ class SettingDialog(QDialog):
         QMessageBox.information(self, self.tr("Helper"), msg)
 
     def openLogsFolder(self) -> None:
-        """로그 폴더를 연다 — 3-OS 공통으로 `QDesktopServices`를 쓴다 (#181)."""
-        path = settings.logs_dir()
+        """로그 폴더를 연다 (#181)."""
+        self._openFolder(settings.logs_dir())
+
+    def openSettingsFolder(self) -> None:
+        """설정 폴더(앱 데이터 폴더)를 연다 (#649)."""
+        self._openFolder(settings.data_dir())
+
+    def _openFolder(self, path: str) -> None:
+        """폴더를 연다 — 3-OS 공통으로 `QDesktopServices`를 쓴다. 못 열면 알린다 (#181)."""
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
-            QMessageBox.warning(self, self.tr("Warning"), f"'{path}'을(를) 열 수 없습니다.")
+            message = self.tr("Could not open '{0}'.").format(path)
+            QMessageBox.warning(self, self.tr("Warning"), message)
+
+    def resetSettings(self) -> None:
+        """확인을 받고 모든 설정 키를 지운 뒤 창을 닫는다 — 취소하면 아무 일도 없다 (#649).
+
+        지우기가 예외로 실패하면 창이 그대로 남는다(저장과 같다). `settingsReset`은 창을 닫은 뒤에 낸다.
+        """
+        if not self.askReset():
+            return
+        settings.reset_settings()
+        self.reject()
+        self.settingsReset.emit()
+
+    def askReset(self) -> bool:
+        """초기화 확인 대화상자를 띄운다 — 초기화를 누르면 True. 기본 버튼(Enter)과 Esc는 취소다.
+
+        열린 동안 `resetPrompt`에 둔다(테스트가 버튼을 누른다).
+        """
+        box = QMessageBox(self)
+        box.setObjectName("settingsResetPrompt")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.tr("Reset all settings"))
+        box.setText(self.tr("Reset all settings to their defaults?"))
+        box.setInformativeText(
+            self.tr(
+                "This also deletes your cookies and favorites.\n"
+                "The language changes the next time you open the app."
+            )
+        )
+        reset = box.addButton(self.tr("Reset"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        reset.setObjectName("resetConfirm")
+        cancel.setObjectName("resetCancel")
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        watch_dialog_buttons(box)  # 키보드 초점에만 버튼 테두리(#622)
+        self.resetPrompt = box
+        try:
+            box.exec()
+        finally:
+            self.resetPrompt = None
+        clicked = box.clickedButton()
+        box.deleteLater()
+        return clicked is reset

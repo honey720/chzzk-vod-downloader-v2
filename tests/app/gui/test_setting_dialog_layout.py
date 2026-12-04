@@ -48,7 +48,7 @@ from tests.support.settings_db import write_settings
 #: 각 탭 쪽의 (라벨, 필드) 짝 — objectName. 도움말 버튼은 라벨 열에 홀로 있다.
 ROWS = {
     "generalPage": [  # 체크박스 행은 test_setting_check_rows가 잰다
-        ("languageLabel", "language"),
+        ("languageLabel", "languageBox"),  # 안내 글 + 선택 칸 — 칸 열 전체(#649)
         ("themeLabel", "theme"),
         ("afterDownloadLabel", "afterDownload"),
     ],
@@ -59,12 +59,26 @@ ROWS = {
         ("fileNameTemplateLabel", "fileNameTemplateBox"),  # 입력 칸 · 칩 · 미리 보기(#648)
     ],
     "accountPage": [("nidautLabel", "nidaut"), ("nidsesLabel", "nidses")],
-    "advancedPage": [("logsFolderLabel", "logsFolder")],
+    "advancedPage": [  # #649
+        ("logsFolderLabel", "logsFolder"),
+        ("settingsFolderLabel", "settingsFolder"),
+        ("resetSettingsLabel", "resetSettings"),
+        ("versionLabel", "versionBox"),
+        ("diagnosticsLabel", "diagnosticsCopy"),
+    ],
 }
 #: 목록 첫 줄 글자에 맞추는 라벨 — `test_favorites_label_text_sits_on_the_first_row`가 잰다(#646)
 LIST_LABELS = {"favoritesLabel"}
 #: 칸 열 오른쪽 끝에 자기 폭으로 서는 작은 컨트롤 — 나머지 칸은 칸 열 전체(#673)
-SMALL_FIELDS = {"language", "afterDownload", "defaultResolution", "theme", "logsFolder"}
+SMALL_FIELDS = {
+    "afterDownload",
+    "defaultResolution",
+    "theme",
+    "logsFolder",
+    "settingsFolder",
+    "resetSettings",
+    "diagnosticsCopy",
+}
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
 TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox", "fileNameTemplateBox"}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
@@ -74,7 +88,8 @@ TAB_ORDER = {
         "theme",
         "animations",
         "afterDownload",
-    ],  # 「앱」 셋(#649) → 다운로드 후 동작
+        "finishNotice",
+    ],  # 「앱」 셋(#649) → 다운로드 후 동작 · 알림
     "download": [  # 경로 줄 버튼 둘 → 즐겨찾기 목록 → 즐겨찾기 버튼 다섯 → 기본 해상도(#646)
         "downloadPathBrowse",
         "downloadPathDefault",
@@ -95,7 +110,14 @@ TAB_ORDER = {
     ],
     "display": ["cardCompactThumbnail", "cardStateTint"],  # 「카드」 체크박스 둘(#649)
     "account": ["nidaut", "nidses", "helpButton"],
-    "advanced": ["logsFolder"],
+    "advanced": [
+        "verboseLog",
+        "logsFolder",
+        "settingsFolder",
+        "resetSettings",
+        "versionCopy",
+        "diagnosticsCopy",
+    ],
 }
 TAB_BUTTONS = [f"settingsTab_{key}" for key in TAB_KEYS]  # 탭 줄 — 쪽 위젯보다 앞
 CAP = 560  # 행 칸 최대 폭(px) — 오너 결정(#673)

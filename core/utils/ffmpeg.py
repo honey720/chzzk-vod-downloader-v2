@@ -884,6 +884,27 @@ def run_ffmpeg(
         raise FFmpegError(f"ffmpeg 실행 실패: {e}") from e
 
 
+# ffmpeg 버전을 묻는 실행의 제한 시간(초) — 보통 1초 안에 끝난다
+VERSION_TIMEOUT = 5.0
+
+# `ffmpeg -version` 첫 줄의 버전 — 경로 구분자가 든 글은 받지 않는다(진단 글에 경로가 섞이지 않게)
+_VERSION_LINE = re.compile(r"^ffmpeg version ([\w.+~:-]+)(?=\s|$)")
+
+
+def ffmpeg_version() -> str | None:
+    """쓰는 ffmpeg의 버전 글을 돌려준다 — 찾지 못했거나 읽지 못하면 None (#649).
+
+    ffmpeg를 한 번 실행하고 끝날 때까지 기다린다(최대 `VERSION_TIMEOUT`초).
+    """
+    try:
+        done = run_ffmpeg(["-version"], timeout=VERSION_TIMEOUT)
+    except FFmpegError as error:
+        logger.warning("ffmpeg 버전을 읽지 못했다: %s", error)
+        return None
+    match = _VERSION_LINE.match(done.stdout)
+    return match.group(1) if match else None
+
+
 def parse_out_time(line: str) -> float | None:
     """``-progress``가 낸 한 줄에서 출력 시각(초)을 읽는다. 그 줄이 아니거나 값이 없으면 None.
 

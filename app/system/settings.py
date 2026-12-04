@@ -312,8 +312,11 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("cookies", {name: "" for name in COOKIE_NAMES}, _cookies),
     # 다운로드 완료 후 동작 — 설정 창(app/views/dialog.py)의 세 항목
     Setting("afterDownload", "none", _one_of(("none", "sleep", "shutdown"))),
-    # UI 언어 — 설정 창의 두 항목이자 translations/*.qm의 이름
-    Setting("language", "en_US", _one_of(("en_US", "ko_KR"))),
+    # 다운로드 끝 OS 알림 — 거짓이면 작업 표시줄 깜빡임 · 트레이 알림을 띄우지 않는다(#649)
+    Setting("finishNotice", True, _boolean),
+    # UI 언어 — "system"은 시스템 언어(한국어면 한국어, 아니면 English)다. 나머지 둘은 설정 창의 두 항목이자
+    # translations/*.qm의 이름이다. 풀이는 app/system/ui_language.py 한 곳(#649)
+    Setting("language", "system", _one_of(("system", "en_US", "ko_KR"))),
     # 기본 저장 위치 — 앱은 늘 이 위치로 시작한다(#495). 빈 값 = 미설정 → 시스템 다운로드 폴더 폴백.
     # 실존 여부는 사용처(_default_download_path)가 본다 — 외장 드라이브 분리 대비. 저장 위치를
     # 골라도 이 값은 바뀌지 않는다(바꾼 위치는 recentPaths에 남는다). 2.11까지는 마지막으로 쓴
@@ -345,6 +348,8 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("animations", None, _optional_boolean),
     # 앱 테마 — "system"은 OS 라이트/다크를 따르고 나머지 둘은 고정이다(#649). 설정 창 일반 탭이 고른다
     Setting("theme", "system", _one_of(("system", "dark", "light"))),
+    # 상세 로그 — 참이면 앱 로그에 DEBUG까지, 거짓이면 INFO부터 남긴다(app/system/log_setup.py, #649)
+    Setting("verboseLog", False, _boolean),
 )
 
 
@@ -754,7 +759,7 @@ def _repair_rows(conn: sqlite3.Connection) -> None:
 def reset_settings(key: str | None = None) -> None:
     """설정을 기본값으로 되돌린다 — 그 키의 행(키가 없으면 전부)을 지운다. 읽으면 기본값이 나온다.
 
-    설정 파일을 지워 초기화하던 길이 없어져 둔 것이다. 메뉴 항목은 화면 개편 때 붙인다.
+    설정 파일을 지워 초기화하던 길이 없어져 둔 것이다. 설정 창 고급 탭의 설정 초기화가 전부를 지운다(#649).
     표에 없는 키는 `KeyError`.
     """
     global _memory
