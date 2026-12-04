@@ -51,6 +51,15 @@ TEMPLATE_COMMENTS = (
     "<!-- 무엇을 어떻게 바꿨는지 요약 -->",
     "<!-- 판단이 필요했던 지점",
 )  # PR 템플릿
+# PR 템플릿 「검증」의 CodeRabbit CLI 리뷰 줄 — 채운 꼴 · 「해당 없음」 꼴(cut-probe pr_gate.py와 같은 꼴)
+CLI_LINE_RE = re.compile(
+    r"^\s*-\s*\[(?P<check>[ xX])\]\s*CodeRabbit CLI 리뷰:\s*(?P<value>.*?)\s*$", re.M
+)
+CLI_FILLED_RE = re.compile(
+    r"^\d+(?:\.\d+){1,3} · 지적 \d+건\(Critical \d+ · Major \d+ · Minor \d+\) · 처리 — 고침 \d+ · 까닭 \d+$"
+)
+CLI_NONE = "해당 없음(app/ · core/ 변경 없음)"
+CODE_PATHS = ("app/", "core/")  # CLI 리뷰가 필요한 자리
 LINK_RE = re.compile(r"\b(Closes|Refs) #(\d+)\b")
 CLOSE_WORD_RE = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", re.I)
 COMMENT_HEAD = "🤖 **Claude** —"  # privacy.md 코멘트 첫 줄
@@ -185,6 +194,7 @@ def check_pr(
     issue_labels: list[str] | None = None,
     owner_pr: bool = True,
     by_agent: bool = False,
+    files: list[str] | None = None,
 ) -> list[Finding]:
     """PR 제목 · 본문 · 브랜치 · 라벨 · 마일스톤을 검사한다.
 
@@ -195,6 +205,7 @@ def check_pr(
         owner_pr: 저장소 안 브랜치에서 낸 PR이면 True. 외부 기여자(포크) PR은 모두 알리기로 낮춘다
         issue_labels: 대응 이슈의 라벨(모르면 None — 라벨 일치 검사를 건너뛴다)
         by_agent: 에이전트가 내는 명령이면 True(Claude hook). `agent` 라벨이 없으면 막는다
+        files: PR이 바꾼 파일 경로(모르면 None — CLI 리뷰 줄은 어느 꼴이든 채워졌는지만 본다)
     """
     out: list[Finding] = []
     body = body or ""
@@ -252,6 +263,8 @@ def check_pr(
         if not first.strip():
             out.append(Finding("warn", "pr-summary", "본문 최상단 요약(3~5줄) 없음"))
         out += check_placeholder(body)
+        out += check_cli_review(body, files)
+        out += check_test_type(title, files)
         if by_agent and "agent" not in labels_set:
             out.append(Finding("block", "agent-label", "에이전트 PR에 `agent` 라벨 없음"))
         elif owner_pr and "agent" not in labels_set:
@@ -342,6 +355,38 @@ def check_attribution(text: str) -> list[Finding]:
         if rx.search(prose):
             out.append(Finding("block", rule, "Claude 귀속 줄"))
     return out
+
+
+def check_cli_review(body: str, files: list[str] | None) -> list[Finding]:
+    """PR 본문 「검증」의 CodeRabbit CLI 리뷰 줄이 채워졌는지 본다.
+
+    `app/` · `core/`를 바꾼 PR은 채운 꼴만 통과한다. 그 밖의 PR은 채운 꼴 또는 「해당 없음」 꼴이면 통과한다.
+    줄이 없거나 템플릿 그대로(체크 안 함 · `<판>`)면 막는다. 바꾼 파일을 모르면(None) 두 꼴 모두 받는다.
+    """
+    m = CLI_LINE_RE.search(body)
+    if not m:
+        return [Finding("block", "cli-review", "「검증」에 CodeRabbit CLI 리뷰 줄 없음")]
+    value = m.group("value")
+    filled = m.group("check") != " " and bool(CLI_FILLED_RE.match(value))
+    none = m.group("check") != " " and value == CLI_NONE
+    code = files is not None and any(f.startswith(CODE_PATHS) for f in files)
+    if filled or (none and not code):
+        return []
+    if none and code:
+        return [Finding("block", "cli-review", "app/ · core/를 바꿨는데 CLI 리뷰가 「해당 없음」")]
+    return [Finding("block", "cli-review", "CodeRabbit CLI 리뷰 줄이 비었거나 체크 안 함")]
+
+
+def check_test_type(title: str, files: list[str] | None) -> list[Finding]:
+    """바꾼 파일이 `tests/`뿐인데 제목 타입이 `test:`가 아니면 알린다."""
+    m = TITLE_RE.match(title.strip())
+    if not files or not m or m.group("type") == "test":
+        return []
+    if all(f.startswith("tests/") for f in files):
+        return [
+            Finding("warn", "test-type", f"바꾼 파일이 tests/뿐인데 제목 타입이 {m.group('type')}")
+        ]
+    return []
 
 
 def check_placeholder(body: str) -> list[Finding]:

@@ -11,6 +11,7 @@ Closes #
 - [ ] `uv run ruff check .` 통과
 - [ ] `xvfb-run -a uv run pytest` 전체 통과
 - [ ] 새 로직에 대한 테스트 추가됨 (core 변경 시)
+- [ ] CodeRabbit CLI 리뷰: <판> · 지적 N건(Critical · Major · Minor) · 처리 — 고침 N · 까닭 N
 
 ## 아키텍처 체크
 
