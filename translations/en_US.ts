@@ -20,10 +20,6 @@
         <translation>File name</translation>
     </message>
     <message>
-        <source>Default</source>
-        <translation>Default</translation>
-    </message>
-    <message>
         <source>Resolution</source>
         <translation>Resolution</translation>
     </message>
@@ -696,6 +692,58 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Default resolution</translation>
     </message>
     <message>
+        <source>File name template</source>
+        <translation>File name template</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>Live date</source>
+        <translation>Live date</translation>
+    </message>
+    <message>
+        <source>Date added</source>
+        <translation>Date added</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>Video ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>Channel</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>The video&apos;s original title</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>The chosen resolution, like 1080p</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>The day the stream went live</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>The day the video was added to the list</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>The number at the end of the video address</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>The channel name</translation>
+    </message>
+    <message>
         <source>Theme</source>
         <translation>Theme</translation>
     </message>
@@ -802,6 +850,30 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Rename favorite</source>
         <translation>Rename favorite</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>Preview: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>Unknown item: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>The template is too long.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Weekend evening gaming stream</source>
+        <translation>Weekend evening gaming stream</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>DailyStream</translation>
     </message>
     <message>
         <source>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</source>

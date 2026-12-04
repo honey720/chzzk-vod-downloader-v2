@@ -44,6 +44,7 @@ VALID = {
     "animations": False,
     "defaultResolution": 720,
     "theme": "light",
+    "fileNameTemplate": "{channel} {title}",
 }
 
 
@@ -178,6 +179,13 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
             ("defaultResolution", "720"),
             ("defaultResolution", 720.5),
             ("defaultResolution", None),
+            # 파일명 템플릿(#648) — 쓸 수 있는 글만
+            ("fileNameTemplate", "{title}/{resolution}"),
+            ("fileNameTemplate", "{title}\n"),
+            ("fileNameTemplate", "{foo}"),
+            ("fileNameTemplate", "a" * 101),
+            ("fileNameTemplate", 1),
+            ("fileNameTemplate", None),
             # 테마(#649) — 세 이름만
             ("theme", "auto"),
             ("theme", "Dark"),

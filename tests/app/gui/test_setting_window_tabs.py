@@ -57,6 +57,8 @@ ITEM_TABS = {
     # 일반 탭 「앱」(#649)
     "theme": "general",
     "themeLabel": "general",
+    "fileNameTemplate": "download",  # #648
+    "fileNameTemplateLabel": "download",
     "animations": "general",
     "animationsLabel": "general",
     # 화면 탭 체크박스(#645)
@@ -77,6 +79,7 @@ SAVED = {
     "cardCompactThumbnail": True,
     "animations": False,
     "theme": "light",
+    "fileNameTemplate": "{channel} {title}",
 }
 
 
@@ -106,6 +109,10 @@ def _change_theme(dialog: SettingDialog) -> None:
     dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
 
 
+def _change_template(dialog: SettingDialog) -> None:
+    dialog.nameTemplate.setText("{title}")
+
+
 def _toggle(key: str) -> Callable[[SettingDialog], None]:
     """체크박스(objectName = 설정 키) 하나를 뒤집는 동작(#645)."""
     return lambda dialog: dialog.findChild(QCheckBox, key).toggle()
@@ -122,6 +129,7 @@ FIELDS: dict[str, tuple[Callable[[SettingDialog], None], str, object]] = {
     "cardCompactThumbnail": (_toggle("cardCompactThumbnail"), "cardCompactThumbnail", False),
     "animations": (_toggle("animations"), "animations", True),
     "theme": (_change_theme, "theme", "dark"),
+    "fileNameTemplate": (_change_template, "fileNameTemplate", "{title}"),
 }
 
 
@@ -129,6 +137,8 @@ def _shown_value(dialog: SettingDialog, key: str) -> object:
     """설정 창 칸이 보이는 값 — 키마다 저장할 꼴로."""
     if key == "cookies":
         return {"NID_AUT": dialog.nidaut.text(), "NID_SES": dialog.nidses.text()}
+    if key == "fileNameTemplate":
+        return dialog.nameTemplate.text()
     check = dialog.findChild(QCheckBox, key)
     if check is not None:
         return check.isChecked()

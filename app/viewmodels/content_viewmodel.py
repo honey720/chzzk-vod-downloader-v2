@@ -39,6 +39,7 @@ from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
 from app.viewmodels.model import ContentListModel
+from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name, fill_file_name
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
 from app.system import settings
@@ -278,6 +279,8 @@ class ContentViewModel(QObject):
         # 조회 중인 워커 → 등록할 때의 기본 해상도(None = 가장 높은 것). 조회 사이 설정을 바꿔도 등록한
         # 때의 값으로 고른다 — 「저장 뒤 추가하는 카드부터」(#646)
         self._pendingResolutions: dict[FetchJob, int | None] = {}
+        # 조회 중인 등록의 파일명 템플릿 — 등록한 때의 설정(#648)
+        self._pendingTemplates: dict[FetchJob, str] = {}
         # 구간 편집 창이 열려 있는 카드 (#309). 다운로드 대상에서 건너뛴다 — 상태
         # (DownloadState)로 만들지 않는다. 엔진과 카드는 이 값을 모른다
         self._editingItem: ContentItem | None = None
@@ -318,6 +321,7 @@ class ContentViewModel(QObject):
         self._pendingPlaceholders[worker] = placeholder
         self._relays[worker] = relay
         self._pendingResolutions[worker] = preferred_resolution()
+        self._pendingTemplates[worker] = settings.load_setting("fileNameTemplate")
         if len(self._pendingPlaceholders) == 1:
             self.fetchingChanged.emit(True)
 
@@ -331,6 +335,7 @@ class ContentViewModel(QObject):
         placeholder = self._pendingPlaceholders.pop(worker, None)
         self._relays.pop(worker, None)
         preferred = self._pendingResolutions.pop(worker, None)
+        template = self._pendingTemplates.pop(worker, None)
         self._emitFetchingDone()
         if placeholder is None:
             return
@@ -361,6 +366,8 @@ class ContentViewModel(QObject):
             liveRewindPlaybackJson,
         )
         item.preferred_resolution = preferred
+        # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
+        fill_file_name(item, template or "")
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -368,6 +375,7 @@ class ContentViewModel(QObject):
         placeholder = self._pendingPlaceholders.pop(worker, None)
         self._relays.pop(worker, None)
         self._pendingResolutions.pop(worker, None)
+        self._pendingTemplates.pop(worker, None)
         self._emitFetchingDone()
         if placeholder is not None:
             row = self.model.getRow(placeholder)
@@ -627,7 +635,11 @@ class ContentViewModel(QObject):
             # 조립·중복 회피는 core가 단일 지점으로 담당한다 — 같은 제목이
             # 이미 있으면 " (n)"이 붙은 새 경로를 받는다 (#105)
             item.output_path = build_output_path(
-                item.download_path, item.title, item.resolution, item.resolution_tag
+                item.download_path,
+                ensure_file_name(item),
+                item.resolution,
+                item.resolution_tag,
+                AS_IS_TEMPLATE,
             )
         else:
             item.output_path = ensure_unique_path(os.path.join(item.download_path, "video.mp4"))

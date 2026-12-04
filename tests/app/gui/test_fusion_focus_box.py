@@ -61,7 +61,6 @@ DIALOG_CASES: dict[str, tuple[str, Callable[[QWidget], QWidget], int]] = {
     "settingTab": ("setting", lambda d: _checked_tab(d), LIFTED_EDGE),
     "settingCancel": ("setting", lambda d: _box_button(d, "Cancel"), 1),
     "settingSave": ("setting", lambda d: _box_button(d, "Save"), 1),
-    "editDefaultName": ("edit", lambda d: d.defaultNameButton, 1),
     "editSections": ("edit", lambda d: d.sectionButton, 1),
     "editBrowse": ("edit", lambda d: d.browseButton, 1),
     "editDefaultPath": ("edit", lambda d: d.defaultPathButton, 1),

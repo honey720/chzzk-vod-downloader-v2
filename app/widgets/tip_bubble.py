@@ -629,9 +629,15 @@ class ErrorTip(QObject):
     창 크기가 바뀌면 말풍선을 대상 아래로 다시 놓는다(대상이 창 안에서 움직인다).
     """
 
-    def __init__(self, target: QWidget) -> None:
+    def __init__(self, target: QWidget, takes_escape: bool = False) -> None:
+        """
+        Args:
+            takes_escape: 참이면 말풍선이 보이는 동안 Esc를 여기서 쓴다 — Esc가 창을 닫는 대화상자에서 말풍선만
+                닫는다(#648). 거짓이면 Esc를 흘려 보낸다
+        """
         super().__init__(target)
         self._target = target
+        self._takesEscape = takes_escape
         self._bubble: TipBubble | None = None
         self._text = ""
         self._watched: list[QObject] = []
@@ -669,6 +675,15 @@ class ErrorTip(QObject):
         self._text = ""
         self._target.removeEventFilter(self)
         self._dismiss()
+
+    def follow(self) -> None:
+        """보이는 말풍선을 대상의 지금 자리로 옮긴다 — 대상이 가려졌으면(스크롤 · 탭 바뀜) 말풍선만 닫는다 (#648)."""
+        if not self.isShowing():
+            return
+        if self._target.visibleRegion().boundingRect() != self._target.rect():
+            self._dismiss()
+        else:
+            self.bubble().showFor(self._target, self._text, side="below", fade=False)
 
     def _reveal(self) -> None:
         """남아 있는 오류 글을 말풍선으로 띄우고 누름 · Esc · 창 크기를 지켜본다."""
@@ -727,6 +742,7 @@ class ErrorTip(QObject):
         elif kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             if self.isShowing():
                 self._dismiss()
+                return self._takesEscape
         elif kind == QEvent.Type.Resize and obj.isWidgetType() and obj is not self._target:
             if self.isShowing():
                 self.bubble().showFor(self._target, self._text, side="below", fade=False)

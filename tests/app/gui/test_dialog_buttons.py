@@ -403,28 +403,6 @@ class TestSectionRowDelete:
         assert _is(edge, "accent"), f"{scheme}: 가장자리 {edge.name()}"
 
 
-class TestSubtleButton:
-    """편집 창 「기본값」(테두리 없는 부차 버튼)도 키보드 초점에 강조색 테두리가 있고 크기는 그대로다."""
-
-    def test_keyboard_focus_draws_an_accent_edge_and_keeps_the_size(
-        self, opened, qtbot: QtBot, scheme: str
-    ) -> None:
-        """키보드 초점을 받은 「기본값」의 가장자리는 accent여야 하고 크기는 그대로여야 한다.
-
-        편집 창의 「기본값」에 Tab 까닭 초점 -> 가장자리 ≈ accent, 초점 전후 크기 같음
-        """
-        dialog, _cancel, _primary = opened("edit")
-        _park(dialog)
-        button = dialog.defaultNameButton
-        size = button.size()
-        edge_before, _face = _edge_and_face(button)
-        assert not _is(edge_before, "accent"), "전제: 초점 전 테두리 없음"
-        _key_focus(qtbot, button)
-        edge, _face = _edge_and_face(button)
-        assert _is(edge, "accent"), f"{scheme}: 가장자리 {edge.name()}"
-        assert button.size() == size
-
-
 class TestConfirmBox:
     """확인 창(「Stop and delete」 · Cancel)은 두 버튼 모두 보조 버튼이다 — 기본 · Esc는 Cancel 그대로."""
 

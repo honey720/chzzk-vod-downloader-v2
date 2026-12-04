@@ -36,6 +36,7 @@ from app.download.logger import DownloadLogger
 from app.viewmodels.content_viewmodel import ContentViewModel
 from app.viewmodels.data import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
+from app.viewmodels.name_template import fill_file_name
 from app.widgets.view import ContentListView
 from app.widgets.widget import ContentItemWidget
 from core.engine.base import PostprocessError
@@ -193,6 +194,8 @@ class _Card:
         )
         self.item.total_size = "595.34 MB"
         self.item.selections = tuple(selections)
+        # 템플릿 "{title} {resolution}"으로 등록한 카드 — 파일 이름 "구간 시험 1080p"(#648)
+        fill_file_name(self.item, "{title} {resolution}")
         self.transfer_seconds = TRANSFER_SECONDS  # 전송이 끝나기까지 시계가 가는 양
         self.fraction = 0.0  # 마지막으로 알린 전송의 진행
         self._started_at = _Clock.now  # 다운로드를 시작한 때의 시계
@@ -762,16 +765,16 @@ def test_cut_failure_card_shows_its_own_reason(card, cause, headline) -> None:
     assert card.status == f"1 failed · 2/3 · {headline}"
 
 
-@pytest.mark.parametrize("changed", ["folder", "title"])
-def test_retry_after_the_folder_or_title_changed_starts_over_in_the_place_now_chosen(
+@pytest.mark.parametrize("changed", ["folder", "name"])
+def test_retry_after_the_folder_or_name_changed_starts_over_in_the_place_now_chosen(
     card, tmp_path, changed
 ) -> None:
-    """실패한 뒤 저장 폴더나 제목을 바꿨으면 이어받지 않고, 지금 고른 폴더 · 제목으로 처음부터 받아야 한다.
+    """실패한 뒤 저장 폴더나 파일 이름을 바꿨으면 이어받지 않고, 지금 고른 폴더 · 이름으로 처음부터 받아야 한다.
 
     구간 셋, 둘째만 실패(옛 폴더에 `_1` · `_3` 파일이 있다).
-    folder: 저장 폴더를 새 폴더로 바꿈 / title: 제목을 "새 제목"으로 바꿈 → ↻ → 시작
+    folder: 저장 폴더를 새 폴더로 바꿈 / name: 파일 이름을 "새 제목 1080p"로 바꿈(#648) → ↻ → 시작
     -> 제출된 content의 section_resume is None, 구간 파일 셋의 폴더 == 아이템의 지금 저장 폴더,
-       파일 이름 == 지금 제목의 `_1` · `_2` · `_3`(" (1)" 없음), 아이템의 완료 구간 수 == 0
+       파일 이름 == 지금 이름의 `_1` · `_2` · `_3`(" (1)" 없음), 아이템의 완료 구간 수 == 0
     """
     _fail_second_section(card)
     if changed == "folder":
@@ -779,13 +782,13 @@ def test_retry_after_the_folder_or_title_changed_starts_over_in_the_place_now_ch
         moved.mkdir()
         card.item.download_path = str(moved)
     else:
-        card.item.title = "새 제목"
+        card.item.file_name = "새 제목 1080p"
 
     card.retry()
     card.restart()
 
     content = card.submission["content"]
-    title = "새 제목" if changed == "title" else "구간 시험"
+    title = "새 제목" if changed == "name" else "구간 시험"
     assert content.section_resume is None
     assert {os.path.dirname(path) for path in content.selection_paths} == {card.item.download_path}
     assert [os.path.basename(path) for path in content.selection_paths] == [

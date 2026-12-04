@@ -924,9 +924,8 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             return
         rep = self.item.unique_reps[index]
         self._pickedIndex = index
-        self.item.resolution = rep[0]
-        self.item.base_url = rep[1]
-        # 해상도가 같은 항목이 둘일 수 있다 — 고른 항목의 스트림까지 기억한다 (#318)
+        # 해상도 · 주소 · 스트림을 함께 고른다 — 해상도가 같은 항목이 둘일 수 있다 (#318). 해상도를 먼저 쓰지
+        # 않는다 — 고르기가 바꾸기 전 해상도로 자동 이름인지 본다(#648)
         self.item.select_rep(rep)
         # 세그먼트 기반(m3u8·hls_aes)은 total_size를 미리 알 수 없어 처리하지 않음
         if not self.item.is_segment_based:

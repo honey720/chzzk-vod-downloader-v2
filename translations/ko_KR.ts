@@ -20,10 +20,6 @@
         <translation>파일명</translation>
     </message>
     <message>
-        <source>Default</source>
-        <translation>기본값</translation>
-    </message>
-    <message>
         <source>Resolution</source>
         <translation>해상도</translation>
     </message>
@@ -695,6 +691,58 @@ Check your connection and cookies, then open this window again.</source>
         <translation>기본 해상도</translation>
     </message>
     <message>
+        <source>File name template</source>
+        <translation>파일명 템플릿</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>원래 제목</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Live date</source>
+        <translation>라이브 날짜</translation>
+    </message>
+    <message>
+        <source>Date added</source>
+        <translation>추가한 날짜</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>영상 ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>채널</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>영상의 원래 제목</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>고른 해상도(예: 1080p)</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>방송이 켜진 날</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>영상을 목록에 추가한 날</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>영상 주소 끝의 번호</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>채널 이름</translation>
+    </message>
+    <message>
         <source>Theme</source>
         <translation>테마</translation>
     </message>
@@ -801,6 +849,30 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Rename favorite</source>
         <translation>즐겨찾기 별칭 고치기</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>미리 보기: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>모르는 항목입니다: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>템플릿이 너무 깁니다.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>파일 이름에 쓸 수 없는 글자가 있습니다: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Weekend evening gaming stream</source>
+        <translation>주말 저녁 게임 방송 다시보기</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>하루방송</translation>
     </message>
     <message>
         <source>Warning</source>

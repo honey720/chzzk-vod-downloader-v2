@@ -1,10 +1,14 @@
 """산출물 경로 유틸 — 파일명 조립·중복 회피·임시 폴더 명명 (#105).
 
-산출물 파일명(`{제목} {해상도}p.mp4`) 조립이 GUI(app/viewmodels/content_viewmodel.py)와
+산출물 파일명(기본 템플릿이면 `{제목} {해상도}p.mp4`) 조립이 GUI(app/viewmodels/content_viewmodel.py)와
 헤드리스 스크립트(scripts/headless_download.py)에 같은 식으로 중복돼
 있었고, 어느 쪽도 기존 파일 존재를 확인하지 않아 같은 제목의 VOD를
 받으면 이전 파일이 경고 없이 덮어써졌다. 이 모듈이 조립·중복 회피의
 단일 지점이다 — 호출부는 build_output_path 하나만 부른다.
+
+파일명 템플릿(#648)도 여기서 푼다. 템플릿 글과 토큰 값은 호출부가 인자로 넘긴다 — core는 설정을
+읽지 않는다. 인자를 넘기지 않으면 기본 템플릿(`DEFAULT_NAME_TEMPLATE`)이고, 그 이름은 템플릿이
+생기기 전과 바이트 단위로 같다.
 
 중복 회피 시점: 경로는 다운로드 시작 직전(output_path 배정 시점)에
 확정된다. 앱은 다운로드를 한 건씩 순차 실행하므로(동시 실행 기본 1)
@@ -27,6 +31,7 @@ import tempfile
 import threading
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from core.utils.disk_speed import measure_write_speed
 from core.models.plan import MAX_SELECTIONS
@@ -76,6 +81,23 @@ _TEMP_DIR_DEEPEST = os.path.join(f"section_{MAX_SELECTIONS - 1}", "head_source.m
 # <조각 번호>_<종류>.mp4(core/sections/hybrid.py — 조각은 셋까지, 가장 긴 종류는 whole) (#323)
 _CUT_DIR_DEEPEST = "0_whole.mp4"
 
+# 기본 파일명 템플릿 — 템플릿이 생기기 전의 이름과 같다 (#648)
+DEFAULT_NAME_TEMPLATE = "{title} {resolution}"
+
+# 템플릿에 쓸 수 있는 토큰 이름 — 저장 글은 화면 언어와 상관없이 이 이름이다 (#648)
+NAME_TOKENS = ("title", "resolution", "live_date", "added_date", "video_id", "channel")
+
+# 템플릿 글자 수 상한 — 설정 창 입력 칸과 설정 검증이 함께 쓴다 (#648)
+MAX_NAME_TEMPLATE = 100
+
+# 템플릿 안의 `{이름}` 하나. 짝이 없는 중괄호는 토큰이 아니라 그냥 글자다
+_NAME_TOKEN = re.compile(r"\{([^{}]*)\}")
+
+# name_template_problem이 돌려주는 까닭 — 쓸 수 없는 글자 · 모르는 토큰 · 너무 긴 템플릿
+TEMPLATE_BAD_CHARACTERS = "characters"
+TEMPLATE_UNKNOWN_TOKEN = "token"
+TEMPLATE_TOO_LONG = "length"
+
 # 배정했지만 아직 디스크에 없을 수 있는 구간 파일 경로 — 프로세스 안의 예약 (#309).
 # 값은 비교용으로 정규화한 절대 경로다
 _reserved_paths: set[str] = set()
@@ -85,6 +107,90 @@ _reserved_lock = threading.Lock()
 def sanitize_filename(name: str) -> str:
     """파일명에 쓸 수 없는 문자를 제거하고 양끝 공백을 정리한다."""
     return _INVALID_FILENAME_CHARS.sub("", name).strip()
+
+
+@dataclass(frozen=True)
+class NameFields:
+    """파일명 템플릿의 토큰 가운데 제목 · 해상도를 뺀 값 — 모르면 빈 글이다 (#648)."""
+
+    live_date: str = ""  # {live_date} — 라이브 시작 날짜 YYYY-MM-DD
+    added_date: str = ""  # {added_date} — 영상을 목록에 추가한 날짜 YYYY-MM-DD
+    video_id: str = ""  # {video_id}
+    channel: str = ""  # {channel}
+
+
+def name_template_problem(template: str) -> tuple[str, str] | None:
+    """템플릿을 쓸 수 없는 까닭을 돌려준다 — 쓸 수 있으면 None (#648).
+
+    토큰 밖의 글자에 파일명에 쓸 수 없는 글자(제어 문자 포함)가 있거나, 모르는 ``{이름}``이 있거나,
+    ``MAX_NAME_TEMPLATE``글자를 넘으면 쓸 수 없다. ``{title}``이 없는 템플릿 · 빈 템플릿 · 짝이 없는
+    중괄호는 막지 않는다. 화면을 모르므로 문구는 부르는 쪽이 만든다.
+
+    Returns:
+        (까닭, 걸린 글) — 까닭은 ``TEMPLATE_*`` 가운데 하나. 걸린 글은 첫 글자 또는 ``{이름}``이고,
+        너무 긴 템플릿이면 빈 글이다
+    """
+    for match in _NAME_TOKEN.finditer(template):
+        if match.group(1) not in NAME_TOKENS:
+            return TEMPLATE_UNKNOWN_TOKEN, match.group(0)
+    bad = _INVALID_FILENAME_CHARS.search(_NAME_TOKEN.sub("", template))
+    if bad:
+        return TEMPLATE_BAD_CHARACTERS, bad.group(0)
+    if len(template) > MAX_NAME_TEMPLATE:
+        return TEMPLATE_TOO_LONG, ""
+    return None
+
+
+def split_name_template(
+    template: str, resolution: int | str, tag: str = "", fields: NameFields = NameFields()
+) -> tuple[str, ...]:
+    """템플릿에서 제목을 뺀 토큰을 풀어 ``{title}`` 앞뒤 글로 나눈다 (#648).
+
+    ``{title}``이 k개면 k + 1개다 — 앞뒤 글을 제목으로 이으면 이름이 된다(``{title}``이 없으면 이름
+    전체 하나). 토큰 값은 정제하고, 템플릿 글자는 쓸 수 없는 글자만 지운다. 모르는 토큰은 글자
+    그대로 둔다. 이름의 양끝이 될 공백은 지운다 — 빈 토큰 옆의 안쪽 공백은 합치지 않는다.
+
+    토큰은 한 번만 푼다 — 값(채널 이름 등)에 든 ``{title}`` 글자는 토큰이 아니다.
+    """
+    values = {
+        "resolution": f"{resolution}p{tag}",
+        "live_date": fields.live_date,
+        "added_date": fields.added_date,
+        "video_id": fields.video_id,
+        "channel": fields.channel,
+    }
+    pieces = [""]
+    end = 0
+    for match in _NAME_TOKEN.finditer(template):
+        pieces[-1] += _INVALID_FILENAME_CHARS.sub("", template[end : match.start()])
+        end = match.end()
+        name = match.group(1)
+        if name == "title":
+            pieces.append("")
+        elif name in values:
+            pieces[-1] += sanitize_filename(values[name])
+        else:
+            pieces[-1] += _INVALID_FILENAME_CHARS.sub("", match.group(0))
+    pieces[-1] += _INVALID_FILENAME_CHARS.sub("", template[end:])
+    pieces[0] = pieces[0].lstrip()
+    pieces[-1] = pieces[-1].rstrip()
+    return tuple(pieces)
+
+
+def output_name(
+    title: str,
+    resolution: int | str,
+    tag: str = "",
+    template: str = DEFAULT_NAME_TEMPLATE,
+    fields: NameFields = NameFields(),
+) -> str:
+    """템플릿을 푼 이름 — 확장자 · 구간 번호 · 중복 표시가 붙기 전, 길이를 맞추기 전이다 (#648).
+
+    설정 창 미리 보기가 쓴다. 산출물 경로는 ``build_output_path`` · ``build_section_output_paths``가
+    같은 규칙으로 만든다.
+    """
+    safe_title, pieces = _named_parts(title, resolution, tag, template, fields)
+    return safe_title.join(pieces)
 
 
 def ensure_unique_path(path: str) -> str:
@@ -104,10 +210,17 @@ def ensure_unique_path(path: str) -> str:
         n += 1
 
 
-def build_output_path(directory: str, title: str, resolution: int, tag: str = "") -> str:
-    """전체 다운로드의 산출물 경로를 조립한다 — 정제·길이 제한·중복 회피 포함.
+def build_output_path(
+    directory: str,
+    title: str,
+    resolution: int,
+    tag: str = "",
+    template: str = DEFAULT_NAME_TEMPLATE,
+    fields: NameFields = NameFields(),
+) -> str:
+    """전체 다운로드의 산출물 경로를 조립한다 — 템플릿 풀기·정제·길이 제한·중복 회피 포함.
 
-    파일명 형식은 기존과 동일한 `{제목} {해상도}p.mp4`이고, 같은 이름이
+    파일명은 템플릿(#648)을 푼 이름 + `.mp4`다. 기본 템플릿이면 `{제목} {해상도}p.mp4`이고, 같은 이름이
     이미 있을 때만 " (n)"이 붙는다. tag는 `{해상도}p` 바로 뒤에 붙는다 — 해상도가 같은
     두 스트림을 가르는 표시(`720p(원본)`)이고, 대부분은 빈 문자열이다(#318). 전체 경로 문자 수 또는 파일명 바이트
     수가 상한을 넘으면 제목 부분만 잘라 맞추되(해상도 접미사·확장자 보존),
@@ -115,16 +228,26 @@ def build_output_path(directory: str, title: str, resolution: int, tag: str = ""
     동일해져 " (n)"만으로 구분되는(식별성 저하) 사태를 막기 위함이다.
     끝 점·공백 문제는 이름 끝에 항상 접미사가 붙는 구조라 발생하지
     않는다(제목의 점은 이름 중간에 놓인다).
+
+    제목을 다 잘라도 넘거나 템플릿에 제목이 없으면 이름 전체의 앞부분을 자르고 그 이름의 해시를
+    붙인다(기본 템플릿은 제외).
     """
-    return ensure_unique_path(_candidate_path(directory, title, resolution, sanitize_filename(tag)))
+    return ensure_unique_path(
+        _candidate_path(directory, title, resolution, sanitize_filename(tag), "", template, fields)
+    )
 
 
 def build_section_output_paths(
-    directory: str, title: str, resolution: int, count: int
+    directory: str,
+    title: str,
+    resolution: int,
+    count: int,
+    template: str = DEFAULT_NAME_TEMPLATE,
+    fields: NameFields = NameFields(),
 ) -> tuple[str, ...]:
     """구간 다운로드의 산출물 경로 count개를 한꺼번에 배정하고 예약한다 (#309).
 
-    파일명은 `{제목} {해상도}p_N.mp4`다. N은 구간 목록의 순서이고 1부터 시작한다.
+    파일명은 템플릿을 푼 이름 + `_N.mp4`다 — 기본 템플릿이면 `{제목} {해상도}p_N.mp4`. N은 구간 목록의 순서이고 1부터 시작한다.
     구간이 하나여도 `_1`을 붙인다 — 접미사가 없으면 전체, `_N`이면 구간이다. 정제·길이
     제한은 ``build_output_path``와 같다.
 
@@ -142,7 +265,9 @@ def build_section_output_paths(
     paths = []
     with _reserved_lock:
         for number in range(1, count + 1):
-            candidate = _candidate_path(directory, title, resolution, f"_{number}")
+            candidate = _candidate_path(
+                directory, title, resolution, "", f"_{number}", template, fields
+            )
             path = _first_free(
                 candidate, lambda p: _path_key(p) in _reserved_paths or _has_kept_files(p)
             )
@@ -313,34 +438,85 @@ def _first_free(path: str, taken) -> str:
     return candidate
 
 
-def _candidate_path(directory: str, title: str, resolution: int, tail: str = "") -> str:
-    """중복 회피 전의 산출물 경로 — `{제목} {해상도}p{tail}.mp4`. 정제하고 길이를 맞춘다."""
+def _named_parts(
+    title: str, resolution: int | str, tag: str, template: str, fields: NameFields
+) -> tuple[str, tuple[str, ...]]:
+    """(정제한 제목, 제목 앞뒤 글) — 제목으로 이으면 이름이다. 빈 이름 · 예약어를 막은 뒤의 값이다 (#648)."""
     safe_title = sanitize_filename(str(title)) or "video"
-    if _RESERVED_DEVICE_NAMES.match(safe_title):
-        safe_title = "_" + safe_title
-    suffix = f" {resolution}p{tail}.mp4"
-    candidate = os.path.join(directory, safe_title + suffix)
-    # 상한 둘을 함께 지킨다: 전체 경로 문자 수(Windows MAX_PATH 대비 — Windows처럼 UTF-16
-    # 단위로 센다, #323)와 파일명 구성요소의 UTF-8 바이트 수(POSIX 255바이트 대비)
-    over_chars = _utf16_units(candidate) - _MAX_FULLPATH
-    over_bytes = len((safe_title + suffix).encode("utf-8")) - _MAX_FILENAME_BYTES
-    if over_chars > 0 or over_bytes > 0:
-        # 절단 표식 " ~{해시6}" — 같은 원제목이면 같은 이름(결정적),
-        # 다른 원제목이면 절단 후에도 서로 다른 이름이 된다.
-        # 문자·바이트 어느 쪽 절단이든 동일하게 붙는다
-        digest = hashlib.sha1(safe_title.encode("utf-8")).hexdigest()[:6]
-        marker = f" ~{digest}"
-        # 보조 평면 문자가 없으면 UTF-16 단위가 곧 글자 수라 예전과 같은 자리에서 자른다
-        clipped = _head_within_units(
-            safe_title, _utf16_units(safe_title) - over_chars - len(marker)
-        )
-        # 바이트 예산으로 한 번 더 자른다 — UTF-8 바이트열을 자른 뒤 디코드에서
-        # 깨진 꼬리 시퀀스를 버리는 방식이라 문자 경계(한글 3바이트·이모지
-        # 4바이트)가 깨지지 않는다. 문자 절단만 일어난 경우엔 no-op이다
-        byte_budget = _MAX_FILENAME_BYTES - len((marker + suffix).encode("utf-8"))
-        clipped = clipped.encode("utf-8")[:byte_budget].decode("utf-8", "ignore")
-        candidate = os.path.join(directory, _joined_with_marker(clipped, marker) + suffix)
-    return candidate
+    pieces = split_name_template(template, resolution, tag, fields)
+    if len(pieces) == 1 and not pieces[0]:
+        pieces = ("video",)
+    if _RESERVED_DEVICE_NAMES.match(safe_title.join(pieces)):
+        if pieces[0]:
+            pieces = ("_" + pieces[0], *pieces[1:])
+        else:
+            safe_title = "_" + safe_title
+    return safe_title, pieces
+
+
+def _name_excess(directory: str, name: str) -> tuple[int, int]:
+    """이름이 상한을 넘는 양 — (전체 경로 UTF-16 단위, 파일명 UTF-8 바이트). 0 이하면 넘지 않는다.
+
+    상한 둘을 함께 지킨다: 전체 경로 문자 수(Windows MAX_PATH 대비 — Windows처럼 UTF-16
+    단위로 센다, #323)와 파일명 구성요소의 UTF-8 바이트 수(POSIX 255바이트 대비).
+    """
+    over_chars = _utf16_units(os.path.join(directory, name)) - _MAX_FULLPATH
+    return over_chars, len(name.encode("utf-8")) - _MAX_FILENAME_BYTES
+
+
+def _clipped_with_marker(text: str, units: int, byte_budget: int, source: str) -> str:
+    """text의 앞부분(UTF-16 units단위 · byte_budget바이트 안) + 절단 표식 " ~{source의 해시 6자리}".
+
+    같은 source면 같은 이름(결정적), 다른 source면 절단 후에도 서로 다른 이름이 된다.
+    문자·바이트 어느 쪽 절단이든 동일하게 붙는다. 두 한도는 표식을 포함한 길이다.
+    """
+    marker = f" ~{hashlib.sha1(source.encode('utf-8')).hexdigest()[:6]}"
+    # 보조 평면 문자가 없으면 UTF-16 단위가 곧 글자 수라 예전과 같은 자리에서 자른다
+    clipped = _head_within_units(text, units - len(marker))
+    # 바이트 예산으로 한 번 더 자른다 — UTF-8 바이트열을 자른 뒤 디코드에서
+    # 깨진 꼬리 시퀀스를 버리는 방식이라 문자 경계(한글 3바이트·이모지
+    # 4바이트)가 깨지지 않는다. 문자 절단만 일어난 경우엔 no-op이다
+    kept_bytes = max(byte_budget - len(marker), 0)
+    clipped = clipped.encode("utf-8")[:kept_bytes].decode("utf-8", "ignore")
+    return _joined_with_marker(clipped, marker)
+
+
+def _candidate_path(
+    directory: str,
+    title: str,
+    resolution: int,
+    tag: str,
+    number: str,
+    template: str,
+    fields: NameFields,
+) -> str:
+    """중복 회피 전의 산출물 경로 — 템플릿을 푼 이름 + number(구간 `_N`) + `.mp4`. 길이를 맞춘다."""
+    safe_title, pieces = _named_parts(title, resolution, tag, template, fields)
+    ending = f"{number}.mp4"
+    name = safe_title.join(pieces)
+    over_chars, over_bytes = _name_excess(directory, name + ending)
+    if over_chars <= 0 and over_bytes <= 0:
+        return os.path.join(directory, name + ending)
+    titles = len(pieces) - 1
+    if titles:
+        # 제목만 잘라 맞춘다. 제목이 여럿이면 넘는 만큼을 똑같이 나눠 자른다
+        units = _utf16_units(safe_title) - -(-over_chars // titles)
+        fixed_bytes = len(("".join(pieces) + ending).encode("utf-8"))
+        byte_budget = (_MAX_FILENAME_BYTES - fixed_bytes) // titles
+        clipped = _clipped_with_marker(safe_title, units, byte_budget, safe_title)
+        shortened = clipped.join(pieces) + ending
+        fits = max(_name_excess(directory, shortened)) <= 0
+        # 기본 템플릿은 제목을 다 잘라도 넘는 깊은 폴더에서 지금까지의 이름 그대로 둔다(#647 계약)
+        if fits or template == DEFAULT_NAME_TEMPLATE:
+            return os.path.join(directory, shortened)
+    # 제목을 다 잘라도 넘거나 제목이 없다 — 이름 전체의 앞부분을 자른다
+    whole = _clipped_with_marker(
+        name,
+        _utf16_units(name) - max(over_chars, 0),
+        _MAX_FILENAME_BYTES - len(ending.encode("utf-8")),
+        name,
+    )
+    return os.path.join(directory, whole + ending)
 
 
 def temp_dir_for(output_path: str, base_dir: str | None = None) -> str:

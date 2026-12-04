@@ -561,6 +561,27 @@ def test_ok_and_cancel_follow_the_style_order_and_ok_is_filled(qtbot, tmp_path, 
     assert ground(cancel) != accent
 
 
+def test_pressing_a_blank_spot_clears_the_focus(qtbot, tmp_path, basis) -> None:  # noqa: F811
+    """창의 빈 곳(제목 글)을 누르면 창의 초점 위젯이 없어야 한다.
+
+    행 A · B, A의 시작 시분초 칸 초점 · 제목 글 가운데 누름 -> focusWidget() None
+    """
+    dialog = _editor(qtbot, tmp_path, basis, [A, B])
+    dialog.activateWindow()
+    assert QTest.qWaitForWindowActive(dialog), "전제: 구간 창이 활성이다"
+    dialog._rows[0].startEdit.clockEdit.setFocus()
+    _pump()
+    assert dialog.focusWidget() is dialog._rows[0].startEdit.clockEdit, "전제"
+    label = dialog.titleLabel
+    assert label.focusPolicy() == Qt.FocusPolicy.NoFocus, "전제: 제목 글은 초점을 받지 않는다"
+    spot = label.mapTo(dialog, label.rect().center())
+    QTest.mouseClick(
+        dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot
+    )
+    _pump()
+    assert dialog.focusWidget() is None
+
+
 def test_enter_in_a_field_moves_on_and_does_not_close(qtbot, tmp_path, basis) -> None:  # noqa: F811
     """시각 칸에서 친 Enter는 창을 닫지 않고 다음 시각의 시분초 칸으로 가야 한다.
 
