@@ -81,7 +81,7 @@ After you click **OK**, the card shows "Sections N".
 - **Status filters**: click Waiting, In progress, Paused, Finished or Failed in the third row to show only cards in that state. Click the selected filter again, or **All**, to show every card. The number next to each name is the card count. In a narrow window, a dropdown showing the selected filter replaces the chips. Picking the selected filter again in the dropdown does not clear it, so pick **All** to show every card.
 - **Pause**: while downloading, the bottom button turns into ‖ (Pause all). Click it again to resume. The ‖ on a card does the same.
 - **Stop**: ■ (Stop) stops the download. If a download is in progress, the app asks first.
-- **Retry**: ↻ (Retry) on a failed card only puts it back into the waiting state. Fix the cause shown on the card first, then click ↻. If a download is in progress, the card is downloaded right after the current card finishes. Otherwise, start again with ▷.
+- **Retry**: ↻ (Retry) on a failed card only puts it back into the waiting state. Fix the cause shown on the card first, then click ↻. If a download is in progress, the card is downloaded when its turn comes, in on-screen order along with the other waiting cards. Otherwise, start again with ▷.
 
 ## 7. Settings
 
