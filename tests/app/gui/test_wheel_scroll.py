@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QScrollArea, QScrollBar, QWidget
 
@@ -81,6 +81,27 @@ def _wheel(window: QWidget, widget: QWidget, at: QPoint, angle: int, pixels: int
     pos = QPointF(widget.mapTo(window, at))
     QTest.wheelEvent(window.windowHandle(), pos, QPoint(0, angle), QPoint(0, pixels))
     _pump()
+
+
+class _WheelArrival(QObject):
+    """스크롤바에 휠 이벤트가 닿은 때의 스크롤 값을 모은다.
+
+    휠을 보내기 전에 읽은 값은 기준이 되지 못한다 — `QTest.wheelEvent`가 이벤트를 넘기는 동안 때가 지난
+    애니메이션 tick이 먼저 처리되어 값이 움직일 수 있다(#740). 이벤트 필터는 나중에 건 것이 먼저 불리므로
+    (Qt 문서) 제품의 휠 필터보다 먼저 이 값을 본다.
+    """
+
+    def __init__(self, bar: QScrollBar) -> None:
+        super().__init__(bar)
+        self._bar = bar
+        self.values: list[int] = []  # 휠이 닿을 때마다 그때의 스크롤 값
+        bar.installEventFilter(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """휠이면 그때의 값을 적고, 이벤트는 그대로 넘긴다."""
+        if obj is self._bar and event.type() == QEvent.Type.Wheel:
+            self.values.append(self._bar.value())
+        return False
 
 
 def _page(dialog: SettingDialog, key: str) -> QScrollArea:
@@ -182,7 +203,7 @@ def test_touchpad_pixels_during_a_slide_to_the_end_stop_the_slide_and_move_from_
     """맨 끝으로 굴러가는 중에 아래로 온 pixelDelta는 굴리기를 멈추고 지금 자리에서 움직여야 한다.
 
     애니메이션 5000ms · 다운로드 탭 · 아래로 50칸 -> 목표 맨 끝 · 굴리는 중, pixelDelta −7 -> 굴리지 않음 ·
-    값 = 보내기 직전 값 + 7 · 그 뒤 값 그대로
+    값 = 휠이 스크롤바에 닿은 때의 값 + 7 · 그 뒤 값 그대로 (#740)
     """
     animation_ms(LONG_ANIMATION_MS)
     dialog = _tall_download_page(opened)
@@ -191,8 +212,10 @@ def test_touchpad_pixels_during_a_slide_to_the_end_stop_the_slide_and_move_from_
     _page_wheel(dialog, "download", -50 * NOTCH)
     qtbot.waitUntil(lambda: bar.value() > 0, timeout=SETTLE_MS)
     assert page.scroller.isAnimating() and page.scroller.target() == bar.maximum(), "전제"
-    before = bar.value()
+    arrival = _WheelArrival(bar)
     _page_wheel(dialog, "download", -21, pixels=-7)
+    assert len(arrival.values) == 1, "전제 — 휠 하나가 스크롤바에 닿았다"
+    before = arrival.values[0]
     assert not page.scroller.isAnimating()
     assert bar.value() == before + 7
     qtbot.wait(ANIMATION_MS)
