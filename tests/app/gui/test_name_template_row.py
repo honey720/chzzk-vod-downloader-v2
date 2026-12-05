@@ -54,6 +54,8 @@ DEFAULT = "{video_id} {channel} {title} {resolution}"  # 기본 템플릿(오너
 SHORT = "{video_id}"  # 미리 보기가 어느 창 폭에서나 한 줄인 템플릿
 WAIT_MS = 3000  # 창 활성 · 말풍선을 기다리는 한도(ms)
 LIMIT = 100  # 템플릿 글자 수 상한
+# 창 최소폭에서 미리 보기가 세 줄을 넘는 템플릿 — 토큰 7자가 견본 제목 29자로 늘어 글자 폭에 덜 기댄다(#732)
+OVERFLOW = "{title}" * (LIMIT // len("{title}"))
 MAX_WINDOW = 584  # 설정 창 최대 폭(px) — 칸 560 + 바깥 여백 12 × 2(SPEC §10.1)
 LONG = "긴채널" * 60  # 카드 편집 창 기본 폭을 넘는 채널명
 # 언어 → 토큰 → (칩 글, 툴팁) — 오너 2026-12-03
@@ -663,13 +665,13 @@ def test_very_long_preview_elides_the_end_and_tips_the_whole_name(
 ) -> None:
     """세 줄을 넘는 미리 보기면 셋째 줄 끝이 말줄임이고 머문 뒤 툴팁이 전체 이름이어야 한다.
 
-    창 최소폭 · "W" × 100 -> 세 줄, 셋째 줄 끝 「…」, 잘림, 툴팁 = 전체 글, 창 최소폭 그대로
+    창 최소폭 · "{title}" × 14 -> 세 줄, 셋째 줄 끝 「…」, 잘림, 툴팁 = 전체 글, 창 최소폭 그대로
     미리 보기 들어감 -> 바로는 툴팁 없음 · 기다리는 위젯 = 미리 보기, 600ms 뒤 툴팁 글 = 전체 이름
     """
     dialog = opened()
     least = dialog.minimumSizeHint().width()
     _width_to(dialog, least)
-    dialog.nameTemplate.setText("W" * LIMIT)
+    dialog.nameTemplate.setText(OVERFLOW)
     _pump()
     preview = dialog.namePreview
     metrics = QFontMetrics(preview.font())
@@ -714,13 +716,13 @@ def test_preview_lines_follow_the_window_width(opened: Opener) -> None:
 def test_changing_the_template_redoes_the_lines_and_the_tip(opened: Opener) -> None:
     """템플릿을 바꾸면 미리 보기 줄 수 · 잘림 · 툴팁이 새 이름으로 다시 맞춰져야 한다.
 
-    창 최소폭 · "W" × 100(세 줄 · 툴팁 있음) -> "{video_id}" -> 한 줄 · 툴팁 "" · 높이 = 그 줄을 그리는 높이
-    -> 다시 "W" × 100 -> 세 줄 · 툴팁 = 전체 글
+    창 최소폭 · "{title}" × 14(세 줄 · 툴팁 있음) -> "{video_id}" -> 한 줄 · 툴팁 "" · 높이 = 그 줄을 그리는 높이
+    -> 다시 "{title}" × 14 -> 세 줄 · 툴팁 = 전체 글
     """
     dialog = opened()
     _width_to(dialog, dialog.minimumSizeHint().width())
     preview = dialog.namePreview
-    dialog.nameTemplate.setText("W" * LIMIT)
+    dialog.nameTemplate.setText(OVERFLOW)
     _pump()
     assert preview.isElided(), "전제 — 잘림"
     dialog.nameTemplate.setText(SHORT)
@@ -728,7 +730,7 @@ def test_changing_the_template_redoes_the_lines_and_the_tip(opened: Opener) -> N
     assert _shown_lines(preview) == [preview.text()]
     assert not preview.isElided() and preview.toolTip() == ""
     _assert_fits(preview)
-    dialog.nameTemplate.setText("W" * LIMIT)
+    dialog.nameTemplate.setText(OVERFLOW)
     _pump()
     assert len(_shown_lines(preview)) == 3
     assert preview.toolTip() == preview.text()
