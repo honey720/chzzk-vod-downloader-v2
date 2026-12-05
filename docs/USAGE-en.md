@@ -126,7 +126,7 @@ On the **Advanced** tab, click **Open** next to **Logs Folder** or **Settings Fo
 
 - **"This video requires viewing permission" or "Channel membership required"**: the video can only be watched while logged in. Enter the cookies of an account that can watch it in the `NID_AUT` and `NID_SES` fields on the **Account** tab in Settings. The **Help** button on the same tab explains how to get the values. The app only downloads videos your own account can watch.
 - Cookies work like your login. Don't show them to anyone or attach them to a problem report.
-- **The card shows why it failed**: for network, disk space or save folder problems, the message on the card tells you what to do. Fix it, then click ↻ (Retry) and ▷ to download again.
+- **The card shows why it failed**: for network, disk space or save folder problems, the message on the card tells you what to do. Fix it, then click ↻ (Retry). If a download is in progress, the card is downloaded when its turn comes; otherwise, start again with ▷ (section 6).
 - If it still fails, report it with the log as in section 8.
 
 ## Disclaimer
