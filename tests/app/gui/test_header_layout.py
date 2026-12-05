@@ -24,7 +24,6 @@ import CVDv2 as main_module
 import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
-from app.widgets.header_controls import CHIP_GAP
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import hold_style
 
@@ -134,7 +133,7 @@ class TestStructure:
         assert items == _line_widgets(window)
 
     def test_the_frame_holds_only_the_two_lines(self, window) -> None:
-        """헤더 프레임 레이아웃은 1줄 · 2줄(칩 · 정렬 · 완료 지우기) 둘뿐이어야 한다 — 오류 줄 자리가 없다(#536).
+        """헤더 프레임 레이아웃은 1줄 · 2줄(상태 필터 · 정렬 · 선택) 둘뿐이어야 한다 — 오류 줄 자리가 없다(#536).
 
         등록 오류는 URL 칸 아래 떠 있는 오류 말풍선이다(설계 §2 알림 자리)
         """
@@ -143,11 +142,11 @@ class TestStructure:
         assert frame.itemAt(0).layout() is window.urlRowLayout
         assert frame.itemAt(1).layout() is window.filterRowLayout
 
-    def test_second_line_holds_chips_then_sort_and_select_on_the_right(self, window) -> None:
-        """헤더 2줄 레이아웃은 칩 줄 · 빈칸 · 오른쪽 묶음(정렬 버튼 · 선택 버튼) 차례여야 한다(#561 · #651)."""
+    def test_second_line_holds_the_filter_then_sort_and_select_on_the_right(self, window) -> None:
+        """헤더 2줄 레이아웃은 상태 필터 · 빈칸 · 오른쪽 묶음(정렬 · 선택 버튼) 차례여야 한다(#561 · #651 · #710)."""
         line = window.filterRowLayout
         assert line.count() == 3
-        assert line.itemAt(0).widget() is window.filterChipBar
+        assert line.itemAt(0).widget() is window.statusFilter
         assert line.itemAt(1).spacerItem() is not None
         tools = line.itemAt(2).layout()
         assert tools is window.viewToolsLayout
@@ -157,7 +156,7 @@ class TestStructure:
         ]
 
     def test_tab_order_follows_the_line_from_the_menu_to_the_list(self, window) -> None:
-        """탭 순서는 메뉴 둘 → URL 입력 → 저장 위치 버튼 → VOD 추가 → 칩 여섯 → 정렬 → 선택 버튼 → 목록이어야 한다.
+        """탭 순서는 메뉴 둘 → URL 입력 → 저장 위치 버튼 → VOD 추가 → 상태 필터 → 정렬 → 선택 버튼 → 목록이어야 한다.
 
         포커스 체인에는 포커스를 안 받는 위젯(입력창의 지우기 버튼 등)도 끼어 있어,
         포커스를 받는 다음 위젯까지 건너 뛰어 잰다.
@@ -171,13 +170,13 @@ class TestStructure:
                 cursor = cursor.nextInFocusChain()
             return None
 
-        # 칩 여섯이 보이는 넓은 모양 — 좁은 폭 모양의 차례는 test_shell_narrow(#529)
+        # 정렬 글이 보이는 넓은 모양 — 좁은 폭 모양의 차례는 test_shell_narrow(#529)
         _at_width(window, "wide")
         chain = [
             window.menuDownloadButton,
             window.settingsButton,
             *_line_widgets(window),
-            *window.filterChips.values(),
+            window.statusFilter,
             window.sortButton,
             window.selectButton,
             window.listView,
@@ -325,7 +324,7 @@ class TestFreeSpaceGoesToTheUrlInputOnly:
 
 
 def _waiting_item(i: int) -> ContentItem:
-    """대기 카드 하나 — 칩 숫자를 바꾸는 데만 쓴다."""
+    """대기 카드 하나 — 상태 필터 숫자를 바꾸는 데만 쓴다."""
     item = ContentItem(
         f"https://chzzk.naver.com/video/{i}",
         {"title": f"{i}", "category": "", "channelName": "", "createdDate": "", "duration": 60},
@@ -345,7 +344,7 @@ def _x_in_window(win: VodDownloader, w: QWidget) -> int:
 
 
 class TestViewToolsPlace:
-    """헤더 2줄 오른쪽 묶음(정렬 · 선택)은 1줄 오른쪽 끝선에 맞고 칩 숫자와 무관하게 제자리다(#651)."""
+    """헤더 2줄 오른쪽 묶음(정렬 · 선택)은 1줄 오른쪽 끝선에 맞고 상태 필터 숫자와 무관하게 제자리다(#651)."""
 
     @pytest.mark.parametrize("which", WIDTHS)
     def test_sort_right_edge_lines_up_with_the_save_location_button(
@@ -362,47 +361,24 @@ class TestViewToolsPlace:
             _x_in_window(window, sort) + sort.width() == _x_in_window(window, save) + save.width()
         )
 
-    def test_count_change_widens_the_chip_but_leaves_sort_and_select_in_place(self, window) -> None:
-        """대기 칩 숫자가 한 자리에서 두 자리가 되면 그 칩만 넓어지고 정렬 · 선택 버튼 x는 그대로여야 한다.
+    def test_count_change_keeps_the_filter_sort_and_select_in_place(self, window) -> None:
+        """대기 숫자가 한 자리에서 두 자리가 되어도 상태 필터 폭 · 정렬 · 선택 버튼 x는 그대로여야 한다(#710).
 
-        창 폭 = 최소폭 + 900, 대기 카드 1장 -> 10장 -> 대기 칩 폭 증가, 정렬 · 선택 버튼 창 좌표 x 같음
+        창 폭 = 최소폭 + 900, 대기 카드 1장 -> 10장 -> 상태 필터 폭 같음, 정렬 · 선택 버튼 창 좌표 x 같음
         """
         window.contentManager.model.addItem(_waiting_item(0))
         _at_width(window, "wide")
-        chip = window.filterChips["waiting"]
-        assert chip.isVisible() and chip.text().endswith(" 1"), f"전제: {chip.text()!r}"
-        width = chip.width()
+        combo = window.statusFilter
+        assert combo.isVisible() and combo.itemText(1).endswith(" 1"), (
+            f"전제: {combo.itemText(1)!r}"
+        )
+        width = combo.width()
         sort_x = _x_in_window(window, window.sortButton)
         select_x = _x_in_window(window, window.selectButton)
         for i in range(1, 10):
             window.contentManager.model.addItem(_waiting_item(i))
         QApplication.processEvents()
-        assert chip.text().endswith(" 10"), f"전제: {chip.text()!r}"
-        assert chip.width() > width
-        assert chip.width() == chip.sizeHint().width()
+        assert combo.itemText(1).endswith(" 10"), f"전제: {combo.itemText(1)!r}"
+        assert combo.width() == width
         assert _x_in_window(window, window.sortButton) == sort_x
         assert _x_in_window(window, window.selectButton) == select_x
-
-
-class TestFailedChipReserve:
-    """좁은 폭 모양의 필요 폭은 지금 보이는 실패 칩 폭을 덮는다(#651)."""
-
-    def test_compact_need_covers_a_failed_chip_wider_than_three_digits(
-        self, window, monkeypatch
-    ) -> None:
-        """실패 칩이 네 자리 숫자로 넓어지면 드롭다운 모양 필요 폭이 그 칩 폭을 덮어야 한다.
-
-        실패 999 -> 1000(순서 뷰모델 counts · countsChanged)
-        -> compactWidth(True) >= 드롭다운 최소폭 + CHIP_GAP + 실패 칩 최소폭
-        """
-        order = window.contentManager.order
-        chips = window.filterChipBar
-        counts = dict(order.counts())
-        for failed in (999, 1000):
-            monkeypatch.setattr(order, "counts", lambda n=failed: counts | {"failed": n})
-            order.countsChanged.emit()
-            QApplication.processEvents()
-        chip = chips.chips["failed"]
-        assert chip.text().endswith(" 1000"), f"전제: {chip.text()!r}"
-        shown = chips.dropButton.minimumWidth() + CHIP_GAP + chip.minimumWidth()
-        assert chips.compactWidth(True) >= shown

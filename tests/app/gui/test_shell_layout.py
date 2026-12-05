@@ -178,8 +178,8 @@ def _independent_content_minimum(win: VodDownloader) -> int:
 
     메뉴바(#492): 「VOD 다운」 + 간격 + 「설정」(메뉴바 프레임은 테두리 · 안쪽 여백 0, 좌우 outerMargin).
     헤더바(#492 · #495 · #529): max(1줄을 끝까지 줄인 모양 — URL 입력 최소폭 + 저장 위치 아이콘(버튼 높이의
-    정사각) + VOD 추가 + 간격 2개, 2줄을 끝까지 줄인 모양 — 상태 드롭다운 + 칩 간격 + 실패 칩 + 정렬
-    아이콘(버튼 높이의 정사각) + 완료 지우기 + 간격 2개) + 프레임 안쪽 여백·테두리.
+    정사각) + VOD 추가 + 간격 2개, 2줄 — 상태 필터 + 정렬(글 모양 고정 폭 — 줄이는 모양 없음, #710) + 선택
+    버튼 + 간격 2개) + 프레임 안쪽 여백·테두리.
     하단바(#529): 끝까지 줄인 모양 — 전체 속도 견본 글 + 실행 결과 견본 글 + 다운로드 + 중지 + 간격 3개
     + 프레임 안쪽 여백·테두리.
     카드(#554 · #611): 다 접은 가장 나쁜 견본 카드 + 목록 레이아웃 좌우 여백(띠 행은 0).
@@ -198,11 +198,10 @@ def _independent_content_minimum(win: VodDownloader) -> int:
         + 2 * win.urlRowLayout.spacing()
     )
     second = (
-        _leaf_min(win.filterChipBar.dropButton)
-        + win.filterChipBar.layout().spacing()
-        + _leaf_min(win.filterChips["failed"])
-        + 2 * win.filterRowLayout.spacing()
-        + win.sortButton.sizeHint().height()
+        _leaf_min(win.statusFilter)
+        + win.filterRowLayout.spacing()
+        + win.viewToolsLayout.spacing()
+        + _leaf_min(win.sortButton)
         + _leaf_min(win.selectButton)
     )
     header = max(first, second) + 2 * (pad + border)
@@ -539,7 +538,7 @@ class TestWindowMinimumWidthHasAContentFloor:
                     win.urlInput,
                     win.saveLocationButton,
                     win.fetchButton,
-                    *win.filterChips.values(),
+                    win.statusFilter,
                     win.sortButton,
                     win.selectButton,
                 ),
@@ -627,11 +626,7 @@ class TestHorizontalScrollIsOnlyASafetyNet:
         # 읽고, 그보다 120px 좁게 놓는다
         narrow_goal = floor // 2
         _at_width(win, max(narrow_goal, os_floor))
-        is_narrow = (
-            win.saveLocationButton.isCompact()
-            and win.filterChipBar.isCompact()
-            and win.sortButton.isCompact()
-        )
+        is_narrow = win.saveLocationButton.isCompact()
         if not is_narrow and os_floor > 1 and os_floor > narrow_goal:
             pytest.skip(
                 f"OS 최소 창 폭 {os_floor}px이 목표 {narrow_goal}px을 올려 "

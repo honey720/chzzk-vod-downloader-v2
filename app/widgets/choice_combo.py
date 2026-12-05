@@ -5,6 +5,7 @@
 동작(호버 면 `menuHover`, 고른 항목 ✓ + 굵은 글)이다.
 """
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QStyle, QStyleOptionComboBox, QWidget
@@ -18,6 +19,8 @@ from app.widgets.tip_bubble import close_floats_if_left
 # 메뉴 줄 글을 닫힌 칸 글과 따로 줄 때 쓰는 항목 역할 — 값은 `이름\x1f흐린 글`(`ChoiceMenu` 항목 글과 같은 꼴).
 # 없으면 메뉴 줄은 항목 글(DisplayRole) 하나다. UserRole은 항목 값(`addItem`의 data)이 쓴다
 MENU_TEXT_ROLE = Qt.ItemDataRole.UserRole + 1
+# 메뉴 줄 이름 글의 색 토큰을 주는 항목 역할 — 예: 실패 카드가 있을 때 상태 필터의 「실패」 줄(#710). 없으면 본문 글색
+MENU_TONE_ROLE = Qt.ItemDataRole.UserRole + 2
 
 # 닫힌 칸에서 메뉴를 여는 키 (키, 보조 키) — Qt 콤보박스와 같다. 누른 채 반복되면 열기 · 닫기를 되풀이하지 않게 삼킨다
 _OPEN_KEYS = (
@@ -66,7 +69,7 @@ class ChoiceCombo(QComboBox):
 
     메뉴는 열 때마다 모델에서 다시 채운다. 열린 동안 항목 글이 바뀌면(해상도 크기 조회 도착) 메뉴 글도
     따라 고친다. 메뉴 줄을 이름 · 오른쪽 흐린 글 두 칸으로 그리려면 항목에 `MENU_TEXT_ROLE`을 준다
-    (`setMenuText`) — 닫힌 칸 글은 항목 글 그대로다.
+    (`setMenuText`) — 닫힌 칸 글은 항목 글 그대로다. 메뉴 줄 이름 글 색은 `MENU_TONE_ROLE`로 준다(`setMenuTone`).
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -97,6 +100,7 @@ class ChoiceCombo(QComboBox):
             name, detail = self.menuText(row)
             action = menu.addChoice(name, row, detail)
             action.setEnabled(self._rowEnabled(row))
+            action.setProperty("tone", self.menuTone(row))
             if row == current:
                 active = action
         menu.mark(current)
@@ -111,8 +115,14 @@ class ChoiceCombo(QComboBox):
         self.update()
 
     def hidePopup(self) -> None:
-        """열린 메뉴를 닫는다."""
-        self.menuWidget.close()
+        """열린 메뉴를 닫는다.
+
+        창을 부수는 동안 Qt가 부르면 파이썬 속성이 먼저 사라졌거나(macOS 실제 화면) 메뉴 C++ 객체가 먼저
+        파괴됐을 수 있다(본 창 파괴 — CI) — 그때는 닫을 메뉴가 없다(#710).
+        """
+        menu = getattr(self, "menuWidget", None)
+        if menu is not None and shiboken6.isValid(menu):
+            menu.close()
 
     def isPopupVisible(self) -> bool:
         """메뉴가 열려 있는지."""
@@ -221,6 +231,19 @@ class ChoiceCombo(QComboBox):
         name, _sep, detail = text.partition(MENU_SEP)
         return name, detail
 
+    def setMenuTone(self, row: int, token: str) -> None:
+        """그 줄의 메뉴 이름 글을 테마 토큰 `token`의 색으로 칠한다 — 빈 글이면 본문 글색으로 돌린다 (#710).
+
+        닫힌 칸 글 색은 바꾸지 않는다. 칸마다 스타일을 걸지 않고 메뉴(`ChoiceMenu`)가 그릴 때 토큰을 읽으므로
+        실행 중 테마 전환을 따른다.
+        """
+        self.setItemData(row, token or None, MENU_TONE_ROLE)
+
+    def menuTone(self, row: int) -> str:
+        """그 줄의 메뉴 이름 글 색 토큰 — 없으면 빈 글."""
+        token = self.itemData(row, MENU_TONE_ROLE)
+        return token if isinstance(token, str) else ""
+
     def _rowEnabled(self, row: int) -> bool:
         flags = self.model().flags(
             self.model().index(row, self.modelColumn(), self.rootModelIndex())
@@ -240,7 +263,7 @@ class ChoiceCombo(QComboBox):
         self.textActivated.emit(self.itemText(row))
 
     def _syncMenuTexts(self) -> None:
-        """열린 메뉴의 항목 글을 모델 글로 고친다(닫혀 있으면 다음에 열 때 다시 채운다)."""
+        """열린 메뉴의 항목 글 · 글 색을 모델 값으로 고친다(닫혀 있으면 다음에 열 때 다시 채운다)."""
         if not self.menuWidget.isVisible():
             return
         for action in self.menuWidget.choices():
@@ -248,6 +271,8 @@ class ChoiceCombo(QComboBox):
             if isinstance(row, int) and 0 <= row < self.count():
                 name, detail = self.menuText(row)
                 action.setText(f"{name}{MENU_SEP}{detail}" if detail else name)
+                action.setProperty("tone", self.menuTone(row))
+        self.menuWidget.update()
 
     # ---- 모양 · 입력 ----
 

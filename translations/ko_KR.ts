@@ -383,33 +383,6 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     </message>
 </context>
 <context>
-    <name>FilterChips</name>
-    <message>
-        <source>All</source>
-        <translation>전체</translation>
-    </message>
-    <message>
-        <source>Waiting</source>
-        <translation>대기</translation>
-    </message>
-    <message>
-        <source>In progress</source>
-        <translation>진행</translation>
-    </message>
-    <message>
-        <source>Paused</source>
-        <translation>일시정지</translation>
-    </message>
-    <message>
-        <source>Finished</source>
-        <translation>완료</translation>
-    </message>
-    <message>
-        <source>Failed</source>
-        <translation>실패</translation>
-    </message>
-</context>
-<context>
     <name>FooterMonitor</name>
     <message>
         <source>Speed · {0}</source>
@@ -1012,10 +985,6 @@ The language changes the next time you open the app.</source>
         <translation>상태순</translation>
     </message>
     <message>
-        <source>Sort: {0}</source>
-        <translation>정렬: {0}</translation>
-    </message>
-    <message>
         <source>Sort by</source>
         <translation>정렬 기준</translation>
     </message>
@@ -1054,6 +1023,33 @@ The language changes the next time you open the app.</source>
     <message>
         <source>Finished first</source>
         <translation>완료 먼저</translation>
+    </message>
+</context>
+<context>
+    <name>StatusFilterCombo</name>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Waiting</source>
+        <translation>대기</translation>
+    </message>
+    <message>
+        <source>In progress</source>
+        <translation>진행</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>일시정지</translation>
+    </message>
+    <message>
+        <source>Finished</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>Failed</source>
+        <translation>실패</translation>
     </message>
 </context>
 <context>

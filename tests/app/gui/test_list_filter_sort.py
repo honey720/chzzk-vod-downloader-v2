@@ -1,13 +1,13 @@
 """헤더바 상태 필터 · 정렬 · 다운로드 차례 게이트 (#495 — 셸 S1, 설계 §2 · §12.1).
 
-- 칩 숫자는 카드 더하기 · 지우기 · 상태 바뀜을 따른다(상태 바뀜은 카드 갱신 알림 뒤 한 차례 안에)
-- 고른 칩을 다시 누르면 전체로 돌아간다
+- 상태 필터 숫자는 카드 더하기 · 지우기 · 상태 바뀜을 따른다(상태 바뀜은 카드 갱신 알림 뒤 한 차례 안에)
+- 고른 상태를 다시 골라도 그대로다(#710 — 선택 칸)
 - 정렬 다섯 × 오름 · 내림의 화면 순서. 정렬해도 목록(추가된 순서)은 그대로
 - 다운로드 차례 = 화면 순서에서 위부터 첫 대기 카드. 필터로 가린 카드도 든다. 받는 중에 정렬을
   바꾸면 다음 고를 때 다시 본다
 
-카드는 모델에 바로 넣는다(`model.addItem` → 목록 뷰 · 순서 뷰모델 실배선). 칩 · 정렬 메뉴는 실제로
-누른다(`click` · 메뉴 `trigger`). 화면 순서는 목록 레이아웃의 위젯 차례로 잰다.
+카드는 모델에 바로 넣는다(`model.addItem` → 목록 뷰 · 순서 뷰모델 실배선). 상태 필터 · 정렬 메뉴는 실제로
+연다(메뉴 `trigger`). 화면 순서는 목록 레이아웃의 위젯 차례로 잰다.
 """
 
 from collections.abc import Iterator
@@ -21,6 +21,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.header_controls import ChoiceMenu
 from core.models.download_state import DownloadState
 from typing import Never
+from tests.app.gui.filter_pick import pick_status, status_counts
 
 
 @pytest.fixture(autouse=True)
@@ -91,10 +92,6 @@ def _visible_titles(win) -> list[str]:
     ]
 
 
-def _chip_counts(win) -> dict:
-    return {key: chip.property("count") for key, chip in win.filterChips.items()}
-
-
 def _sort_menu(win) -> ChoiceMenu:
     button = win.sortButton
     menu = button.menuWidget
@@ -114,7 +111,7 @@ def _pick_sort(win, by: str, direction: str) -> None:
 
 class TestChipCounts:
     def test_counts_follow_adding_cards(self, window) -> None:
-        """대기 둘 · 완료 하나 · 실패 하나를 넣으면 칩 숫자는 전체 4 · 대기 2 · 완료 1 · 실패 1이어야 한다."""
+        """대기 둘 · 완료 하나 · 실패 하나를 넣으면 상태 필터 숫자는 전체 4 · 대기 2 · 완료 1 · 실패 1이어야 한다."""
         D = DownloadState
         _add(
             window,
@@ -124,7 +121,7 @@ class TestChipCounts:
             _item("라"),
             states=[D.WAITING, D.WAITING, D.FINISHED, D.FAILED],
         )
-        assert _chip_counts(window) == {
+        assert status_counts(window) == {
             "all": 4,
             "waiting": 2,
             "running": 0,
@@ -134,44 +131,37 @@ class TestChipCounts:
         }
 
     def test_counts_follow_a_state_change(self, window) -> None:
-        """대기 카드 하나가 받는 중으로 바뀌고 갱신 알림이 오면 대기 칩은 줄고 진행 칩은 늘어야 한다."""
+        """대기 카드 하나가 받는 중으로 바뀌고 갱신 알림이 오면 대기 숫자는 줄고 진행 숫자는 늘어야 한다."""
         (item,) = _add(window, _item("가"))
         _set_state(window, item, DownloadState.RUNNING)
-        counts = _chip_counts(window)
+        counts = status_counts(window)
         assert (counts["waiting"], counts["running"]) == (0, 1)
 
     @pytest.mark.parametrize(
         "signal", ["itemStarted", "itemStopped", "itemPaused", "itemResumed", "itemFinished"]
     )
     def test_counts_follow_a_download_notice(self, window, signal) -> None:
-        """상태를 바꾼 뒤 다운로드 알림(itemStarted 등)만 오면 그 차례 끝에 칩 숫자가 따라가야 한다."""
+        """상태를 바꾼 뒤 다운로드 알림(itemStarted 등)만 오면 그 차례 끝에 상태 필터 숫자가 따라가야 한다."""
         (item,) = _add(window, _item("가"))
         item.downloadState = DownloadState.FINISHED
         notice = getattr(window.contentManager, signal)
         notice.emit(item, True) if signal == "itemFinished" else notice.emit(item)
         QApplication.processEvents()
-        assert _chip_counts(window)["finished"] == 1
+        assert status_counts(window)["finished"] == 1
 
     def test_counts_follow_removing_a_card(self, window) -> None:
-        """완료 카드를 지우면 전체 · 완료 칩이 하나씩 줄어야 한다."""
+        """완료 카드를 지우면 전체 · 완료 숫자가 하나씩 줄어야 한다."""
         D = DownloadState
         _, done = _add(window, _item("가"), _item("나"), states=[D.WAITING, D.FINISHED])
         window.contentManager.removeItem(done)
         QApplication.processEvents()
-        counts = _chip_counts(window)
+        counts = status_counts(window)
         assert (counts["all"], counts["finished"]) == (1, 0)
 
-    def test_the_chip_text_shows_its_count(self, window) -> None:
-        """칩 글은 상태 이름 뒤에 그 칩의 숫자여야 한다."""
+    def test_the_row_text_shows_its_count(self, window) -> None:
+        """상태 필터의 대기 줄 글은 상태 이름 뒤에 그 상태의 카드 수여야 한다."""
         _add(window, _item("가"), _item("나"))
-        assert window.filterChips["waiting"].text() == "Waiting 2"
-
-    def test_the_failed_chip_is_emphasized_only_with_failures(self, window) -> None:
-        """실패 카드가 없으면 실패 칩의 강조 속성이 꺼져 있고, 생기면 켜져야 한다."""
-        (item,) = _add(window, _item("가"))
-        assert window.filterChips["failed"].property("alert") is False
-        _set_state(window, item, DownloadState.FAILED)
-        assert window.filterChips["failed"].property("alert") is True
+        assert window.statusFilter.itemText(1) == "Waiting 2"  # 1 = 대기 줄
 
 
 class TestFilter:
@@ -187,35 +177,38 @@ class TestFilter:
         )
         return window
 
-    def test_a_chip_shows_only_its_state(self, mixed) -> None:
-        """완료 칩을 누르면 완료 카드만 보여야 한다."""
-        mixed.filterChips["finished"].click()
+    def test_a_chosen_state_shows_only_its_cards(self, mixed) -> None:
+        """상태 필터에서 완료를 고르면 완료 카드만 보여야 한다."""
+        pick_status(mixed, "finished")
         QApplication.processEvents()
         assert _visible_titles(mixed) == ["완료"]
 
-    def test_clicking_the_chosen_chip_again_goes_back_to_all(self, mixed) -> None:
-        """고른 완료 칩을 다시 누르면 전체 칩이 눌린 상태가 되고 카드가 다 보여야 한다."""
-        mixed.filterChips["finished"].click()
-        mixed.filterChips["finished"].click()
-        QApplication.processEvents()
-        assert mixed.filterChips["all"].isChecked()
-        assert _visible_titles(mixed) == ["대기", "완료", "실패"]
+    def test_choosing_the_chosen_state_again_keeps_it(self, mixed) -> None:
+        """고른 완료를 다시 고르면 필터는 완료 그대로이고 완료 카드만 보여야 한다(#710).
 
-    def test_clicking_the_chosen_all_chip_again_keeps_it_pressed(self, mixed) -> None:
-        """전체 칩이 고른 상태에서 전체 칩을 다시 누르면 전체 칩만 눌린 채여야 한다(#503 리뷰).
-
-        처음 상태(전체) -> 전체 칩 click()
-        -> 전체 칩 눌림, 나머지 칩 안 눌림, 카드 셋 다 보임
+        완료 고름 -> 완료 다시 고름
+        -> 뷰모델 필터 finished, 칸의 고른 줄 finished, 보이는 카드 ["완료"]
         """
-        assert mixed.filterChips["all"].isChecked(), "전제: 처음엔 전체"
-        mixed.filterChips["all"].click()
-        QApplication.processEvents()
-        assert [k for k, chip in mixed.filterChips.items() if chip.isChecked()] == ["all"]
+        pick_status(mixed, "finished")
+        pick_status(mixed, "finished")
+        assert mixed.contentManager.order.filterKey() == "finished"
+        assert mixed.statusFilter.filterKey() == "finished"
+        assert _visible_titles(mixed) == ["완료"]
+
+    def test_choosing_all_while_all_keeps_all(self, mixed) -> None:
+        """전체를 고른 상태에서 전체를 다시 고르면 전체 그대로이고 카드가 다 보여야 한다(#503 리뷰).
+
+        처음 상태(전체) -> 전체 고름
+        -> 칸의 고른 줄 all, 카드 셋 다 보임
+        """
+        assert mixed.statusFilter.filterKey() == "all", "전제: 처음엔 전체"
+        pick_status(mixed, "all")
+        assert mixed.statusFilter.filterKey() == "all"
         assert _visible_titles(mixed) == ["대기", "완료", "실패"]
 
     def test_a_card_leaving_the_chosen_state_is_hidden(self, mixed) -> None:
-        """실패 칩을 고른 채 실패 카드가 대기로 바뀌면 그 카드가 숨어야 한다."""
-        mixed.filterChips["failed"].click()
+        """실패를 고른 채 실패 카드가 대기로 바뀌면 그 카드가 숨어야 한다."""
+        pick_status(mixed, "failed")
         failed = next(i for i in _screen_order(mixed) if i.title == "실패")
         _set_state(mixed, failed, DownloadState.WAITING)
         assert _visible_titles(mixed) == []
@@ -320,10 +313,10 @@ class TestDownloadOrder:
         assert self._next(window).title == "다"
 
     def test_a_card_hidden_by_the_filter_still_takes_its_turn(self, window) -> None:
-        """완료 칩을 골라 대기 카드가 모두 숨어도 다음 다운로드는 화면 순서의 첫 대기 카드여야 한다."""
+        """완료를 골라 대기 카드가 모두 숨어도 다음 다운로드는 화면 순서의 첫 대기 카드여야 한다."""
         D = DownloadState
         _add(window, _item("가"), _item("나"), states=[D.FINISHED, D.WAITING])
-        window.filterChips["finished"].click()
+        pick_status(window, "finished")
         QApplication.processEvents()
         assert self._next(window).title == "나"
 

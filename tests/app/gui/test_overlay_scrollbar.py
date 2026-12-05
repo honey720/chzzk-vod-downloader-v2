@@ -20,6 +20,7 @@ from app.widgets import overlay_scrollbar, step_scroll
 from app.widgets.overlay_scrollbar import OverlayScrollBar
 from tests.app.gui import card_helpers
 from tests.app.gui.card_helpers import enter, leave
+from tests.app.gui.filter_pick import pick_status
 from tests.app.gui.test_list_scrollbar_layout import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     MANY,
     _apply_production_qss,
@@ -352,7 +353,7 @@ class TestDrive:
         scroll = win.listView.verticalScrollBar()
         _mouse(bar, QEvent.Type.MouseButtonPress, bar.handleRect().center().y())
         assert scroll.isSliderDown(), "전제: 끄는 중"
-        win.filterChips["failed"].click()
+        pick_status(win, "failed")
         _pump()
         assert bar.isHidden(), "전제: 범위가 없어 막대가 숨었다"
         assert not scroll.isSliderDown()

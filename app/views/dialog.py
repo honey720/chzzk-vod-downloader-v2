@@ -669,7 +669,7 @@ class _PageScroll(QScrollArea):
 class SettingDialog(QDialog):
     """설정 창 — 탭 다섯 · 바뀐 값이 있을 때만 켜지는 저장 · 늘 켜진 취소 · 닫기 확인 (#644).
 
-    탭 줄은 헤더바 상태 필터 칩과 같은 부품(`FilterChip`, `role="filter"`)이고 모양은 전역 QSS
+    탭 줄은 칩 부품(`FilterChip`, `role="filter"`)이고 모양은 전역 QSS
     `QFrame#settingsTabs`가 칠한다. 탭을 누르면 아래 쪽(`QStackedWidget`)이 바뀐다. 항목 자리:
     일반 = 언어 · 테마(#649) · 부드러운 애니메이션(#645) · 다운로드 후 동작 · 다운로드 끝 알림(#649), 다운로드 = 기본 저장 위치 · 즐겨찾기 ·
     기본 해상도(#646) · 파일명 템플릿(#648), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말,
@@ -1207,7 +1207,7 @@ class SettingDialog(QDialog):
         """탭마다 이름이 들어가는 폭을 고정한다 — 탭 줄 폭이 창 최소폭을 정하고 창이 넓어도 탭은 늘지 않는다.
 
         고른 탭 · 고르지 않은 탭의 글 굵기가 같아 sizeHint가 고름에 따라 바뀌지 않는다. 글꼴 · 번역이
-        바뀌면 다시 부른다(헤더바 `FilterChips.applyWidth`와 같은 방식).
+        바뀌면 다시 부른다(헤더바 `StatusFilterCombo.applyWidth`와 같은 방식).
         """
         for tab in self.tabs.values():
             tab.ensurePolished()

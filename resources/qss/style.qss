@@ -318,9 +318,8 @@ QPushButton[role="icon"][interactive="false"]:pressed {
     border-color: transparent;
 }
 
-/* 상태 필터 칩(#495 — 헤더바 2줄). 면 · 테두리 · 상태는 아래 셸 바 절(#536)이 칠한다 — 고른 칩 = 바 면 +
- * 테두리, 나머지 = 면 · 테두리 없는 글. 실패 카드가 있으면 실패 칩 글을 실패 색으로 강조한다. `role` · `alert`는
- * app/widgets/header_controls.py::FilterChips가 심는다. */
+/* 칩(#495 — 설정 창 탭 줄). 면 · 테두리 · 상태는 아래 셸 바 절(#536)이 칠한다 — 고른 칩 = 바 면,
+ * 나머지 = 면 · 테두리 없는 글. `role`은 app/views/dialog.py가 심는다. */
 QPushButton[role="filter"] {
     padding: 2px 10px;
     font-size: @fontSizeMeta;
@@ -452,6 +451,7 @@ QFrame#appMenuBar QPushButton,
 QFrame#headerFrame QPushButton,
 QFrame#headerFrame QToolButton,
 QFrame#headerFrame QLineEdit,
+QFrame#headerFrame QComboBox,
 QFrame#infoFrame QPushButton,
 QFrame#settingsTabs QPushButton {
     border-radius: @controlRadius;
@@ -603,41 +603,36 @@ QFrame#appMenuBar QPushButton[role="menu"]:focus {
     border-color: transparent;
 }
 
-/* 상태 필터 칩(#536 · #611 — 설계 §13): 고른 칩 = 면 barSelected만(테두리 없음, 강조색 채움 아님 — 채운 강조 버튼은
- * 다운로드 하나 · 바 면에서 두 단계라 호버보다 진하고 포인터를 올려도 그대로 — 176t), 나머지 = 면 · 테두리 없는 글(투명 테두리 1px로 자리만). 실패 칩 글은 실패 색
- * (아래 [alert] 규칙을 상태 규칙 뒤에 둔다). 호버 · 눌림 동안(176l)과 고른 동안(176u)은 text.
- * 설정 창 탭 줄(`QFrame#settingsTabs`)도 같은 칩 규칙이다 — 박스 모양 탭(#644, 설계 §12.1) */
+/* 설정 창 탭 줄 칩(#536 · #611 · #644 — 설계 §13 · §12.1): 고른 칩 = 면 barSelected만(테두리 없음, 강조색 채움
+ * 아님 — 채운 강조 버튼은 다운로드 하나 · 바 면에서 두 단계라 호버보다 진하고 포인터를 올려도 그대로 — 176t), 나머지 =
+ * 면 · 테두리 없는 글(투명 테두리 1px로 자리만). 호버 · 눌림 동안(176l)과 고른 동안(176u)은 text.
+ * 헤더바 상태 필터는 칩이 아니라 선택 칸이다(#710 — 아래 「닫힌 선택 칸」) */
 /* outline: none — Tab 키로 초점이 오면 Fusion이 글 둘레에 자기 초점 사각형(면 + 테두리)을 따로 그린다. 끄지 않으면
  * 가장자리 focus ring 안에 작은 상자가 하나 더 보인다(#651) */
-QFrame#headerFrame QPushButton[role="filter"],
 QFrame#settingsTabs QPushButton[role="filter"] {
     background-color: transparent;
     border: 1px solid transparent;
     outline: none;
 }
 
-QFrame#headerFrame QPushButton[role="filter"]:checked,
 QFrame#settingsTabs QPushButton[role="filter"]:checked {
     background-color: @barSelected;
     border-color: transparent;
     color: @text;
 }
 
-QFrame#headerFrame QPushButton[role="filter"]:hover,
 QFrame#settingsTabs QPushButton[role="filter"]:hover {
     background-color: @barHover;
     border-color: transparent;
     color: @text;
 }
 
-QFrame#headerFrame QPushButton[role="filter"]:pressed,
 QFrame#settingsTabs QPushButton[role="filter"]:pressed {
     background-color: @barPressed;
     border-color: transparent;
 }
 
 /* 고른 칩은 포인터를 올려도 고른 면 그대로다 — 호버 규칙 뒤에 둔다(176t) */
-QFrame#headerFrame QPushButton[role="filter"]:checked:hover,
 QFrame#settingsTabs QPushButton[role="filter"]:checked:hover {
     background-color: @barSelected;
 }
@@ -645,25 +640,8 @@ QFrame#settingsTabs QPushButton[role="filter"]:checked:hover {
 /* 키보드 초점은 고른 칩 · 안 고른 칩 모두 칩 가장자리 1px 강조색 테두리 하나다 — 면 · 크기 · 모서리는 그대로이고
  * 간격 · 두 겹이 없다(#651). 테두리 바깥은 바 면(barBg)이라 강조색이 고른 면 위에서도 보인다. 고른 칩 규칙보다
  * 뒤에 두어 초점이 앞선다. 마우스 초점은 아래 [keyFocus="false"] 규칙이 끈다 */
-QFrame#headerFrame QPushButton[role="filter"]:focus,
 QFrame#settingsTabs QPushButton[role="filter"]:focus {
     border-color: @accent;
-}
-
-QFrame#headerFrame QPushButton[role="filter"][alert="true"] {
-    color: @stateFailed;
-}
-
-/* 고른 실패 칩 글도 text — stateFailed는 barSelected 위에서 4.5에 못 미친다(176u) */
-QFrame#headerFrame QPushButton[role="filter"][alert="true"]:checked {
-    color: @text;
-}
-
-/* 실패 칩도 호버 · 눌림 동안은 다른 칩과 같은 text — stateFailed는 barHover · barPressed 위에서 4.5에 못 미친다
- * (176l). 포인터를 떼면 위 규칙대로 실패 색으로 돌아간다 */
-QFrame#headerFrame QPushButton[role="filter"][alert="true"]:hover,
-QFrame#headerFrame QPushButton[role="filter"][alert="true"]:pressed {
-    color: @text;
 }
 
 QFrame#appMenuBar QPushButton:focus,
@@ -705,7 +683,7 @@ QFrame#headerFrame QToolButton[role="drop"][keyFocus="false"]:focus:open {
 }
 
 /* ---------- 입력 칸 — 값을 쓰는 칸 · 값을 고르는 칸 (#611 — 설계 §13) ----------
- * 입력창(QLineEdit)과 펼침 버튼(role="drop" — 저장 위치 · 정렬 · 좁은 폭의 상태 드롭다운, 아이콘 모양 포함)은 한
+ * 입력창(QLineEdit)과 펼침 버튼(role="drop" — 저장 위치 · 정렬, 저장 위치 아이콘 모양 포함)은 한
  * 모양이다: 면 surfaceAlt · 테두리 네 변 같은 1px · 모서리 radius(바 안에서는 controlRadius — 셸 바 절). 펼침
  * 버튼은 바탕 · 테두리만 여기서 칠하고 도형 · 글 · ⌄는 app/widgets/header_controls.py::DropButton.paintEvent가
  * 그린다. 설정 단계의 공용 선택 칸도 이 규칙을 쓴다.
@@ -867,6 +845,19 @@ QComboBox[keyFocus="false"]:focus:hover {
 
 QComboBox[keyFocus="false"]:focus:on {
     border-color: @accent;
+}
+
+/* 헤더바 상태 필터(#710) — 높이는 코드가 바 컨트롤 높이로 건다(위아래 여백 없음). 「전체」가 아니면(`filtered` —
+ * app/widgets/status_filter.py::StatusFilterCombo가 심는다) 글만 강조색으로 칠해 필터가 걸린 것을 보인다. 테두리는
+ * 위 선택 칸 규칙 그대로다 — 강조색 테두리는 키보드 초점 · 펼친 동안만이라 필터가 걸려도 초점과 구분된다.
+ * 글은 accentHover다 — 다크의 accent는 칸 면 위 글 대비가 4.5에 못 미친다(tests/app/gui/test_theme_contrast.py) */
+QFrame#headerFrame QComboBox {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+QFrame#headerFrame QComboBox[filtered="true"] {
+    color: @accentHover;
 }
 
 /* 꺼진 콤보 — 입력 칸과 같이 테두리 옅은 border · 글 textDisabled(#611). 면은 그대로 */

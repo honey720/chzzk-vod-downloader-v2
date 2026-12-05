@@ -8,6 +8,7 @@
 from collections.abc import Iterator
 
 import pytest
+import shiboken6
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QAction, QColor, QImage, QKeyEvent, QMouseEvent, QWheelEvent
@@ -983,3 +984,17 @@ class TestMenuKeys:
         _hold(combo, key)
         QTest.qWait(50)  # 다시 연 메뉴가 뜰 틈
         assert not menu.isVisible()
+
+
+def test_hide_popup_after_the_menu_is_destroyed_does_nothing(qtbot: QtBot) -> None:
+    """메뉴(C++ 객체)가 먼저 파괴된 뒤 hidePopup을 부르면 예외 없이 아무것도 하지 않아야 한다.
+
+    칸이 든 창 → 메뉴만 파괴 → hidePopup -> 예외 없음 (#710)
+    """
+    dialog, combo = _host(qtbot)
+    shiboken6.delete(combo.menuWidget)
+    try:
+        assert not shiboken6.isValid(combo.menuWidget), "전제: 메뉴 C++ 객체가 파괴됐다"
+        combo.hidePopup()
+    finally:
+        shiboken6.delete(dialog)  # 메뉴 없는 칸이 다시 그려지지 않게 창째 파괴한다

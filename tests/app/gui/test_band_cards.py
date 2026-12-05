@@ -643,40 +643,31 @@ class TestDropFields:
         assert _is(_pixel(image, rect.center().x(), rect.bottom()), "border")
         assert _is(_pixel(image, rect.left() + 3, rect.center().y()), "fieldBg")
 
-    @pytest.mark.parametrize("width", ["first", "min"])
-    def test_narrow_status_dropdown_is_a_bordered_field(self, window, width: str) -> None:
-        """칩이 상태 드롭다운으로 바뀐 좁은 폭에서 그 드롭다운도 테두리 있는 입력 칸이어야 한다.
+    @pytest.mark.parametrize("width", ["wide", "min"])
+    def test_status_filter_is_a_bordered_field(self, window, width: str) -> None:
+        """헤더바 상태 필터 선택 칸은 넓은 창 · 최소폭 모두 테두리 있는 입력 칸이어야 한다(#710).
 
-        창 폭 = 칩이 드롭다운으로 바뀌는 첫 폭(900에서 2px씩 줄여 찾음) · 최소폭 -> filterDropButton 보임,
-        아래 가장자리 가운데 ≈ fieldEdge · 왼쪽 안쪽 3px ≈ fieldBg
+        필터 「전체」, 창 폭 = 최소폭 + 900 · 최소폭 -> 아래 가장자리 가운데 ≈ fieldEdge · 왼쪽 안쪽 3px ≈ fieldBg
         """
         win = window(DownloadState.WAITING)
-        if width == "min":
-            target = win.minimumWidth()
-            win.resize(target, 600)
-            _pump()
-        else:
-            target = 900
-            while not win.filterChipBar.isCompact() and target > win.minimumWidth():
-                target -= 2
-                win.resize(target, 600)
-                _pump()
+        target = win.minimumWidth() + (900 if width == "wide" else 0)
+        win.resize(target, 600)
+        _pump()
         assert win.width() == target, "전제: 요청한 폭이다"
-        drop = win.filterChipBar.dropButton
-        assert drop.isVisible(), "전제: 상태 드롭다운이 보인다"
-        rect = _rect(win, drop)
+        combo = win.statusFilter
+        assert combo.isVisible(), "전제: 상태 필터가 보인다"
+        rect = _rect(win, combo)
         image = win.grab().toImage()
         assert _is(_pixel(image, rect.center().x(), rect.bottom()), "fieldEdge")
         assert _is(_pixel(image, rect.left() + 3, rect.center().y()), "fieldBg")
 
-    @pytest.mark.parametrize("name", DROP_FIELDS)
-    def test_icon_drop_field_is_a_bordered_square(self, window, name: str) -> None:
-        """아이콘 모양 저장 위치 · 정렬 칸도 테두리 있는 정사각 입력 칸이어야 한다.
+    def test_icon_drop_field_is_a_bordered_square(self, window) -> None:
+        """아이콘 모양 저장 위치 칸도 테두리 있는 정사각 입력 칸이어야 한다(정렬은 아이콘 모양이 없다 — #710).
 
         창 폭 900, setCompact(True) -> 폭 == 높이, 아래 가장자리 가운데 ≈ fieldEdge, 왼쪽 안쪽 3px ≈ fieldBg
         """
         win = window(DownloadState.WAITING)
-        button = getattr(win, name)
+        button = win.saveLocationButton
         button.setCompact(True)
         _pump()
         assert button.isCompact(), "전제: 아이콘 모양이다"
@@ -1574,7 +1565,7 @@ BAR_FRAMES = ["appMenuBar", "headerFrame", "infoFrame"]  # 메뉴바 · 헤더�
 
 
 class TestBarFaces:
-    """바 면은 카드 면과 한 단계 다른 barBg, 입력 칸 면은 fieldBg(라이트 흰색), 고른 칩 면은 barSelected다(#611 176i · 176t)."""
+    """바 면은 카드 면과 한 단계 다른 barBg, 입력 칸 면은 fieldBg(라이트 흰색)다(#611 176i · 176t)."""
 
     @pytest.mark.parametrize("name", BAR_FRAMES)
     def test_bar_face_is_bar_bg_and_not_the_card_face(self, window, scheme: str, name: str) -> None:
@@ -1609,40 +1600,6 @@ class TestBarFaces:
         if scheme == "light":
             assert not _is(face, "surfaceAlt"), face.name()
             assert not _is(face, "barBg"), face.name()
-
-    def test_chosen_chip_face_is_bar_selected(self, window, scheme: str) -> None:
-        """고른 칩(「전체」)의 면은 barSelected이고 바 면에서 호버 면보다 멀어야 한다.
-
-        창 폭 = 최소폭 + 900(칩 모양) -> 고른 칩 왼쪽 안쪽 3px · 세로 가운데 ≈ barSelected,
-        그 화소 ↔ barBg 채널 차 합 > barHover ↔ barBg 채널 차 합 (176t)
-        """
-        win = window(DownloadState.WAITING)
-        win.resize(win.minimumWidth() + 900, 600)
-        _pump()
-        chip = win.filterChips["all"]
-        assert chip.isVisible() and chip.isChecked(), "전제: 칩 모양 · 고른 칩"
-        image = win.grab().toImage()
-        rect = _rect(win, chip)
-        face = _pixel(image, rect.left() + 3, rect.center().y())
-        assert _is(face, "barSelected"), f"{scheme}: {face.name()}"
-        assert _farther_from_bar_than_hover(face), f"{scheme}: {face.name()}"
-
-    def test_chosen_chip_keeps_its_face_under_the_pointer(self, window, scheme: str) -> None:
-        """고른 칩에 포인터를 올려도 면은 barHover가 아니라 barSelected여야 한다.
-
-        창 폭 = 최소폭 + 900(칩 모양), 「전체」 칩 가운데로 합성 포인터 이동 -> 왼쪽 안쪽 3px · 세로 가운데
-        ≈ barSelected (176t)
-        """
-        win = window(DownloadState.WAITING)
-        win.resize(win.minimumWidth() + 900, 600)
-        _pump()
-        chip = win.filterChips["all"]
-        assert chip.isVisible() and chip.isChecked(), "전제: 칩 모양 · 고른 칩"
-        rect = _hover(win, chip)
-        image = win.grab().toImage()
-        face = _pixel(image, rect.left() + 3, rect.center().y())
-        assert _is(face, "barSelected"), f"{scheme}: {face.name()}"
-        assert not _is(face, "barHover"), f"{scheme}: {face.name()}"
 
     def test_select_button_on_face_is_bar_selected(self, window, scheme: str) -> None:
         """선택 모드에서 켠 선택 버튼의 면은 barSelected이고 바 면에서 호버 면보다 멀어야 한다.
@@ -1690,30 +1647,6 @@ def _hover(win: VodDownloader, widget: QWidget, fresh: bool = True) -> QRect:
     return rect
 
 
-def _ink_is(win: VodDownloader, rect: QRect, token: str) -> bool:
-    """칩 자리(창 좌표)에서 면과 가장 먼 화소(글 잉크 한가운데)가 text · stateFailed 가운데 token에 더 가까운지 본다.
-
-    면은 왼쪽 안쪽 3px · 세로 가운데 화소다. 테두리 2px는 뺀다.
-    """
-    image = win.grab().toImage()
-    face = _pixel(image, rect.left() + 3, rect.center().y())
-
-    def gap(a: QColor, b: QColor) -> int:
-        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
-
-    ink = max(
-        (
-            _pixel(image, x, y)
-            for x in range(rect.left() + 2, rect.right() - 1)
-            for y in range(rect.top() + 2, rect.bottom() - 1)
-        ),
-        key=lambda colour: gap(colour, face),
-    )
-    tokens = theme.current_tokens()
-    other = "stateFailed" if token == "text" else "text"
-    return gap(ink, QColor(tokens[token])) < gap(ink, QColor(tokens[other]))
-
-
 class TestBarHoverFaces:
     """바 위 동작 버튼의 호버 · 눌림 면은 바 전용 barHover · barPressed, 카드 버튼은 surfaceHover 그대로(176k)."""
 
@@ -1731,22 +1664,6 @@ class TestBarHoverFaces:
         face = _pixel(win.grab().toImage(), rect.left() + 3, rect.center().y())
         assert _is(face, "barHover"), f"{scheme} {name}: {face.name()}"
         assert not _is(face, "surfaceHover"), f"{scheme} {name}: {face.name()}"
-
-    def test_unchosen_chip_hover_face_is_bar_hover(self, window, scheme: str) -> None:
-        """안 고른 칩(「대기」) 호버 면은 barHover이고 surfaceHover가 아니어야 한다.
-
-        창 폭 = 최소폭 + 900(칩 모양), 합성 포인터 이동(「대기」 가운데) -> 왼쪽 안쪽 3px · 세로 가운데 ≈ barHover,
-        ≉ surfaceHover
-        """
-        win = window(DownloadState.WAITING)
-        win.resize(win.minimumWidth() + 900, 600)
-        _pump()
-        chip = win.filterChips["waiting"]
-        assert chip.isVisible() and not chip.isChecked(), "전제: 칩 모양 · 안 고른 칩"
-        rect = _hover(win, chip)
-        face = _pixel(win.grab().toImage(), rect.left() + 3, rect.center().y())
-        assert _is(face, "barHover"), f"{scheme}: {face.name()}"
-        assert not _is(face, "surfaceHover"), f"{scheme}: {face.name()}"
 
     def test_pressed_bar_button_face_is_bar_pressed(self, window, scheme: str) -> None:
         """누르고 있는 바 동작 버튼(선택) 면은 barPressed이고 surfacePressed가 아니어야 한다.
@@ -1779,49 +1696,6 @@ class TestBarHoverFaces:
                 rect.center(),
             )
             _pump()
-
-    def test_failed_chip_text_is_text_while_hovered_and_failed_after(
-        self, window, scheme: str
-    ) -> None:
-        """실패 칩 글은 호버 · 눌림 동안 text, 포인터를 뗀 뒤 stateFailed여야 한다.
-
-        실패 카드 하나(칩 alert), 창 폭 = 최소폭 + 900(칩 모양), 합성 포인터 이동 · 누름 · 칩 밖으로 이동 · 뗌
-        (칩 밖에서 떼어 눌림이 click이 되지 않는다 — 고른 실패 칩 글은 text다, 176u) -> 칩 안에서 면과 가장 먼
-        화소가 호버 · 눌림 때 stateFailed보다 text에 가깝고, 칩 밖에서 뗀 뒤 text보다 stateFailed에 가깝다
-        """
-        from PySide6.QtTest import QTest
-
-        win = window(DownloadState.FAILED)
-        win.resize(win.minimumWidth() + 900, 600)
-        _pump()
-        chip = win.filterChips["failed"]
-        assert chip.isVisible() and chip.property("alert") is True, "전제: 칩 모양 · 실패 칩 강조"
-        chip.blockSignals(True)  # 누름이 목록 거르기를 바꾸지 않게
-        try:
-            rect = _hover(win, chip)
-            assert _ink_is(win, rect, "text"), f"{scheme} 호버"
-            QTest.mousePress(
-                win.windowHandle(),
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                rect.center(),
-            )
-            _pump()
-            assert chip.isDown(), "전제: 눌린 채다"
-            assert _ink_is(win, rect, "text"), f"{scheme} 눌림"
-            QTest.mouseMove(win.windowHandle(), QPoint(1, 1))
-            QTest.mouseRelease(
-                win.windowHandle(),
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(1, 1),
-            )
-            _pump()
-            assert not chip.underMouse(), "전제: 포인터가 칩 밖이다"
-            assert not chip.isDown() and not chip.isChecked(), "전제: 뗐고 고르지 않았다"
-            assert _ink_is(win, rect, "stateFailed"), f"{scheme} 뗀 뒤"
-        finally:
-            chip.blockSignals(False)
 
     def test_card_button_hover_face_stays_surface_hover(self, window, scheme: str) -> None:
         """카드 ✎ 버튼 호버 면은 surfaceHover 그대로이고 barHover가 아니어야 한다.
@@ -2134,61 +2008,18 @@ class TestFieldHoverStep:
         assert step >= 12.0, f"{scheme} {name}: {rest.name()} -> {hover.name()} = {step:.2f}"
 
 
-class TestChosenFailedChipText:
-    """고른 실패 칩 글은 text, 안 고른 실패 칩 글은 stateFailed다(#611 176u)."""
-
-    def test_chosen_failed_chip_text_is_text(self, window, scheme: str) -> None:
-        """실패 칩을 고르면 글이 stateFailed보다 text에 가까워야 한다.
-
-        실패 카드 하나(칩 alert), 창 폭 = 최소폭 + 900(칩 모양), 실패 칩 click() -> 칩 안에서 면과 가장 먼 화소가
-        stateFailed보다 text에 가깝다
-        """
-        from PySide6.QtTest import QTest
-
-        win = window(DownloadState.FAILED)
-        win.resize(win.minimumWidth() + 900, 600)
-        QTest.mouseMove(win.windowHandle(), QPoint(1, 1))  # 칩 위 포인터면 호버 글 text
-        _pump()
-        chip = win.filterChips["failed"]
-        chip.click()
-        _pump()
-        assert chip.isVisible() and chip.property("alert") is True, "전제: 칩 모양 · 실패 칩 강조"
-        assert chip.isChecked() and not chip.underMouse(), "전제: 고른 칩 · 포인터는 칩 밖"
-        assert _ink_is(win, _rect(win, chip), "text"), scheme
-
-    def test_unchosen_failed_chip_text_is_state_failed(self, window, scheme: str) -> None:
-        """실패 칩을 고르지 않았으면 글이 text보다 stateFailed에 가까워야 한다.
-
-        실패 카드 하나(칩 alert), 창 폭 = 최소폭 + 900(칩 모양), 고른 칩 「전체」 -> 실패 칩 안에서 면과 가장 먼
-        화소가 text보다 stateFailed에 가깝다
-        """
-        from PySide6.QtTest import QTest
-
-        win = window(DownloadState.FAILED)
-        win.resize(win.minimumWidth() + 900, 600)
-        QTest.mouseMove(win.windowHandle(), QPoint(1, 1))
-        _pump()
-        chip = win.filterChips["failed"]
-        assert chip.isVisible() and chip.property("alert") is True, "전제: 칩 모양 · 실패 칩 강조"
-        assert not chip.isChecked() and not chip.underMouse(), "전제: 안 고른 칩 · 포인터는 칩 밖"
-        assert _ink_is(win, _rect(win, chip), "stateFailed"), scheme
-
-
 def _chosen_control(win: VodDownloader, name: str) -> QWidget:
-    """고른 칩(「전체」) 또는 켠 선택 버튼 — 칩 모양이 보이는 폭으로 넓히고 포인터를 창 왼쪽 위로 옮긴다."""
+    """켠 선택 버튼 — 넓은 폭으로 놓고 포인터를 창 왼쪽 위로 옮긴다."""
     from PySide6.QtTest import QTest
 
     win.resize(win.minimumWidth() + 900, 600)
     QTest.mouseMove(win.windowHandle(), QPoint(1, 1))
     _pump()
-    if name == "selectButton":
-        win.selectButton.click()
-        _pump()
-        widget = win.selectButton
-        assert widget.property("on") is True, "전제: 선택 모드"
-    else:
-        widget = win.filterChips["all"]
-        assert widget.isChecked(), "전제: 고른 칩"
+    assert name == "selectButton", name
+    win.selectButton.click()
+    _pump()
+    widget = win.selectButton
+    assert widget.property("on") is True, "전제: 선택 모드"
     assert widget.isVisible() and not widget.underMouse(), "전제: 보이고 포인터는 밖"
     return widget
 
@@ -2251,15 +2082,15 @@ def _wraps_tightly(face: list[int | None], ring: list[int | None]) -> bool:
 
 
 class TestKeyFocusRing:
-    """바 칩 · 선택 버튼의 키보드 focus ring은 가장자리 1px 강조색 테두리 하나다 — 면 · 모양은 그대로(#651)."""
+    """바 선택 버튼의 키보드 focus ring은 가장자리 1px 강조색 테두리 하나다 — 면 · 모양은 그대로(#651)."""
 
-    @pytest.mark.parametrize("name", ["filterChip", "selectButton"])
+    @pytest.mark.parametrize("name", ["selectButton"])
     def test_keyboard_focus_ring_is_one_edge_on_the_chosen_face(
         self, window, scheme: str, name: str, qtbot
     ) -> None:
-        """고른 칩 · 켠 선택 버튼에 키보드 초점이 오면 가장자리 1px는 accent, 바로 안쪽은 barSelected여야 한다.
+        """켠 선택 버튼에 키보드 초점이 오면 가장자리 1px는 accent, 바로 안쪽은 barSelected여야 한다.
 
-        대기 카드 하나, 창 폭 = 최소폭 + 900, 고른 칩 「전체」 · 켠 선택 버튼에 Tab 초점 -> 왼쪽 · 위 변 가운데의
+        대기 카드 하나, 창 폭 = 최소폭 + 900, 켠 선택 버튼에 Tab 초점 -> 왼쪽 · 위 변 가운데의
         가장자리 ≈ accent, 1px 안 ≈ barSelected(간격 없음), 바깥 1px ≈ barBg, 초점 전후 위젯 크기 같음
         """
         win = window(DownloadState.WAITING)
@@ -2278,13 +2109,13 @@ class TestKeyFocusRing:
         assert _is(seen["outside"], "barBg"), f"{scheme} {name}: {names}"
         assert widget.size() == size
 
-    @pytest.mark.parametrize("name", ["filterChip", "selectButton"])
+    @pytest.mark.parametrize("name", ["selectButton"])
     def test_keyboard_focus_ring_wraps_the_chosen_face_tightly(
         self, window, scheme: str, name: str, qtbot
     ) -> None:
-        """고른 칩 · 켠 선택 버튼에 키보드 초점이 오면 테두리 윤곽이 면 윤곽에 줄마다 0 ~ 1px 바깥으로 붙어야 한다.
+        """켠 선택 버튼에 키보드 초점이 오면 테두리 윤곽이 면 윤곽에 줄마다 0 ~ 1px 바깥으로 붙어야 한다.
 
-        대기 카드 하나, 창 폭 = 최소폭 + 900, 고른 칩 「전체」 · 켠 선택 버튼 -> 면이 있는 줄마다
+        대기 카드 하나, 창 폭 = 최소폭 + 900, 켠 선택 버튼 -> 면이 있는 줄마다
         (barSelected가 절반 넘게 덮인 첫 x, 초점 전) − (accent가 절반 넘게 덮인 첫 x, Tab 초점 뒤) ∈ {0, 1}
         """
         win = window(DownloadState.WAITING)
@@ -2296,11 +2127,11 @@ class TestKeyFocusRing:
         after = _left_profile(win, widget, "accent")
         assert _wraps_tightly(before, after), f"{scheme} {name}: 면 {before} · 테두리 {after}"
 
-    @pytest.mark.parametrize("name", ["filterChip", "selectButton"])
+    @pytest.mark.parametrize("name", ["selectButton"])
     def test_mouse_focus_draws_no_ring(self, window, scheme: str, name: str, qtbot) -> None:
         """마우스 초점이면 가장자리 · 1px 안이 accent · barBg가 아니라 고른 면이어야 한다.
 
-        대기 카드 하나, 창 폭 = 최소폭 + 900, 고른 칩 「전체」 · 켠 선택 버튼에 마우스 까닭 초점 -> 왼쪽 변 가운데의
+        대기 카드 하나, 창 폭 = 최소폭 + 900, 켠 선택 버튼에 마우스 까닭 초점 -> 왼쪽 변 가운데의
         가장자리 ≉ accent, 1px 안 ≈ barSelected
         """
         win = window(DownloadState.WAITING)
@@ -2322,14 +2153,12 @@ class TestKeyFocusRing:
 
 
 TAB_CASES = {  # 이름 -> (Tab 키를 받을 앞 위젯, 초점이 갈 위젯, Shift+Tab 여부)
-    "uncheckedChip": ("all", "waiting", False),  # 고른 「전체」에서 Tab -> 안 고른 「대기」
-    "checkedChip": ("waiting", "all", True),  # 안 고른 「대기」에서 Shift+Tab -> 고른 「전체」
     "selectButton": ("sortButton", "selectButton", False),  # 정렬에서 Tab -> 켠 선택 버튼
 }
 
 
 def _tab_pair(win: VodDownloader, case: str) -> tuple[QWidget, QWidget, bool]:
-    """Tab 키를 받을 앞 위젯 · 초점이 갈 위젯 · Shift+Tab 여부 — 칩이 보이는 폭으로 넓히고 포인터는 밖에 둔다."""
+    """Tab 키를 받을 앞 위젯 · 초점이 갈 위젯 · Shift+Tab 여부 — 넓은 폭으로 놓고 포인터는 밖에 둔다."""
     from PySide6.QtTest import QTest
 
     win.resize(win.minimumWidth() + 900, 600)
@@ -2341,8 +2170,8 @@ def _tab_pair(win: VodDownloader, case: str) -> tuple[QWidget, QWidget, bool]:
         _pump()
         assert win.selectButton.property("on") is True, "전제: 선택 모드"
     named = {"sortButton": win.sortButton, "selectButton": win.selectButton}
-    before = named.get(before_name) or win.filterChips[before_name]
-    target = named.get(target_name) or win.filterChips[target_name]
+    before = named[before_name]
+    target = named[target_name]
     assert target.isVisible() and not target.underMouse(), "전제: 보이고 포인터는 밖"
     return before, target, back
 
@@ -2377,15 +2206,15 @@ def _inner_points(rect: QRect) -> list[tuple[int, int]]:
 
 
 class TestTabKeyFocus:
-    """실제 Tab 키로 온 초점에도 칩 · 선택 버튼 안에 따로 상자가 생기지 않는다 — 테두리 한 겹뿐이다(#651)."""
+    """실제 Tab 키로 온 초점에도 선택 버튼 안에 따로 상자가 생기지 않는다 — 테두리 한 겹뿐이다(#651)."""
 
     @pytest.mark.parametrize("case", list(TAB_CASES))
     def test_tab_key_focus_leaves_the_inside_unchanged(
         self, window, scheme: str, case: str, qtbot
     ) -> None:
-        """칩 · 선택 버튼에 Tab 키로 초점이 오면 가장자리 1px 안쪽 화소가 초점 전과 같아야 한다.
+        """선택 버튼에 Tab 키로 초점이 오면 가장자리 1px 안쪽 화소가 초점 전과 같아야 한다.
 
-        대기 카드 하나, 창 폭 = 최소폭 + 900, 포인터는 창 왼쪽 위, 앞 위젯에서 Tab(고른 칩은 Shift+Tab) ->
+        대기 카드 하나, 창 폭 = 최소폭 + 900, 포인터는 창 왼쪽 위, 앞 위젯에서 Tab ->
         가장자리 1px · 모서리 반경 자리를 뺀 안쪽 화소 중 초점 전과 색이 다른 것 0개
         """
         win = window(DownloadState.WAITING)
@@ -2403,22 +2232,3 @@ class TestTabKeyFocus:
             if _distance(_pixel(unfocused, x, y), _pixel(focused, x, y)) > SLACK
         ]
         assert not changed, f"{scheme} {case}: 안쪽 {len(changed)}화소 바뀜, 처음 {changed[:5]}"
-
-    def test_tab_key_focus_on_an_unchosen_chip_is_one_accent_edge(
-        self, window, scheme: str, qtbot
-    ) -> None:
-        """안 고른 칩에 Tab 키로 초점이 오면 가장자리 1px는 accent, 바로 안쪽과 바깥은 barBg여야 한다.
-
-        대기 카드 하나, 창 폭 = 최소폭 + 900, 포인터는 창 왼쪽 위, 「전체」에서 Tab -> 「대기」 왼쪽 · 위 변 가운데의
-        가장자리 ≈ accent, 1px · 3px 안 ≈ barBg, 바깥 1px ≈ barBg
-        """
-        win = window(DownloadState.WAITING)
-        before, target, back = _tab_pair(win, "uncheckedChip")
-        _press_tab(win, before, target, back, qtbot)
-        seen = _ring_pixels(win, target)
-        names = {key: colour.name() for key, colour in seen.items()}
-        for edge in ("left", "top"):
-            assert _is(seen[f"{edge}_edge"], "accent"), f"{scheme}: {names}"
-            assert _is(seen[f"{edge}_gap"], "barBg"), f"{scheme}: {names}"
-            assert _is(seen[f"{edge}_face"], "barBg"), f"{scheme}: {names}"
-        assert _is(seen["outside"], "barBg"), f"{scheme}: {names}"

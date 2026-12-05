@@ -208,8 +208,8 @@ def test_bar_contents_and_card_edges_share_two_lines(
 # ================================================================ ③ 상태 칩 숫자 자릿수
 
 
-def test_content_minimum_width_ignores_chip_count_digits(make_window) -> None:
-    """카드가 9 → 10 → 99 → 100장으로 늘어 칩 숫자가 한 자리 → 세 자리가 돼도 콘텐츠 열 최소폭이 그대로이고 좌우 스크롤이 안 떠야 한다."""
+def test_content_minimum_width_ignores_filter_count_digits(make_window) -> None:
+    """카드가 9 → 10 → 99 → 100장으로 늘어 상태 필터 숫자가 한 자리 → 세 자리가 돼도 콘텐츠 열 최소폭이 그대로이고 좌우 스크롤이 안 떠야 한다."""
     win = make_window(cards=0, width_extra=0)
     base = win.contentColumn.minimumSizeHint().width()
     added = 0
@@ -218,8 +218,8 @@ def test_content_minimum_width_ignores_chip_count_digits(make_window) -> None:
             win.contentManager.model.addItem(_item(added))
             added += 1
         _pump()
-        assert win.filterChips["all"].text().endswith(str(total)), (
-            "전제: 전체 칩 숫자가 카드 수를 따라야 한다"
+        assert win.statusFilter.currentText().endswith(str(total)), (
+            "전제: 상태 필터 「전체」 숫자가 카드 수를 따라야 한다"
         )
         assert win.contentColumn.minimumSizeHint().width() == base, (
             f"카드 {total}장에서 콘텐츠 열 최소폭이 {base} → {win.contentColumn.minimumSizeHint().width()}"
@@ -227,12 +227,3 @@ def test_content_minimum_width_ignores_chip_count_digits(make_window) -> None:
         assert win.windowScrollArea.horizontalScrollBar().maximum() == 0, (
             f"카드 {total}장에서 좌우 스크롤이 생겼다"
         )
-
-
-def test_chips_fit_their_shown_text_from_their_own_font(make_window) -> None:
-    """칩마다 폭은 그 칩의 글꼴로 잰 지금 글 「이름 N」 폭이어야 한다 — 세 자리를 비워 두지 않는다(#651)."""
-    win = make_window(cards=0)
-    for key, chip in win.filterChips.items():
-        assert chip.text().endswith(" 0"), f"전제: {key} 칩 숫자 0 — {chip.text()!r}"
-        needed = chip.sizeHint().width()
-        assert chip.width() == needed, f"{key} 칩 폭 {chip.width()} ≠ 지금 글 폭 {needed}"

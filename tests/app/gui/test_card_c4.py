@@ -29,6 +29,7 @@ from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, enter, hold_style, snapshot_top_levels
 from tests.app.gui.mouse_buttons import double_click
+from tests.app.gui.filter_pick import pick_status
 
 D = DownloadState
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -291,7 +292,7 @@ class TestPicking:
         대기 · 완료 · 대기 · 완료 · 대기, 대기 칩 -> 첫째 클릭 · 다섯째 Shift+클릭 -> [첫째, 셋째, 다섯째]
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectButton.click()
         _click(window, items[0])
@@ -340,11 +341,11 @@ class TestFilterKeepsPicks:
         """
         items = _add(window, D.WAITING, D.FINISHED)
         _key(window.listView, Qt.Key.Key_A, CTRL)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         assert _picked(window) == items
         assert window.listView.hiddenSelectedCount() == 1
-        window.filterChips["all"].click()
+        pick_status(window, "all")
         _settle()
         assert _picked(window) == items and _drawn_picked(window, items) == items
 
@@ -385,7 +386,7 @@ class TestDeletePicked:
         items = _add(window, D.WAITING, D.FINISHED, D.FINISHED)
         _click(window, items[0], CTRL)
         _click(window, items[1], CTRL)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectBar.deleteButton.click()
         _settle()
@@ -706,7 +707,7 @@ class TestCardKeys:
         대기 · 완료 · 대기, 대기 칩(첫째 · 셋째만 보임) -> 첫째 ↓ -> 셋째, ↓ -> 셋째, ↑ -> 첫째
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         first, third = _card(window, items[0]), _card(window, items[2])
         first.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -830,7 +831,7 @@ class TestCardKeys:
         -> [첫째, 셋째, 다섯째]
         """
         items = _add(window, D.WAITING, D.FINISHED, D.WAITING, D.FINISHED, D.WAITING)
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         _settle()
         window.selectButton.click()
         _settle()
@@ -1518,14 +1519,15 @@ class TestFocusRing:
     ) -> None:
         """필터가 위 카드를 숨겨 초점 카드가 올라가면 focus ring이 그 자리를 둘러야 한다.
 
-        완료 · 대기 카드, 대기 카드에 키보드 초점 -> 「대기」 필터 -> 완료 카드가 숨고 대기 카드의 y가 줄어듦,
+        완료 · 대기 카드, 대기 카드에 키보드 초점 -> 「대기」 필터(뷰모델) -> 완료 카드가 숨고 대기 카드의 y가 줄어듦,
         키보드 초점은 그대로, focus ring이 대기 카드를 두름
         """
         items = _add(window, D.FINISHED, D.WAITING)
         card = _focus_by_key(qtbot, window, items[1])
         qtbot.waitUntil(lambda: _ring_wraps(window, card))
         before = card.y()
-        window.filterChips["waiting"].click()
+        # 선택 칸 메뉴를 열면 팝업이 카드 초점을 가져간다 — 초점을 건드리지 않고 필터만 바꾼다(#710)
+        window.contentManager.order.setFilter("waiting")
         qtbot.waitUntil(lambda: card.y() < before)
         assert _card(window, items[0]).isHidden()
         assert card.hasKeyFocus()
@@ -1541,7 +1543,7 @@ class TestFocusRing:
         items = _add(window, D.FINISHED, D.WAITING)
         card = _focus_by_key(qtbot, window, items[0])
         qtbot.waitUntil(lambda: _ring_wraps(window, card))
-        window.filterChips["waiting"].click()
+        pick_status(window, "waiting")
         qtbot.waitUntil(card.isHidden)
         qtbot.waitUntil(lambda: not _ring(window).isVisible())
 
@@ -2379,7 +2381,7 @@ class TestOuterMargin:
     ) -> None:
         """메뉴바 · 헤더바 두 줄 · 카드 썸네일 · 하단바의 왼쪽 끝이 한 선, 바 버튼 · 카드 3줄 오른쪽 끝이 한 선이어야 한다.
 
-        창 900, 카드 3장(스크롤바 없음) · 12장(스크롤바 보임) -> 왼쪽 끝(메뉴 첫 버튼 · URL 칸 · 칩 묶음 ·
+        창 900, 카드 3장(스크롤바 없음) · 12장(스크롤바 보임) -> 왼쪽 끝(메뉴 첫 버튼 · URL 칸 · 상태 필터 ·
         첫 카드 썸네일 · 하단바 속도 글)이 모두 같음, 오른쪽 끝(VOD 추가 · 선택 · 첫 카드 3줄 · 중지)이 모두 같음,
         왼쪽 여백 == 창 폭 − 오른쪽 끝(설계 §13 — 띠 행은 창 끝까지, 행 안 내용이 바 안 내용과 같은 선)
         """
@@ -2392,7 +2394,7 @@ class TestOuterMargin:
         lefts = {
             "메뉴": _left(window, window.menuDownloadButton),
             "URL": _left(window, window.urlInput),
-            "칩 묶음": _left(window, window.filterChipBar),  # 헤더바 2줄 — 폭에 따라 칩 · 드롭다운
+            "상태 필터": _left(window, window.statusFilter),  # 헤더바 2줄 첫 칸
             "카드 썸네일": _left(window, card.thumbnailLabel),
             "하단바": _left(window, window.footerMonitor),
         }

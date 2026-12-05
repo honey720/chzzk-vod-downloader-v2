@@ -133,21 +133,19 @@ def test_pressing_the_url_error_over_the_filter_dropdown_does_not_open_it(
 ) -> None:
     """상태 필터 드롭다운 위에 뜬 URL 등록 오류 말풍선을 누르면 말풍선이 닫히고 메뉴가 열리지 않으며 값이 그대로여야 한다.
 
-    창 최소폭 · 상태 필터 드롭다운 모양(setCompact(True)), 조회 실패 「까닭 · 긴 주소」(말풍선 폭 상한까지 넓음)
-    → 말풍선과 드롭다운이 겹친 자리 누름
-    -> isShowing 거짓 · 드롭다운 누름 0 · 메뉴 aboutToShow 0 · 드롭다운 글 그대로
+    창 최소폭 · 상태 필터 선택 칸(#710), 조회 실패 「까닭 · 긴 주소」(말풍선 폭 상한까지 넓음)
+    → 말풍선과 선택 칸이 겹친 자리 누름
+    -> isShowing 거짓 · 선택 칸 누름 0 · 메뉴 aboutToShow 0 · 고른 줄 그대로
     """
     window.resize(window.minimumWidth(), window.height())
     QApplication.processEvents()
     assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
-    window.filterChipBar.setCompact(True)  # 칩이 들어가는 폭(글꼴)이어도 드롭다운 모양으로 잰다
-    QApplication.processEvents()
     window.onFetchError(LONG_URL + "\nVideo not found")
     QApplication.processEvents()
-    drop = window.filterChipBar.dropButton
-    before = drop.fullText()
+    drop = window.statusFilter
+    before = drop.currentIndex()
     shown: list[bool] = []
-    window.filterChipBar.dropMenu.aboutToShow.connect(lambda: shown.append(True))
+    drop.menuWidget.aboutToShow.connect(lambda: shown.append(True))
     point = bubble_point_over(window.registerError, drop)
     presses = PressCounter(drop)
     _close_popup_later()
@@ -155,7 +153,7 @@ def test_pressing_the_url_error_over_the_filter_dropdown_does_not_open_it(
     assert not window.registerError.isShowing()
     assert presses.events == 0
     assert shown == []
-    assert drop.fullText() == before
+    assert drop.currentIndex() == before
 
 
 def test_pressing_the_template_error_over_a_chip_does_not_click_it(
