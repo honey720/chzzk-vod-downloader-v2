@@ -11,11 +11,12 @@ concurrency:
 
 jobs:
   # .github/ · scripts/release_notes.py 를 소유자 외의 주체(에이전트 포함)가 수정하면 실패.
-  # 테스트 실행 여부도 여기서 정한다 — chore/ 브랜치는 워크플로를 바꿨을 때만 테스트한다
+  # 테스트 실행 여부도 여기서 정한다 — 문서만 바뀌면 건너뛰고, chore/ 브랜치는 테스트를 돌리는 워크플로(ci · dev-push-test)를 바꿨을 때만 테스트한다
   protected-paths:
     runs-on: ubuntu-latest
     outputs:
       run-tests: ${{ steps.scope.outputs.run-tests }}
+      workflows: ${{ steps.scope.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -27,8 +28,21 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          # 워크플로 파일이 바뀌면 actionlint 잡을 돌린다
+          if echo "$CHANGED" | grep -qE '^\.github/workflows/'; then
+            echo "workflows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "workflows=false" >> "$GITHUB_OUTPUT"
+          fi
+          # 문서만 바뀐 PR(docs/ · README.md · README-en.md)은 테스트를 건너뛴다 — 집계 관문 lint-test는 skipped를 통과로 본다
+          NON_DOC=$(echo "$CHANGED" | grep -vE '^(docs/|README(-en)?\.md$)' || true)
+          if [ -n "$CHANGED" ] && [ -z "$NON_DOC" ]; then
+            echo "run-tests=false" >> "$GITHUB_OUTPUT"
+            tail -1 "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$HEAD_REF" != chore/* || "$HEAD_REF" == chore/version-* || "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]] \
-             || echo "$CHANGED" | grep -qE '^(\.github/workflows/|scripts/release_notes\.py$)'; then
+             || echo "$CHANGED" | grep -qE '^(\.github/workflows/(ci|dev-push-test)\.yml|scripts/release_notes\.py)$'; then
             echo "run-tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "run-tests=false" >> "$GITHUB_OUTPUT"
@@ -137,11 +151,29 @@ jobs:
           path: test-screenshots/
           if-no-files-found: ignore
           retention-days: 14
+  # 워크플로 파일 검사 — YAML 문법 · ${{ }} 표현식 · run 셸 스크립트. 워크플로가 바뀐 PR에서만 돈다
+  actionlint:
+    needs: protected-paths
+    if: needs.protected-paths.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: actionlint
+        # 이 PR에서 바뀐(지워지지 않은) 워크플로 파일만 검사한다
+        run: |
+          FILES=$(git diff --name-only --diff-filter=d origin/${{ github.base_ref }}...HEAD -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+          echo "$FILES"
+          [ -z "$FILES" ] && exit 0
+          # shellcheck disable=SC2086
+          docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color $FILES
+
   # 룰셋(protect main branch)의 필수 체크 'lint-test'로 보고하는 집계 관문.
   # 매트릭스 OS가 하나라도 실패·취소되면 실패한다. 테스트를 건너뛴 PR(chore/)은
   # skipped도 통과로 보되, 테스트 범위를 정한 protected-paths가 성공했을 때만이다
   lint-test:
-    needs: [protected-paths, test]
+    needs: [protected-paths, test, actionlint]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -149,6 +181,7 @@ jobs:
         env:
           TEST_RESULT: ${{ needs.test.result }}
           SCOPE_RESULT: ${{ needs.protected-paths.result }}
+          LINT_RESULT: ${{ needs.actionlint.result }}
         run: |
           case "$TEST_RESULT" in
             success) ;;
@@ -159,5 +192,11 @@ jobs:
               fi ;;
             *)
               echo "::error::매트릭스 결과: $TEST_RESULT"
+              exit 1 ;;
+          esac
+          case "$LINT_RESULT" in
+            success|skipped) ;;
+            *)
+              echo "::error::actionlint 결과: $LINT_RESULT"
               exit 1 ;;
           esac

@@ -6,6 +6,8 @@ name: dev push test
 on:
   push:
     branches: ['dev-*']
+    # 문서 · 테스트와 무관한 .github 파일만 바뀐 머지는 돌지 않는다(ci.yml 테스트 범위 판정과 같은 기준)
+    paths: ['**', '!docs/**', '!README.md', '!README-en.md', '!.github/**', '.github/workflows/ci.yml', '.github/workflows/dev-push-test.yml']
   workflow_dispatch:
 
 jobs:
