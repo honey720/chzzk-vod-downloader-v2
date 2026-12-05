@@ -86,6 +86,22 @@ def _right_in_window(win: VodDownloader, widget: QWidget) -> int:
     return widget.mapTo(win, QPoint(widget.width(), 0)).x()
 
 
+def _record_opacity(monkeypatch: pytest.MonkeyPatch, bar: OverlayScrollBar) -> list[float]:
+    """막대가 받는 불투명도 값을 차례로 모은다 — 나타남 · 흐려짐 애니메이션의 값이 모두 이 자리를 지난다.
+
+    잠깐 지나가는 값(1.0)을 폴링으로 잡으면 CPU가 밀릴 때 놓친다(#727). 지나간 값을 모아 단언한다.
+    """
+    seen: list[float] = []
+    set_opacity = bar._setOpacity
+
+    def record(value: float) -> None:
+        set_opacity(value)
+        seen.append(bar.opacity())
+
+    monkeypatch.setattr(bar, "_setOpacity", record)
+    return seen
+
+
 def _wheel_list(win: VodDownloader, notches: int) -> None:
     """카드 목록 뷰포트 왼쪽(x=4 · y=10)에 창 경로로 휠을 보낸다 — 음수는 아래로."""
     pos = QPointF(win.listView.viewport().mapTo(win, QPoint(4, 10)))
@@ -212,39 +228,44 @@ class TestFade:
         build: Callable[..., VodDownloader],
         animations: Callable[[bool], None],
         qtbot: QtBot,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """애니메이션이 켜져 있으면 막대는 흐린 채 시작해 휠에 나타나고 가만히 두면 다시 흐려져야 한다.
 
-        카드 40장 -> 불투명도 0, 목록에 휠 아래로 1칸 -> 값 81 · 불투명도 1까지 오름, 그 뒤 가만히 -> 0
+        카드 40장 -> 불투명도 0, 목록에 휠 아래로 1칸 -> 값 81 · 지나간 불투명도에 1이 있고
+        그 뒤 마지막 값이 0 (#727)
         """
         animations(True)
         win = build(cards=MANY)
         bar = _overlay(win)
+        seen = _record_opacity(monkeypatch, bar)
         assert bar.isVisible() and bar.opacity() == 0.0
         _wheel_list(win, -1)
         assert win.listView.verticalScrollBar().value() == CELL
-        qtbot.waitUntil(lambda: bar.opacity() == 1.0)
-        qtbot.waitUntil(lambda: bar.opacity() == 0.0)
+        qtbot.waitUntil(lambda: 1.0 in seen)
+        qtbot.waitUntil(lambda: seen[-1] == 0.0)  # 1에 닿은 뒤의 마지막 값 — 다시 흐려졌다
 
     def test_keyboard_scroll_works_while_faded_and_reveals_the_bar(
         self,
         build: Callable[..., VodDownloader],
         animations: Callable[[bool], None],
         qtbot: QtBot,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """막대가 흐려져 있어도 키보드 스크롤은 그대로 돌고 막대가 나타나야 한다.
 
-        카드 40장, 불투명도 0, 목록에 ↓ 키 -> 값 81, 불투명도 1까지 오름
+        카드 40장, 불투명도 0, 목록에 ↓ 키 -> 값 81 · 지나간 불투명도에 1이 있음 (#727)
         """
         animations(True)
         win = build(cards=MANY)
         bar = _overlay(win)
+        seen = _record_opacity(monkeypatch, bar)
         assert bar.opacity() == 0.0, "전제: 흐려져 있다"
         key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(win.listView, key)
         _pump()
         assert win.listView.verticalScrollBar().value() == CELL
-        qtbot.waitUntil(lambda: bar.opacity() == 1.0)
+        qtbot.waitUntil(lambda: 1.0 in seen)
 
     def test_hover_reveals_and_thickens_and_leaving_thins_and_fades(
         self,

@@ -333,11 +333,14 @@ def test_pressing_closes_the_bubble_until_the_pointer_leaves(window: VodDownload
 
 
 def _activate_other_window() -> QWidget:
-    """다른 최상위 창을 띄워 활성으로 만든다 — 본 창이 비활성이 된다(Alt+Tab 흉내)."""
+    """다른 최상위 창을 띄워 활성으로 만든다 — 본 창이 비활성이 된다(Alt+Tab 흉내).
+
+    활성은 X 서버를 거쳐 비동기로 오므로 `_activate`로 올 때까지 기다린다(#727).
+    """
     other = QWidget()
     other.resize(120, 80)
     other.show()
-    other.activateWindow()
+    _activate(other)
     _pump()
     return other
 
