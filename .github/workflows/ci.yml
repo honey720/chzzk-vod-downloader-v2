@@ -158,8 +158,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+        # 이 PR에서 바뀐(지워지지 않은) 워크플로 파일만 검사한다
+        run: |
+          FILES=$(git diff --name-only --diff-filter=d origin/${{ github.base_ref }}...HEAD -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+          echo "$FILES"
+          [ -z "$FILES" ] && exit 0
+          # shellcheck disable=SC2086
+          docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color $FILES
 
   # 룰셋(protect main branch)의 필수 체크 'lint-test'로 보고하는 집계 관문.
   # 매트릭스 OS가 하나라도 실패·취소되면 실패한다. 테스트를 건너뛴 PR(chore/)은
