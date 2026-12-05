@@ -66,14 +66,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         # 테스트를 둘로 나눠 나란히 돈다 — gui = tests/app/gui, rest = 그 밖.
-        # ubuntu는 나누지 않는다(all) — tests/app/gui만 따로 돌리면 xvfb에서
-        # test_theme_switch.py가 실패한다(PR #573 실행 43024938567, 원인 조사 중)
+        # ubuntu도 나눈다 — 워커마다 Xvfb(#592) · flaky test 고침(#727) 뒤 둘 다 따로 통과
         part: [gui, rest]
-        exclude:
-          - os: ubuntu-latest
-        include:
-          - os: ubuntu-latest
-            part: all
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -120,7 +114,7 @@ jobs:
         run: uv sync || uv sync
 
       - name: Lint
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.part == 'rest'
         run: uv run ruff check .
 
       # 리눅스: 기존 검증 구성(xvfb) 유지 — 실플랫폼(xcb)에 가장 근접
