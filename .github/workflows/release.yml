@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # onefile — 2.12.0까지 함께 낸다. 2.13.0에서 이 항목을 지운다
+          # onefile — standalone zip과 함께 계속 낸다(설정 · 로그는 %APPDATA% 등 OS 위치)
           - os: windows-latest
             artifact: CVDv2-${{ github.ref_name }}-windows.exe
           # standalone 폴더를 CVDv2/ 이름으로 묶은 zip. onefile과 따로 돌아 빌드 시간이 늘지 않는다
