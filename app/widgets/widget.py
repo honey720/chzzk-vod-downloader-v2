@@ -263,26 +263,25 @@ def last_folder_name(path: str) -> str:
     return segments[-1] if segments else (root or path)
 
 
-def _fetch_rep_size(card: MainCall, index: int, base_url: str, segment_based: bool) -> None:
+def _fetch_rep_size(card: MainCall, index: int, base_url: str) -> None:
     """해상도 하나의 파일 크기를 조회해 카드에 넘긴다 — 워커 스레드 (#168 · #564).
 
     네트워크만 담당한다 — 위젯 · 아이템 반영은 카드의 `_onRepSizeFetched`(메인 스레드)가 한다.
     카드는 `MainCall`로만 가리킨다. 조회 실패는 조용히 "Checking..."으로 남긴다(기존 동작).
+    세그먼트 방식(m3u8 · hls_aes)은 크기를 미리 알 수 없어 부르지 않는다(#731).
     """
-    size_text = ""
-    if not segment_based:
-        try:
-            resp = get_thread_session().head(base_url, timeout=REQUEST_TIMEOUT)
+    try:
+        resp = get_thread_session().head(base_url, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+        size = int(resp.headers.get("content-length", 0))
+        if size == 0:
+            resp = get_thread_session().get(base_url, stream=True, timeout=REQUEST_TIMEOUT)
             resp.raise_for_status()
             size = int(resp.headers.get("content-length", 0))
-            if size == 0:
-                resp = get_thread_session().get(base_url, stream=True, timeout=REQUEST_TIMEOUT)
-                resp.raise_for_status()
-                size = int(resp.headers.get("content-length", 0))
-                resp.close()
-            size_text = card_text.size_text(size)
-        except Exception:
-            return
+            resp.close()
+        size_text = card_text.size_text(size)
+    except Exception:
+        return
     card("_repSizeFetched", index, size_text)
 
 
@@ -384,7 +383,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
     # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
     # 경로에도 적용한다. 워커는 카드를 잡지 않고 `MainCall`로 이 시그널을 메인 스레드에서 낸다(#564)
-    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트 — 세그먼트 기반이면 "")
+    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트)
     _imageFetched = Signal(str, object, str, int)  # (종류, bytes, url, maxHeight)
 
     def __init__(self, item: ContentItem, index: int = 0, parent: QWidget | None = None) -> None:
@@ -895,11 +894,15 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             ),
             reverse=True,
         )
+        # 크기 조회가 끝나기 전 표시 — "Unknown"은 실패로 읽혀 "확인 중"으로 표기 (#124).
+        # 세그먼트 방식은 크기를 알 수 없어 조회하지 않고 크기 자리를 비운다 — 카드 3줄과 같다(#731)
+        segment_based = self.item.is_segment_based
+        size_placeholder = "" if segment_based else self.tr("Checking...")
         for unique_rep in self.item.unique_reps:
-            # 크기 조회가 끝나기 전 표시 — "Unknown"은 실패로 읽혀 "확인 중"으로 표기 (#124)
-            unique_rep.append(self.tr("Checking..."))
-        for index, (_resolution, base_url, _size) in enumerate(self.item.unique_reps):
-            self._fetchRepSize(index, base_url)
+            unique_rep.append(size_placeholder)
+        if not segment_based:
+            for index, (_resolution, base_url, _size) in enumerate(self.item.unique_reps):
+                self._fetchRepSize(index, base_url)
         resolutions = [_resolution_key(rep[0]) for rep in self.item.unique_reps]
         self._pick(pick_preferred(resolutions, self.item.preferred_resolution))
 
@@ -915,7 +918,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """
         threading.Thread(
             target=_fetch_rep_size,
-            args=(MainCall(self), index, base_url, self.item.is_segment_based),
+            args=(MainCall(self), index, base_url),
             daemon=True,
         ).start()
 

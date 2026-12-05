@@ -496,11 +496,11 @@ class TestResolution:
         _pump()
         assert item.unique_reps[1][-1] == "300.00 MB"
 
-    def test_segment_variant_size_does_not_stay_checking(self, qtbot, tmp_path) -> None:
-        """세그먼트 방식(m3u8) 카드는 크기 조회가 끝나면 해상도 드롭다운 크기 칸이 「확인 중...」이 아니어야 한다.
+    def test_segment_variant_leaves_the_size_blank(self, qtbot, tmp_path) -> None:
+        """세그먼트 방식(m3u8) 카드는 해상도 드롭다운 크기 칸이 비어 있고 이름만 보여야 한다.
 
         m3u8 1080p 60fps · 480p 30fps, 카드 등록 직후 편집 창 · 메뉴 열기
-        -> 닫힌 칸 · 메뉴 줄 글에 "Checking..."이 없음, 이름은 ("1080p 60fps", "480p") (#731)
+        -> 닫힌 칸 ["1080p 60fps", "480p"] · 메뉴 이름 같음 · 메뉴 크기 칸 ["", ""] (#731)
         """
         item = _make_item(str(tmp_path), content_type="m3u8")
         win = _window(tmp_path, item)
@@ -508,13 +508,9 @@ class TestResolution:
         menu = _open_resolution_menu(qtbot, dialog)
         combo = dialog.resolutionCombo
 
-        def settled() -> bool:
-            texts = [combo.itemText(row) for row in range(combo.count())]
-            details = [ChoiceMenu.detailOf(action) for action in menu.choices()]
-            return not any("Checking..." in text for text in texts + details)
-
-        qtbot.waitUntil(settled, timeout=3000)
+        assert [combo.itemText(row) for row in range(combo.count())] == ["1080p 60fps", "480p"]
         assert [ChoiceMenu.nameOf(action) for action in menu.choices()] == ["1080p 60fps", "480p"]
+        assert [ChoiceMenu.detailOf(action) for action in menu.choices()] == ["", ""]
 
     def test_file_variant_shows_size_when_the_lookup_arrives(
         self, qtbot, tmp_path, monkeypatch
