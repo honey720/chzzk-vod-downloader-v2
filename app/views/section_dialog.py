@@ -80,6 +80,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 import app.theme as theme
+from app.viewmodels import card_display
 from app.viewmodels.section_edit import (
     END,
     PART_CLOCK,
@@ -95,6 +96,7 @@ from app.widgets.dialog_rules import clear_focus_on_blank, press_for_enter
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.icons import IconButton
 from app.widgets.scroll_padding import ScrollBarPadding
+from app.widgets.step_scroll import StepScroller
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.timecode_edit import TimecodeEdit, TimePointEdit
 from app.widgets import view as _pointer  # widget_under_pointer — 테스트가 그 모듈에서 갈아 끼운다
@@ -515,6 +517,23 @@ class _RowList(QWidget):
         painter.end()
 
 
+class _RowScrollArea(QScrollArea):
+    """구간 목록의 스크롤 영역 — Tab으로 초점을 옮기기 전에 휠 굴리기를 멈춘다(#725 리뷰).
+
+    Qt 스크롤 영역은 Tab으로 옮긴 초점 위젯을 `ensureWidgetVisible`로 보인다. 휠로 굴리는 중이면 다음
+    애니메이션 걸음이 그 자리를 덮어 초점 칸이 다시 가려진다.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.scroller: StepScroller | None = None  # 멈출 휠 굴리기 — 창이 만든 뒤 넣는다
+
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        if self.scroller is not None:
+            self.scroller.stop()
+        return super().focusNextPrevChild(forward)
+
+
 class SectionEditDialog(QDialog):
     """구간 편집 창. 뷰모델의 상태를 그리고 입력을 뷰모델에 넘긴다."""
 
@@ -570,6 +589,17 @@ class SectionEditDialog(QDialog):
         """이 창이 보는 뷰모델."""
         return self._viewmodel
 
+    def _rowStep(self) -> int:
+        """휠 한 칸에 굴리는 거리(px) — 구간 한 줄(칸 줄 + 안내 줄)의 높이 (#711).
+
+        행이 없거나 아직 배치 전이면 바 컨트롤 높이(32)를 쓴다 — 그때는 굴릴 범위도 없다.
+        """
+        if self._rows:
+            height = self._rows[0].height() or self._rows[0].sizeHint().height()
+            if height > 0:
+                return height
+        return theme.METRICS["barControl"]
+
     def setupUi(self) -> None:
         """위젯을 만든다 — 글자는 ``retranslateUi``가 넣는다."""
         layout = QVBoxLayout(self)
@@ -591,7 +621,7 @@ class SectionEditDialog(QDialog):
         self.headerLabel.setObjectName("sectionHeaderLabel")
         layout.addWidget(self.headerLabel)
 
-        self.scrollArea = QScrollArea(self)
+        self.scrollArea = _RowScrollArea(self)
         self.scrollArea.setObjectName("sectionScrollArea")
         self.scrollArea.setWidgetResizable(True)
         self.scrollArea.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -601,6 +631,16 @@ class SectionEditDialog(QDialog):
         self._rowLayout.setSpacing(_ROW_SPACING)
         self._rowLayout.addStretch(1)
         self.scrollArea.setWidget(self._rowContainer)
+        # 휠 한 칸에 구간 한 줄씩 부드럽게 굴린다 — 카드 목록 · 설정 창과 같은 부품이다. 행 높이는 글꼴에 따라
+        # 바뀌어 휠마다 읽고, 칸 경계에는 맞추지 않는다 — 행을 옮긴 뒤 보이게 굴리기 · 끄는 중 저절로 스크롤이
+        # 줄 경계가 아닌 자리에 세운다(#711)
+        self.rowScroller = StepScroller(
+            self.scrollArea,
+            self._rowStep,
+            animate=lambda: card_display.current().animations,
+            snap=False,
+        )
+        self.scrollArea.scroller = self.rowScroller
         # 세로 스크롤바는 필요할 때만 보이고, 보이는 동안은 행 컨테이너의 오른쪽 여백 안에
         # 들어간다 — 바가 생기고 사라져도 행의 폭과 칸의 자리가 같다(메인 카드 목록과 같은
         # 방식). 여백이 바보다 좁으면 모자란 만큼 행이 좁아지므로 바의 폭 이상으로 둔다
@@ -931,6 +971,8 @@ class SectionEditDialog(QDialog):
         if not 0 <= index < len(self._rows):
             return
         self._rowLayout.activate()
+        # 휠로 굴리던 중이면 멈춘다 — 그대로 두면 다음 애니메이션 걸음이 보인 자리를 덮는다(#711)
+        self.rowScroller.stop()
         self.scrollArea.ensureWidgetVisible(self._rows[index], 0, 0)
 
     def _fitRowWidth(self) -> None:

@@ -174,7 +174,10 @@ class ContentListView(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         # 휠 · 스크롤바는 카드 한 칸(행 80 + 구분선 1 = 81 — #611) 단위다(오너 2026-11-14, #599). 맨 끝에 있던 목록은
         # 창 크기 · 카드 수가 바뀌어도 맨 끝에 남는다 — 마지막 카드가 다 보이는 것이 우선(오너 2026-11-14)
-        self._scroller = StepScroller(self, CARD_CELL)
+        # 설정 「부드러운 애니메이션」을 끄면 휠도 바로 옮긴다(#711)
+        self._scroller = StepScroller(
+            self, CARD_CELL, animate=lambda: card_display.current().animations
+        )
         # 세로 스크롤바는 행 위에 겹쳐 그린다(overlay scrollbar) — 자리를 차지하지 않아 행은 늘 목록 끝까지 가고,
         # 행 안 버튼 · 글은 스크롤바 유무와 무관하게 행 오른쪽 안쪽 여백(cardPadding) 앞에서 끝난다. 막대는 그
         # 여백 자리 안에만 그려진다(오너 실기 2026-11-15, #611). Qt의 transient 힌트는 QSS로 스타일된 스크롤바에

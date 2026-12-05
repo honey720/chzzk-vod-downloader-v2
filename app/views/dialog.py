@@ -29,6 +29,7 @@ from app.widgets.dialog_rules import clear_focus_on_blank
 from app.widgets.focus_ring import watch_dialog_buttons
 from app.widgets.header_controls import CHIP_GAP, FilterChip
 from app.widgets.overlay_scrollbar import OverlayScrollBar
+from app.widgets.step_scroll import StepScroller
 from app.widgets.template_field import TemplateField
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
@@ -567,6 +568,9 @@ class _PageScroll(QScrollArea):
     스크롤바는 카드 목록과 같은 오버레이다. 막대 자리(`zone`)는 창 바깥 여백 12라 칸 열 오른쪽 끝 컨트롤과 겹치지
     않고, 띠는 막대 아래로 창 오른쪽 끝까지 간다.
 
+    휠은 한 칸에 옵션 한 행(48)만큼 부드럽게 굴린다 — 카드 목록과 같은 부품(`StepScroller`)이고, 묶음 머리글 · 묶음
+    사이 여백이 48의 배수가 아니라 칸 경계에 맞추지 않는다(#711).
+
     키보드(Tab · 단축키)로 초점이 온 컨트롤이 가려져 있으면 보이게 굴린다. 마우스로 온 초점은 굴리지 않는다 — 누르는
     동안 자리가 움직이지 않게 한다. 영역 자신은 초점을 받지 않는다 — 빈 곳 누름이 초점을 비우고(#673) Tab이 영역에
     멈추지 않는다.
@@ -592,6 +596,12 @@ class _PageScroll(QScrollArea):
             theme.METRICS["overlayBarThin"],
             theme.METRICS["overlayBarThick"],
             lambda: card_display.current().animations,
+        )
+        self.scroller = StepScroller(
+            self,
+            theme.METRICS["barControl"] + 2 * ROW_PAD,
+            animate=lambda: card_display.current().animations,
+            snap=False,
         )
 
     def watchFocus(self) -> None:
@@ -638,6 +648,8 @@ class _PageScroll(QScrollArea):
         if isinstance(widget, FavoriteList):
             chosen = widget.selected()
             target = widget.emptyLabel if chosen == NO_SELECTION else widget.row(chosen)
+        # 휠로 굴리던 중이면 멈춘다 — 그대로 두면 다음 애니메이션 걸음이 보인 자리를 덮는다(#711)
+        self.scroller.stop()
         page = self.widget()
         top = target.mapTo(page, QPoint(0, 0)).y()
         bottom = top + target.height()
