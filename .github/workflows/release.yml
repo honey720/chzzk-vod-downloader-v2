@@ -19,7 +19,7 @@ jobs:
             artifact: CVDv2-${{ github.ref_name }}-windows.exe
           # standalone 폴더를 CVDv2/ 이름으로 묶은 zip. onefile과 따로 돌아 빌드 시간이 늘지 않는다
           - os: windows-latest
-            artifact: CVDv2-${{ github.ref_name }}-windows.zip
+            artifact: CVDv2-${{ github.ref_name }}-windows-portable.zip
             standalone: true
           - os: macos-latest
             artifact: CVDv2-${{ github.ref_name }}-macos-arm64
@@ -355,7 +355,7 @@ jobs:
       - name: AI release notes
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          ANTHROPIC_MODEL: ${{ secrets.ANTHROPIC_MODEL }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/release_notes.py --tag "$GITHUB_REF_NAME" --out notes.md \
