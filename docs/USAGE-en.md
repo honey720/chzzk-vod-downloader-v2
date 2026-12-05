@@ -17,7 +17,7 @@ There are two Windows builds.
 
 - The two builds keep separate settings. To use your .exe settings in the zip build, copy the files in `%APPDATA%\chzzk-vod-downloader-v2` into `data/` yourself.
 - The zip build does not start from a folder you cannot write to (such as `C:\Program Files`). Extract it to a writable folder such as Documents or the desktop.
-- Every release includes both the zip and the .exe build.
+- Starting with 2.12.0, every release includes both the zip and the .exe build.
 
 If macOS blocks the app on first launch or your antivirus flags the file, see **User notes** in the README.
 
