@@ -12,7 +12,7 @@ import app.viewmodels.card_display as card_display
 from app.views.card_edit_dialog import CardEditDialog
 from app.views.section_dialog import MESSAGE_ERROR, SectionEditDialog
 from app.widgets import tip_bubble
-from tests.app.gui.card_helpers import bubble_text_for, enter, leave, send_enter
+from tests.app.gui.card_helpers import bubble_text_for, enter, leave, send_enter, send_leave
 from tests.app.gui.test_card_edit_dialog import _open
 from tests.app.gui.window_switch import activate_other_window
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
@@ -278,18 +278,22 @@ def _fades_on(monkeypatch: pytest.MonkeyPatch, _hide_bubble: None) -> Iterator[N
 
 
 def _fade_shape(qtbot: QtBot, widget: QWidget) -> FadeShape:
-    """위젯에 들어가 나타나는 페이드를, 나가서 닫히는 페이드를 읽는다 — 페이드가 끝날 때까지 기다린다."""
+    """위젯에 들어가 나타나는 페이드를, 나가서 닫히는 페이드를 읽는다 — 페이드가 끝날 때까지 기다린다.
+
+    페이드는 들어감 · 나감 이벤트를 보낸 바로 뒤, 이벤트 루프를 돌리기 전에 읽는다. 느린 러너에서는 이벤트
+    루프 한 번에 처리된 애니메이션 tick 하나가 짧은 페이드를 끝까지 보내 페이드가 이미 없어질 수 있다(#744).
+    """
     bubble = tip_bubble.current_bubble()
     if bubble is not None:
         bubble.hideNow()
-    enter(widget)
+    send_enter(widget)
     bubble = tip_bubble.current_bubble()
     assert bubble_text_for(widget) == widget.toolTip(), "전제: 그 위젯의 툴팁이 떴다"
     fade_in = bubble.fade()
     assert fade_in is not None, "전제: 나타나는 페이드가 움직인다"
     shape_in = (fade_in.duration(), fade_in.easingCurve().type().name)
     qtbot.waitUntil(lambda: bubble.fade() is None, timeout=3000)
-    leave(widget)
+    send_leave(widget)
     fade_out = bubble.fade()
     assert fade_out is not None and bubble.isFadingOut(), "전제: 닫히는 페이드가 움직인다"
     shape_out = (fade_out.duration(), fade_out.easingCurve().type().name)
