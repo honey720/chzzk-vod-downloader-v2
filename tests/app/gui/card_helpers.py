@@ -194,8 +194,13 @@ def send_enter(widget: QWidget) -> None:
 
 def leave(widget: QWidget) -> None:
     """위젯에 나감 이벤트를 보낸다(포인터는 옮기지 않는다 — safety 규칙)."""
-    _send_pointer_event(widget, QEvent(QEvent.Type.Leave))
+    send_leave(widget)
     QApplication.processEvents()
+
+
+def send_leave(widget: QWidget) -> None:
+    """위젯에 나감 이벤트만 보낸다 — 이벤트 루프를 돌리지 않아 애니메이션 tick도 아직 처리되지 않는다(#744)."""
+    _send_pointer_event(widget, QEvent(QEvent.Type.Leave))
 
 
 def _send_pointer_event(widget: QWidget, event: QEvent) -> None:
