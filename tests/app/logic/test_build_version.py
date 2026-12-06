@@ -13,6 +13,10 @@ from pathlib import Path
 import config.config as config_module
 from typing import Never
 
+import pytest
+
+from tests.support.portable_run import set_portable
+
 
 def _pyproject_version() -> str:
     root = Path(config_module.__file__).resolve().parent.parent
@@ -187,3 +191,20 @@ def test_dev_version_base_prefix_is_never_dropped() -> None:
 def test_strip_redundant_tag_prefix_without_v_prefix_also_matches() -> None:
     """v 접두사가 없는 태그(그냥 "2.9.5")도 중복으로 인식해 떼어낸다."""
     assert config_module._strip_redundant_tag_prefix("2.9.5", "2.9.5-6-g55d5f5b") == "6-g55d5f5b"
+
+
+@pytest.mark.parametrize("portable", (True, False))
+def test_get_app_version_is_the_same_in_a_portable_run(
+    monkeypatch: pytest.MonkeyPatch, portable: bool
+) -> None:
+    """standalone 판정이 참이어도 거짓이어도 get_app_version은 같은 값이고 Portable이 없어야 한다 (#752).
+
+    소스 실행 · 커밋 "abc1234" · standalone 판정 참 / 거짓 -> "<pyproject 버전>+dev.abc1234"
+    """
+    config_module.get_app_version.cache_clear()
+    monkeypatch.setattr(config_module, "_source_commit", lambda repo_root: "abc1234")
+    set_portable(monkeypatch, portable)
+    try:
+        assert config_module.get_app_version() == f"{_pyproject_version()}+dev.abc1234"
+    finally:
+        config_module.get_app_version.cache_clear()

@@ -122,8 +122,10 @@ class DownloadLogger:
                 전체 다운로드다. 구간 다운로드는 output_path에 파일을 만들지 않으므로
                 output_path 대신 이 경로들을 적는다 (#309)
         """
-        # 앱 버전을 시작 정보 블록 첫 줄에 남긴다 (#110 — 제보 분석·버전 간 비교용)
-        self.info(f"app_version: {config.get_app_version()}")
+        # 앱 버전을 시작 정보 블록 첫 줄에 남긴다 (#110 — 제보 분석·버전 간 비교용).
+        # standalone 실행이면 버전 뒤에 ` Portable`을 붙인다 (#752)
+        portable = settings.PORTABLE_LABEL if settings.is_portable() else ""
+        self.info(f"app_version: {config.get_app_version()}{portable}")
         self.info(f"content_type: {item.content_type}")
         self.info(f"title: {item.title}")
         self.info(f"channel_name: {item.channel_name}")

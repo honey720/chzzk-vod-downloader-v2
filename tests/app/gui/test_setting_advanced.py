@@ -28,6 +28,7 @@ from app.views.dialog import SettingDialog
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
+from tests.support.portable_run import set_portable
 from tests.app.gui.test_header_layout import _waiting_item
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.test_theme_switch import theme_sandbox
@@ -306,6 +307,57 @@ def test_version_text_is_the_whole_version(
     get_app_version "9.8.7+dev.1-gabc", 넓은 창 -> 보이는 글 그대로
     """
     monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
+    dialog = opened()
+    dialog.showTab(4)
+    dialog.resize(dialog.maximumWidth(), dialog.height())
+    QApplication.processEvents()
+    assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
+    assert dialog.versionText.text() == "9.8.7+dev.1-gabc"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    (
+        ("versionCopy", "9.8.7+dev.1-gabc"),
+        ("diagnosticsCopy", "App: 9.8.7+dev.1-gabc Portable"),
+    ),
+)
+def test_a_portable_run_adds_portable_only_to_the_diagnostics_copy(
+    opened: Callable[[], SettingDialog],
+    qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    expected: str,
+) -> None:
+    """standalone 실행에서 버전 복사는 버전 그대로이고 진단 복사 첫 줄에만 Portable이 붙어야 한다 (#752).
+
+    get_app_version "9.8.7+dev.1-gabc" · standalone 판정 참 -> 버전 복사 = "9.8.7+dev.1-gabc",
+    진단 복사 첫 줄 = "App: 9.8.7+dev.1-gabc Portable"
+    """
+    monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
+    monkeypatch.setattr(diagnostics_module, "ffmpeg_version", lambda: "7.1")
+    set_portable(monkeypatch, True)
+    clipboard = QGuiApplication.clipboard()
+    clipboard.setText("before")
+    dialog = opened()
+    dialog.showTab(4)
+    QApplication.processEvents()
+    button = dialog.findChild(QPushButton, name)
+    assert button.isVisible(), "전제 — 버튼이 보인다"
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+    qtbot.waitUntil(lambda: clipboard.text() != "before", timeout=COPIED_WAIT_MS)
+    assert clipboard.text().split("\n")[0] == expected
+
+
+def test_a_portable_run_keeps_the_version_text(
+    opened: Callable[[], SettingDialog], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """standalone 실행에서도 설정 버전 칸 글이 버전 그대로여야 한다 (#752).
+
+    get_app_version "9.8.7+dev.1-gabc" · standalone 판정 참, 넓은 창 -> 보이는 글 "9.8.7+dev.1-gabc"
+    """
+    monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
+    set_portable(monkeypatch, True)
     dialog = opened()
     dialog.showTab(4)
     dialog.resize(dialog.maximumWidth(), dialog.height())

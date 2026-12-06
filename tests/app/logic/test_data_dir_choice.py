@@ -91,6 +91,33 @@ print(json.dumps({"code": code, "shown": shown, "touched": touched}))
 )
 
 
+# 버전 줄 두 개를 읽는 실행 — 진단 글 첫 줄과 다운로드 로그 app_version 줄 (#752)
+CHILD_VERSION_LINES = (
+    CHILD_PRELUDE
+    + r"""
+from types import SimpleNamespace
+import config.config as config
+from app.download.logger import DownloadLogger
+from app.system import diagnostics, settings
+item = SimpleNamespace(
+    content_type="m3u8", title="t", channel_name="c", live_open_date="d", duration=1,
+    resolution=1080, total_size=0, output_path="out.mp4", download_path="downloads",
+)
+logger = DownloadLogger()
+logger.log_download_info(item)
+log_file = logger.log_file
+logger.save_and_close()
+with open(log_file, encoding="utf-8") as f:
+    log_lines = [line.rstrip("\n") for line in f if "app_version:" in line]
+print(json.dumps({
+    "version": config.get_app_version(),
+    "app_line": diagnostics.diagnostics_text(None).split("\n")[0],
+    "log_lines": log_lines,
+}))
+"""
+)
+
+
 @pytest.fixture
 def executable_dir(tmp_path: Path) -> Path:
     """비어 있는 실행 파일 폴더."""
@@ -368,6 +395,25 @@ def test_an_unwritable_portable_entry_shows_guidance_and_exits_before_logging(
     assert not (executable_dir / "data").exists()
     assert not _user_dir(user_root).exists()
     assert report["touched"] == []
+
+
+@pytest.mark.parametrize(("marked", "suffix"), ((True, " Portable"), (False, "")))
+def test_the_marker_beside_the_executable_adds_portable_to_both_version_lines(
+    executable_dir: Path, tmp_path: Path, marked: bool, suffix: str
+) -> None:
+    """실행 파일 옆에 표지가 있을 때만 진단 글 App 줄과 다운로드 로그 app_version 줄 끝에 Portable이 붙어야 한다 (#752).
+
+    표지 있음 / 없음 -> 진단 첫 줄 "App: <버전> Portable" / "App: <버전>" ·
+    로그 app_version 줄 하나, 끝 "app_version: <버전> Portable" / "app_version: <버전>" · 버전에 Portable 없음
+    """
+    if marked:
+        _mark_portable(executable_dir)
+    report = _run_child(CHILD_VERSION_LINES, executable_dir, tmp_path / "user-root")
+    version = report["version"]
+    assert "Portable" not in version
+    assert report["app_line"] == f"App: {version}{suffix}"
+    assert len(report["log_lines"]) == 1
+    assert report["log_lines"][0].endswith(f"app_version: {version}{suffix}")
 
 
 # ============ 로그 ============

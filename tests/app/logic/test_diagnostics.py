@@ -8,6 +8,7 @@ import pytest
 
 import app.system.diagnostics as diagnostics
 import app.system.settings as settings_module
+from tests.support.portable_run import set_portable
 from tests.support.settings_db import write_settings
 
 AUT = "aut-placeholder-value"
@@ -25,6 +26,21 @@ def test_diagnostics_hold_four_versions(monkeypatch: pytest.MonkeyPatch) -> None
     assert lines[0] == "App: 9.8.7"
     assert lines[-1] == "ffmpeg: 7.1"
     assert diagnostics.qVersion() in lines[2]
+
+
+@pytest.mark.parametrize(
+    ("portable", "app_line"), ((True, "App: 9.8.7 Portable"), (False, "App: 9.8.7"))
+)
+def test_app_line_ends_with_portable_only_in_a_portable_run(
+    monkeypatch: pytest.MonkeyPatch, portable: bool, app_line: str
+) -> None:
+    """진단 글 App 줄은 standalone 실행일 때만 버전 뒤에 Portable이 붙어야 한다 (#752).
+
+    앱 "9.8.7" · standalone 판정 참 / 거짓 -> 첫 줄 "App: 9.8.7 Portable" / "App: 9.8.7"
+    """
+    monkeypatch.setattr(diagnostics.config, "get_app_version", lambda: "9.8.7")
+    set_portable(monkeypatch, portable)
+    assert diagnostics.diagnostics_text("7.1").split("\n")[0] == app_line
 
 
 def test_unread_ffmpeg_version_is_unknown() -> None:
