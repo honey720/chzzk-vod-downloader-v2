@@ -17,7 +17,7 @@ There are two Windows builds.
 
 - The two builds keep separate settings. To use your .exe settings in the portable (zip) build, copy the files in `%APPDATA%\chzzk-vod-downloader-v2` into `data/` yourself.
 - The portable (zip) build does not start from a folder you cannot write to (such as `C:\Program Files`). Extract it to a writable folder such as Documents or the desktop.
-- In the portable (zip) build, the diagnostic info and the first line of the log are marked Portable.
+- In the portable (zip) build, Portable is added after the version on the `App:` line of **Diagnostic info** on the **Advanced** tab and on the `app_version:` line of the download log (`download_*.log`).
 - Starting with 2.12.0, every release includes both the portable (zip) and the .exe build.
 
 If macOS blocks the app on first launch or your antivirus flags the file, see **User notes** in the README.

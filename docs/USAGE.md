@@ -17,7 +17,7 @@ Windows는 두 가지가 있습니다.
 
 - 두 가지의 설정은 섞이지 않습니다. .exe에서 쓰던 설정을 portable(zip)에서 쓰려면 `%APPDATA%\chzzk-vod-downloader-v2` 폴더의 파일을 `data/`에 직접 복사합니다.
 - portable(zip)은 쓰기 권한이 없는 폴더(`C:\Program Files` 등)에 풀면 실행되지 않습니다. 문서 · 바탕 화면처럼 쓸 수 있는 폴더에 풉니다.
-- portable(zip)으로 실행하면 진단 정보 · 로그 시작 줄에 Portable이 붙습니다.
+- portable(zip)으로 실행하면 **고급** 탭 **진단 정보**의 `App:` 줄과 다운로드 로그(`download_*.log`)의 `app_version:` 줄에서 버전 뒤에 Portable이 붙습니다.
 - 2.12.0부터 릴리즈마다 portable(zip)과 .exe를 함께 냅니다.
 
 macOS에서 처음 열 때 막히거나 백신이 파일을 잡으면 README의 **유저 안내**를 봅니다.
