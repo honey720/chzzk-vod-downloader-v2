@@ -47,6 +47,10 @@ DATABASE_NAME = "cvdv2.db"
 #: 있는지만 본다 — 내용은 사람이 읽는 설명글이라 판별에 쓰지 않는다(#721).
 PORTABLE_MARKER = "portable.txt"
 
+#: standalone 실행이면 진단 글 `App:` 줄과 다운로드 로그 `app_version:` 줄의 버전 뒤에 붙는 글(#752).
+#: 버전 문자열(`config.get_app_version()`) · 창 제목 · 설정 「버전」 칸에는 붙이지 않는다.
+PORTABLE_LABEL = " Portable"
+
 #: standalone의 데이터 폴더 이름 — 실행 파일 폴더 아래에 둔다(#721).
 PORTABLE_DATA_NAME = "data"
 
@@ -148,6 +152,14 @@ _data_dir_note_pending = _data_dir_choice.portable
 def data_dir() -> str:
     """앱 데이터 폴더 경로."""
     return DATA_DIR
+
+
+def is_portable() -> bool:
+    """이 실행이 표지가 있는 standalone 실행인지 돌려준다 (#752).
+
+    모듈을 불러올 때 `_choose_data_dir`가 정한 값을 읽기만 한다 — 판정을 다시 하지 않는다.
+    """
+    return _data_dir_choice.portable
 
 
 def database_path() -> str:

@@ -13,6 +13,7 @@ import PySide6
 from PySide6.QtCore import QCoreApplication, QObject, QSysInfo, QTimer, Signal, qVersion
 
 import config.config as config
+from app.system import settings
 from app.system.thread_handoff import MainCall
 from core.utils.ffmpeg import VERSION_TIMEOUT, ffmpeg_version
 
@@ -23,11 +24,15 @@ READ_LIMIT_MS = int(VERSION_TIMEOUT * 1000)  # 버전 답을 기다리는 한도
 
 
 def diagnostics_text(ffmpeg: str | None) -> str:
-    """진단 글 네 줄을 돌려준다 — ffmpeg 버전이 None이면 그 줄은 `unknown`이다."""
+    """진단 글 네 줄을 돌려준다 — ffmpeg 버전이 None이면 그 줄은 `unknown`이다.
+
+    standalone 실행이면 `App:` 줄의 버전 뒤에 ` Portable`을 붙인다 — 버전 문자열은 그대로다(#752).
+    """
+    portable = settings.PORTABLE_LABEL if settings.is_portable() else ""
     system = f"{QSysInfo.prettyProductName()} ({QSysInfo.currentCpuArchitecture()})"
     return "\n".join(
         (
-            f"App: {config.get_app_version()}",
+            f"App: {config.get_app_version()}{portable}",
             f"OS: {system}",
             f"Qt: {qVersion()} (PySide6 {PySide6.__version__})",
             f"ffmpeg: {ffmpeg or UNKNOWN}",

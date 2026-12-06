@@ -9,10 +9,13 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import app.system.settings as settings_module
 import config.config as config_module
 from app.download.logger import DownloadLogger
 from scripts.summarize_download_log import summarize
+from tests.support.portable_run import set_portable
 
 
 def _make_logger(tmp_path, monkeypatch) -> DownloadLogger:
@@ -85,6 +88,8 @@ def test_build_marker_constants_stay_at_source_defaults() -> None:
 
 def test_phase_lines_parse_and_old_lines_still_parse(tmp_path, monkeypatch) -> None:
     """완료 조건: 새 줄이 파싱되고, 기존 요약 스크립트 지표도 계속 동작한다."""
+    # 실행 파일 옆 portable.txt 유무와 상관없이 같은 값을 잰다 (#752)
+    set_portable(monkeypatch, False)
     logger = _make_logger(tmp_path, monkeypatch)
     logger.log_download_info(_stub_item())
     logger.log_download_start(1000, 100, 10, 4)
@@ -115,6 +120,29 @@ def test_phase_lines_parse_and_old_lines_still_parse(tmp_path, monkeypatch) -> N
     assert summary["postprocess_kind"] == "remux"
     assert summary["postprocess_seconds"] == 5.67
     assert summary["postprocess_output_bytes"] == 987000000
+
+
+@pytest.mark.parametrize(("portable", "suffix"), ((True, " Portable"), (False, "")))
+def test_app_version_line_ends_with_portable_only_in_a_portable_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, portable: bool, suffix: str
+) -> None:
+    """다운로드 로그 app_version 줄은 standalone 실행일 때만 버전 뒤에 Portable이 붙고 요약 스크립트가 그대로 읽어야 한다 (#752).
+
+    get_app_version "9.8.7" · standalone 판정 참 / 거짓 -> 로그 줄 끝 "app_version: 9.8.7 Portable" /
+    "app_version: 9.8.7" · 요약 app_version "9.8.7 Portable" / "9.8.7"
+    """
+    monkeypatch.setattr(config_module, "get_app_version", lambda: "9.8.7")
+    set_portable(monkeypatch, portable)
+    logger = _make_logger(tmp_path, monkeypatch)
+    logger.log_download_info(_stub_item())
+    log_file = Path(logger.log_file)
+    logger.save_and_close()
+
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    version_lines = [line for line in lines if "app_version:" in line]
+    assert len(version_lines) == 1
+    assert version_lines[0].endswith(f"app_version: 9.8.7{suffix}")
+    assert summarize(log_file)["app_version"] == f"9.8.7{suffix}"
 
 
 def test_breakdown_line_marks_missing_postprocess(tmp_path, monkeypatch) -> None:

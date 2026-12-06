@@ -32,6 +32,7 @@ from tests.app.gui.card_helpers import (
     room_on_screen,
     snapshot_top_levels,
 )
+from tests.support.portable_run import pose_as_release_build, set_portable
 from typing import Never
 
 
@@ -193,6 +194,16 @@ class TestWindowTitle:
         monkeypatch.setattr(config, "get_app_version", lambda: version)
         win = _window()
         assert win.windowTitle() == window_title(version)
+
+    def test_a_portable_run_keeps_the_title(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """standalone 실행에서도 창 제목에 Portable이 붙지 않아야 한다 (#752).
+
+        정식 빌드 버전 "2.12.0" · standalone 판정 참 -> 창 제목 "Chzzk VOD Downloader 2.12.0"
+        """
+        pose_as_release_build(monkeypatch, "2.12.0")
+        set_portable(monkeypatch, True)
+        win = _window()
+        assert win.windowTitle() == "Chzzk VOD Downloader 2.12.0"
 
     def test_title_is_not_translated(self, qapp, monkeypatch) -> None:
         """한국어 번역을 올려도 창 제목은 영어 표시 이름 그대로여야 한다."""
