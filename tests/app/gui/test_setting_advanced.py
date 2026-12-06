@@ -28,7 +28,7 @@ from app.views.dialog import SettingDialog
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
-from tests.support.portable_run import set_portable
+from tests.support.portable_run import pose_as_release_build, set_portable
 from tests.app.gui.test_header_layout import _waiting_item
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.test_theme_switch import theme_sandbox
@@ -318,8 +318,8 @@ def test_version_text_is_the_whole_version(
 @pytest.mark.parametrize(
     ("name", "expected"),
     (
-        ("versionCopy", "9.8.7+dev.1-gabc"),
-        ("diagnosticsCopy", "App: 9.8.7+dev.1-gabc Portable"),
+        ("versionCopy", "2.12.0"),
+        ("diagnosticsCopy", "App: 2.12.0 Portable"),
     ),
 )
 def test_a_portable_run_adds_portable_only_to_the_diagnostics_copy(
@@ -331,10 +331,10 @@ def test_a_portable_run_adds_portable_only_to_the_diagnostics_copy(
 ) -> None:
     """standalone 실행에서 버전 복사는 버전 그대로이고 진단 복사 첫 줄에만 Portable이 붙어야 한다 (#752).
 
-    get_app_version "9.8.7+dev.1-gabc" · standalone 판정 참 -> 버전 복사 = "9.8.7+dev.1-gabc",
-    진단 복사 첫 줄 = "App: 9.8.7+dev.1-gabc Portable"
+    정식 빌드 버전 "2.12.0" · standalone 판정 참 -> 버전 복사 = "2.12.0",
+    진단 복사 첫 줄 = "App: 2.12.0 Portable"
     """
-    monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
+    pose_as_release_build(monkeypatch, "2.12.0")
     monkeypatch.setattr(diagnostics_module, "ffmpeg_version", lambda: "7.1")
     set_portable(monkeypatch, True)
     clipboard = QGuiApplication.clipboard()
@@ -354,9 +354,9 @@ def test_a_portable_run_keeps_the_version_text(
 ) -> None:
     """standalone 실행에서도 설정 버전 칸 글이 버전 그대로여야 한다 (#752).
 
-    get_app_version "9.8.7+dev.1-gabc" · standalone 판정 참, 넓은 창 -> 보이는 글 "9.8.7+dev.1-gabc"
+    정식 빌드 버전 "2.12.0" · standalone 판정 참, 넓은 창 -> 보이는 글 "2.12.0"
     """
-    monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
+    pose_as_release_build(monkeypatch, "2.12.0")
     set_portable(monkeypatch, True)
     dialog = opened()
     dialog.showTab(4)
