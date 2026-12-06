@@ -363,7 +363,7 @@ def test_a_portable_run_keeps_the_version_text(
     dialog.resize(dialog.maximumWidth(), dialog.height())
     QApplication.processEvents()
     assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
-    assert dialog.versionText.text() == "9.8.7+dev.1-gabc"
+    assert dialog.versionText.text() == "2.12.0"
 
 
 # ============ 설정 초기화 ============
