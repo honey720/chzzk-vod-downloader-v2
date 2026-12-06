@@ -350,11 +350,20 @@ jobs:
             echo '> Windows Defender 등에서 경고가 뜰 수 있으나, 이는 Python 컴파일 실행파일에서 흔한 머신러닝 휴리스틱 오탐입니다. 위 링크에서 전체 엔진 검사 결과를 확인할 수 있습니다.'
           } > vt.md
 
-      # 직전 정식 태그 뒤 머지된 PR(제외 라벨 없는 것)로 Messages API를 한 번 부른다.
+      # 노트는 Claude Code CLI로 만든다 — 구독 토큰(CLAUDE_CODE_OAUTH_TOKEN)으로 인증한다.
+      # 버전은 나온 지 14일 넘은 것으로 고정한다. 설치가 실패해도 초안은 만든다(노트 단계가 경고를 남긴다)
+      - name: Install Claude Code
+        continue-on-error: true
+        run: |
+          node --version
+          npm install -g @anthropic-ai/claude-code@2.1.330
+          claude --version
+
+      # 직전 정식 태그 뒤 머지된 PR(제외 라벨 없는 것)로 Claude Code를 도구 없이 한 번 부른다.
       # 실패 · 빈 응답 · PR 번호 불일치는 notes.md 맨 위에 경고로 남고 초안은 그대로 만든다
       - name: AI release notes
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
           GH_TOKEN: ${{ github.token }}
         run: |
