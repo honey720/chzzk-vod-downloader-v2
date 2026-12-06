@@ -96,7 +96,6 @@ jobs:
             --enable-plugin=pyside6 \
             --windows-console-mode=disable \
             --windows-icon-from-ico=resources/icon.ico \
-            --company-name=honey720 \
             --product-name="Chzzk VOD Downloader" \
             --file-description="Chzzk VOD Downloader v2" \
             --file-version="$VERSION_NUM" \
@@ -122,7 +121,6 @@ jobs:
             --enable-plugin=pyside6 \
             --windows-console-mode=disable \
             --windows-icon-from-ico=resources/icon.ico \
-            --company-name=honey720 \
             --product-name="Chzzk VOD Downloader" \
             --file-description="Chzzk VOD Downloader v2" \
             --file-version="$VERSION_NUM" \
