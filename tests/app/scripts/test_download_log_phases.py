@@ -88,6 +88,8 @@ def test_build_marker_constants_stay_at_source_defaults() -> None:
 
 def test_phase_lines_parse_and_old_lines_still_parse(tmp_path, monkeypatch) -> None:
     """완료 조건: 새 줄이 파싱되고, 기존 요약 스크립트 지표도 계속 동작한다."""
+    # 실행 파일 옆 portable.txt 유무와 상관없이 같은 값을 잰다 (#752)
+    set_portable(monkeypatch, False)
     logger = _make_logger(tmp_path, monkeypatch)
     logger.log_download_info(_stub_item())
     logger.log_download_start(1000, 100, 10, 4)

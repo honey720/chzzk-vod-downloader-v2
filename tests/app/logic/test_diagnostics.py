@@ -18,9 +18,12 @@ SES = "ses-placeholder-value"
 def test_diagnostics_hold_four_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     """진단 글이 앱 · OS · Qt · ffmpeg 네 줄이어야 한다.
 
-    앱 "9.8.7" · ffmpeg "7.1" -> 줄 머리 App · OS · Qt · ffmpeg, 앱 줄 "App: 9.8.7", 끝 줄 "ffmpeg: 7.1"
+    앱 "9.8.7" · ffmpeg "7.1" · standalone 판정 거짓
+    -> 줄 머리 App · OS · Qt · ffmpeg, 앱 줄 "App: 9.8.7", 끝 줄 "ffmpeg: 7.1"
     """
     monkeypatch.setattr(diagnostics.config, "get_app_version", lambda: "9.8.7")
+    # 실행 파일 옆 portable.txt 유무와 상관없이 같은 값을 잰다 (#752)
+    set_portable(monkeypatch, False)
     lines = diagnostics.diagnostics_text("7.1").split("\n")
     assert [line.partition(": ")[0] for line in lines] == ["App", "OS", "Qt", "ffmpeg"]
     assert lines[0] == "App: 9.8.7"
