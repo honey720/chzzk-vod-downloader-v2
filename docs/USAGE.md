@@ -10,14 +10,15 @@
 
 Windows는 두 가지가 있습니다.
 
-| | zip(`CVDv2-<버전>-windows.zip`) | .exe(`CVDv2-<버전>-windows.exe`) |
+| | portable(zip)(`CVDv2-<버전>-windows-portable.zip`) | .exe(`CVDv2-<버전>-windows.exe`) |
 |---|---|---|
 | 실행 | 압축을 먼저 풀고 `CVDv2` 폴더의 `CVDv2.exe` | 받은 파일을 바로 실행 |
 | 설정 · 로그 위치 | 그 폴더 안 `data/` | `%APPDATA%\chzzk-vod-downloader-v2` |
 
-- 두 가지의 설정은 섞이지 않습니다. .exe에서 쓰던 설정을 zip에서 쓰려면 `%APPDATA%\chzzk-vod-downloader-v2` 폴더의 파일을 `data/`에 직접 복사합니다.
-- zip은 쓰기 권한이 없는 폴더(`C:\Program Files` 등)에 풀면 실행되지 않습니다. 문서 · 바탕 화면처럼 쓸 수 있는 폴더에 풉니다.
-- 2.12.0부터 릴리즈마다 zip과 .exe를 함께 냅니다.
+- 두 가지의 설정은 섞이지 않습니다. .exe에서 쓰던 설정을 portable(zip)에서 쓰려면 `%APPDATA%\chzzk-vod-downloader-v2` 폴더의 파일을 `data/`에 직접 복사합니다.
+- portable(zip)은 쓰기 권한이 없는 폴더(`C:\Program Files` 등)에 풀면 실행되지 않습니다. 문서 · 바탕 화면처럼 쓸 수 있는 폴더에 풉니다.
+- portable(zip)으로 실행하면 **고급** 탭 **진단 정보**의 `App:` 줄과 다운로드 로그(`download_*.log`)의 `app_version:` 줄에서 버전 뒤에 Portable이 붙습니다.
+- 2.12.0부터 릴리즈마다 portable(zip)과 .exe를 함께 냅니다.
 
 macOS에서 처음 열 때 막히거나 백신이 파일을 잡으면 README의 **유저 안내**를 봅니다.
 
