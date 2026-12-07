@@ -14,13 +14,14 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterator
+from fractions import Fraction
 
 import pytest
 
 import core.sections.fmp4_cut as fmp4_cut_module
 from core.media.fmp4 import fmp4_origin, parse_media_segment
 from core.sections.cut import CutFrames, CutPiece, CutResult
-from core.media.fmp4_index import Fmp4Head
+from core.media.fmp4_index import Fmp4Head, Fmp4Segment
 from core.models.plan import TimeRange
 from core.sections.check import check_cut
 from core.utils.ffmpeg import (
@@ -30,9 +31,10 @@ from core.utils.ffmpeg import (
     extract_audio_stream,
     get_ffmpeg_exe,
     read_in_chunks,
+    run_ffmpeg,
 )
 from core.sections.fmp4_cut import cut_fmp4_section, frame_at
-from core.sections.fmp4_sections import Fmp4Section
+from core.sections.fmp4_sections import Fmp4Section, plan_fmp4_sections
 from core.sections.hybrid import (
     CUT_FAILED,
     CUT_TIMEOUT,
@@ -40,7 +42,13 @@ from core.sections.hybrid import (
     CutCancelled,
     CutError,
 )
-from tests.ffmpeg.sections.test_m3u8_sections import _contents, _make_hls, _packets, _Source
+from tests.ffmpeg.sections.test_m3u8_sections import (
+    _contents,
+    _make_hls,
+    _packets,
+    _Source,
+    _stamps,
+)
 from typing import Never
 
 SEGMENT_FRAMES = 30  # 세그먼트 하나의 프레임 수 (1초 · 30fps)
@@ -210,6 +218,130 @@ def test_frame_at_rejects_a_time_that_is_not_a_frame(made, tmp_path) -> None:
     with pytest.raises(CutError) as caught:
         frame_at(frames, between)
     assert caught.value.message_key == CUT_FAILED
+
+
+# ================================================================ 60fps 다시보기 꼴 — 끝 프레임
+
+
+def _make_sixty_hls(folder) -> None:
+    """60fps · 2초 세그먼트(키프레임 하나씩) · B프레임 피라미드 HLS — 인코딩 전 다시보기의 꼴.
+
+    오디오가 영상보다 먼저 시작한다(x264의 재정렬 지연만큼 영상 PTS가 늦다) — VOD의 0초가 첫
+    영상 프레임이 아니다.
+    """
+    done = subprocess.run(
+        [get_ffmpeg_exe(), "-hide_banner", "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=60:duration=8",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+         "-c:a", "aac", "-ac", "2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+         "-bf", "3", "-g", "120", "-keyint_min", "120", "-sc_threshold", "0",
+         "-x264-params", "b-pyramid=normal",
+         "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
+         "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", "seg-%03d.m4s",
+         "media.m3u8"],
+        cwd=str(folder),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.fixture(scope="module")
+def sixty(tmp_path_factory) -> tuple:
+    """(세그먼트 파일이 든 폴더, 60fps HLS)."""
+    folder = tmp_path_factory.mktemp("fmp4_cut_sixty")
+    _make_sixty_hls(folder)
+    return folder, _Source(folder)
+
+
+def _stream_times(path: str, stream: str) -> list[float]:
+    """ffmpeg가 시각을 옮기지 않고(-copyts) 읽은 그 스트림 패킷의 PTS(초) — 오름차순."""
+    done = run_ffmpeg(
+        ["-v", "error", "-copyts", "-i", path, "-map", f"0:{stream}", "-c", "copy",
+         "-f", "framecrc", "-"],
+        timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    scale = next(int(line.split("/")[1]) for line in lines if line.startswith("#tb"))
+    return sorted(
+        int(line.split(",")[2]) / scale for line in lines if line and not line.startswith("#")
+    )
+
+
+def _nearest(times: list[float], seconds: float) -> int:
+    """seconds에 가장 가까운 시각의 번호 — 거리가 같으면 뒤의 것."""
+    return min(range(len(times)), key=lambda n: (abs(times[n] - seconds), -n))
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        3.5,  # 셋째 세그먼트(프레임 240~)의 GOP 가운데
+        4.0 + 2 / 60,  # 넷째 세그먼트 첫 키프레임 바로 뒤
+        5.5,  # 넷째 세그먼트 GOP 가운데
+    ],
+)
+def test_section_ending_inside_a_segment_keeps_every_frame_up_to_the_nearest_frame(
+    sixty, tmp_path, end: float
+) -> None:
+    """60fps 다시보기에서 구간 끝이 세그먼트 가운데면 끝 시각에 가장 가까운 프레임까지 모두 들어가야 한다.
+
+    60fps · 2초 세그먼트 HLS, 구간 1초 ~ end초(VOD 시각 — 0초는 영상 · 오디오 가운데 이른 쪽)
+    -> 단계에 4_tail이 있다, 구간 파일의 영상 패킷 수 == (끝 시각에 가장 가까운 프레임 번호 − 시작
+       시각에 가장 가까운 프레임 번호 + 1), 마지막 PTS == 두 프레임의 원본 PTS 차이
+    """
+    folder, source = sixty
+    names = source.playlist.segments
+    joined = source.joined
+    video = _stream_times(joined, "v:0")
+    zero = min(video[0], _stream_times(joined, "a:0")[0])
+    vod = [seconds - zero for seconds in video]
+    first, last = _nearest(vod, 1.0), _nearest(vod, end)
+    parsed: dict[int, Fmp4Segment] = {}
+
+    def segment_at(index: int) -> Fmp4Segment:
+        if index not in parsed:
+            parsed[index] = parse_media_segment(source.files[names[index]], source.init)
+        return parsed[index]
+
+    (section,) = plan_fmp4_sections(
+        source.playlist, source.init, [TimeRange(1.0, end)], segment_at, Fraction(60)
+    )
+    head = Fmp4Head(playlist=source.playlist, init_data=source.files["init.mp4"], init=source.init)
+    kept = tmp_path / "segments"
+    kept.mkdir()
+    paths = [
+        str(shutil.copy(folder / names[index], kept / names[index]))
+        for index in range(section.first_segment, section.last_segment + 1)
+    ]
+    output = str(tmp_path / "section.mp4")
+    stages = []
+
+    cut_fmp4_section(
+        str(tmp_path / "work"),
+        head,
+        section,
+        paths,
+        output,
+        on_stage=lambda name, _seconds: stages.append(name),
+    )
+
+    assert vod[0] > 0  # 영상이 오디오보다 늦게 시작하는 꼴이다
+    assert "4_tail" in stages
+    written = _packets(output)["v:0"]
+    scale = next(
+        int(line.split("/")[1])
+        for line in run_ffmpeg(
+            ["-v", "error", "-i", output, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"],
+            timeout=60,
+        ).stdout.splitlines()
+        if line.startswith("#tb")
+    )
+    assert len(written) == last - first + 1
+    assert _stamps(written)[-1] == round((video[last] - video[first]) * scale)
 
 
 # ================================================================ 만들 수 없는 입력 · 실패

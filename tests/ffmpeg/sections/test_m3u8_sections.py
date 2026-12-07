@@ -2404,3 +2404,56 @@ def test_join_that_opens_every_piece_completes_without_error_log(
     names = [name for name, _args in run.logger.calls]
     assert "log_download_complete" in names  # 로그 기록이 살아 있다
     assert "log_error" not in names
+
+
+# ================================================================ 구간 프레임 줄
+
+
+def test_section_frames_are_logged_once_per_section_with_the_planned_frames(
+    host, sources, tmp_path
+) -> None:
+    """구간마다 명목 시각과 고른 첫 · 끝 프레임의 PTS · 프레임 수를 그 구간의 번호와 함께 한 번씩 남겨야 한다.
+
+    plain, 구간 둘 — 프레임 40~100 · 프레임 130~170의 PTS
+    -> log_section_frames 2회: (1, 2, 시작, 끝, 프레임 40의 PTS, 프레임 100의 PTS, 61) ·
+       (2, 2, 시작, 끝, 프레임 130의 PTS, 프레임 170의 PTS, 41)
+    """
+    source = sources["plain"]
+    selections = [source.selection(40, 100), source.selection(130, 170)]
+
+    run = _Run(host, tmp_path, selections).start()
+
+    assert (run.finished, run.failures) == (1, [])
+    logged = sorted(_logged(run, "log_section_frames"))
+    assert len(logged) == 2
+    for (number, total, start, end, first, last, count), selection, (a, b) in zip(
+        logged, selections, ((40, 100), (130, 170))
+    ):
+        assert total == 2
+        assert (start, end) == (selection.start, selection.end)
+        assert first == pytest.approx(source.time_of(a), abs=1e-9)
+        assert last == pytest.approx(source.time_of(b), abs=1e-9)
+        assert count == b - a + 1
+    assert [entry[0] for entry in logged] == [1, 2]
+
+
+def test_section_frames_of_a_failed_section_are_logged_without_a_count(
+    host, sources, tmp_path, monkeypatch
+) -> None:
+    """컷이 실패한 구간도 계획한 첫 · 끝 프레임의 PTS를 남기고 프레임 수는 모름(None)이어야 한다.
+
+    plain, 구간 프레임 40~100, 첫 컷 호출이 도중에 실패
+    -> 실패 1건, log_section_frames 1회 == (1, 1, 시작, 끝, 프레임 40의 PTS, 프레임 100의 PTS, None)
+    """
+    source = sources["plain"]
+    selection = source.selection(40, 100)
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+
+    run = _Run(host, tmp_path, [selection]).start()
+
+    assert len(run.failures) == 1
+    ((number, total, start, end, first, last, count),) = _logged(run, "log_section_frames")
+    assert (number, total, start, end, count) == (1, 1, selection.start, selection.end, None)
+    assert first == pytest.approx(source.time_of(40), abs=1e-9)
+    assert last == pytest.approx(source.time_of(100), abs=1e-9)
