@@ -1255,6 +1255,56 @@ class BaseDownloader(ABC):
             "log_cut_stages", number, len(self.s.content.selections), tuple(stages), *extra
         )
 
+    def _log_section_frames(
+        self, number: int, selection, first_pts: float, last_pts: float, frames: int | None
+    ) -> None:
+        """구간 하나의 명목 시각과 고른 첫 · 끝 프레임 · 프레임 수를 로그 한 줄로 남긴다.
+
+        컷이 끝난 뒤(실패했어도) 부른다. 프레임 수는 계획 값이다 — 결과 파일을 다시 읽지 않는다.
+
+        Args:
+            number: 구간 번호(1부터 — 구간 목록의 순서)
+            selection: 요청한 구간(``TimeRange``)
+            first_pts: 고른 첫 프레임의 PTS(VOD 시각, 초)
+            last_pts: 고른 끝 프레임의 PTS(VOD 시각, 초)
+            frames: 첫 프레임부터 끝 프레임까지의 프레임 수. 모르면 None
+        """
+        self._log_if_supported(
+            "log_section_frames",
+            number,
+            len(self.s.content.selections),
+            selection.start,
+            selection.end,
+            first_pts,
+            last_pts,
+            frames,
+        )
+
+    def _log_segment_section_frames(self, number: int, section, made) -> None:
+        """세그먼트 방식(fMP4 · TS) 구간 하나의 프레임 줄을 남긴다.
+
+        컷이 끝났으면 컷에 쓴 프레임 정보에서 첫 · 끝 프레임의 PTS와 그 사이 프레임 수를 읽고,
+        실패했으면 계획의 PTS만 적는다(프레임 수는 모름).
+
+        Args:
+            number: 구간 번호(1부터)
+            section: 계획한 구간 — ``selection`` · ``first_pts`` · ``last_pts``가 있다
+            made: 컷 결과와 프레임 정보 ``(CutResult, CutFrames)``. 실패했으면 None
+        """
+        if made is None:
+            self._log_section_frames(
+                number, section.selection, section.first_pts, section.last_pts, None
+            )
+            return
+        result, frames = made
+        self._log_section_frames(
+            number,
+            section.selection,
+            frames.frame_pts[result.plan.first],
+            frames.frame_pts[result.plan.last],
+            result.plan.last - result.plan.first + 1,
+        )
+
     def _log_if_supported(self, name: str, *args) -> None:
         """로거에 그 메서드가 있을 때만 부른다.
 

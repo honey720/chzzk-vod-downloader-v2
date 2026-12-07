@@ -752,6 +752,13 @@ class FileDownloader(BaseDownloader):
                 self._made_sections.append(section.output_path)
                 self.s.sections_done += 1
                 done.add(number)
+            self._log_section_frames(
+                number + 1,
+                section.selection,
+                frames.frame_pts[section.first_frame],
+                frames.frame_pts[section.last_frame],
+                section.last_frame - section.first_frame + 1,
+            )
             self._log_cut_stages(number + 1, stages)
             progress.finish(number)
             self._on_progress(

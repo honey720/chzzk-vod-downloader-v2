@@ -3027,3 +3027,22 @@ def test_stopping_while_a_section_head_is_written_ends_as_stopped_during_postpro
     assert _logged(run, "log_stopped") == [("postprocess",)]
     assert _logged(run, "log_exception") == []
     assert run.listing() == []
+
+
+# ================================================================ 구간 프레임 줄
+
+
+def test_section_frames_line_has_the_chosen_frames_and_the_frames_between(server, tmp_path) -> None:
+    """구간 프레임 줄은 고른 첫 · 끝 프레임의 PTS와 그 사이(양 끝 포함)의 프레임 수를 적어야 한다.
+
+    기본 입력, 구간 프레임 35~80
+    -> log_section_frames 1회 == (1, 1, 프레임 35의 시각, 프레임 80의 시각, 같은 두 시각, 46)
+    """
+    selection = TimeRange(_seconds(35), _seconds(80))
+
+    run = _Run(server, "plain", tmp_path, [selection]).start()
+
+    ((number, total, start, end, first, last, count),) = _logged(run, "log_section_frames")
+    assert (number, total, start, end, count) == (1, 1, selection.start, selection.end, 46)
+    assert first == pytest.approx(_seconds(35), abs=1e-9)
+    assert last == pytest.approx(_seconds(80), abs=1e-9)
