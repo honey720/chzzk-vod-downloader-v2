@@ -757,7 +757,7 @@ class FileDownloader(BaseDownloader):
                 section.selection,
                 frames.frame_pts[section.first_frame],
                 frames.frame_pts[section.last_frame],
-                section.last_frame - section.first_frame + 1,
+                section.last_frame - section.first_frame + 1 if number in done else None,
             )
             self._log_cut_stages(number + 1, stages)
             progress.finish(number)

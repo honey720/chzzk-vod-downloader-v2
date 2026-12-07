@@ -3046,3 +3046,26 @@ def test_section_frames_line_has_the_chosen_frames_and_the_frames_between(server
     assert (number, total, start, end, count) == (1, 1, selection.start, selection.end, 46)
     assert first == pytest.approx(_seconds(35), abs=1e-9)
     assert last == pytest.approx(_seconds(80), abs=1e-9)
+
+
+def test_section_frames_line_of_a_failed_cut_has_no_frame_count(
+    server, tmp_path, monkeypatch
+) -> None:
+    """컷이 실패한 구간의 프레임 줄은 고른 첫 · 끝 프레임 PTS를 적고 프레임 수는 None이어야 한다.
+
+    기본 입력, 구간 프레임 35~80, 컷이 CutError를 내도록 바꿈
+    -> log_section_frames 1회 == (1, 1, 프레임 35의 시각, 프레임 80의 시각, 같은 두 시각, None)
+    """
+
+    def broken(*args, **kwargs) -> Never:
+        raise CutError(CUT_FAILED, "시험")
+
+    monkeypatch.setattr(fd_module, "finish_section_file", broken)
+    selection = TimeRange(_seconds(35), _seconds(80))
+
+    run = _Run(server, "plain", tmp_path, [selection]).start()
+
+    ((number, total, start, end, first, last, count),) = _logged(run, "log_section_frames")
+    assert (number, total, start, end, count) == (1, 1, selection.start, selection.end, None)
+    assert first == pytest.approx(_seconds(35), abs=1e-9)
+    assert last == pytest.approx(_seconds(80), abs=1e-9)
