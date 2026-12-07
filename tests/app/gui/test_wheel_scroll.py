@@ -429,17 +429,19 @@ def _card_list(tmp_path: Path) -> VodDownloader:
     return win
 
 
-def _touch(win: VodDownloader, phase: Qt.ScrollPhase, pixels: int) -> None:
+def _touch(
+    win: VodDownloader, phase: Qt.ScrollPhase, pixels: int, angle: int | None = None
+) -> None:
     """카드 목록 뷰포트 왼쪽 여백(x=4 · y=10)에 창 경로로 터치패드 휠을 보낸다 — 음수는 아래로.
 
-    pixelDelta는 pixels, angleDelta는 그 두 배(맥 트랙패드가 함께 보내는 값의 꼴)다.
+    pixelDelta는 pixels, angleDelta는 angle(없으면 pixels의 두 배 — 맥 트랙패드가 함께 보내는 값의 꼴)이다.
     """
     viewport = win.listView.viewport()
     pos = QPointF(viewport.mapTo(win, QPoint(4, 10)))
     QTest.wheelEvent(
         win.windowHandle(),
         pos,
-        QPoint(0, pixels * 2),
+        QPoint(0, pixels * 2 if angle is None else angle),
         QPoint(0, pixels),
         Qt.KeyboardModifier.NoModifier,
         phase,
@@ -524,6 +526,61 @@ def test_card_list_range_change_during_a_touchpad_gesture_waits_for_the_end(
     assert bar.value() == 30
     _touch(win, PHASE.ScrollEnd, 0)
     qtbot.waitUntil(lambda: bar.value() == 0, timeout=TOUCH_SETTLE_MS)
+
+
+def test_card_list_range_growth_at_the_end_during_a_touchpad_gesture_keeps_the_new_end(
+    tmp_path: Path,
+) -> None:
+    """카드 목록이 터치패드 제스처로 맨 끝에 있을 때 스크롤 범위가 늘면 새 맨 끝에 있어야 한다.
+
+    Begin → Update로 맨 끝까지 → 창 높이 −10(범위가 10 늚)
+    -> 스크롤 값 = 새 최댓값
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, -bar.maximum())
+    assert bar.value() == bar.maximum(), "전제 — 맨 끝에 있다"
+    maximum = bar.maximum()
+    win.resize(win.width(), win.height() - 10)
+    _pump()
+    assert bar.maximum() > maximum, "전제 — 스크롤 범위가 늘었다"
+    assert bar.value() == bar.maximum()
+
+
+def test_card_list_touchpad_angle_without_pixels_carries_the_remainder(tmp_path: Path) -> None:
+    """카드 목록에 pixelDelta 없는 터치패드 입력이 오면 angleDelta 합 한 칸이 카드 한 칸이어야 한다.
+
+    Begin → Update angleDelta −30 × 4(pixelDelta 0)
+    -> 스크롤 값 20, 40, 60, 81(30 × 81 / 120 = 20.25 — 나머지를 이어 더한다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    moved = []
+    for _ in range(4):
+        _touch(win, PHASE.ScrollUpdate, 0, angle=-NOTCH // 4)
+        moved.append(bar.value())
+    assert moved == [20, 40, 60, CARD_CELL]
+
+
+def test_card_list_mouse_wheel_during_a_touchpad_gesture_settles_on_a_cell_boundary(
+    tmp_path: Path, qtbot: QtBot, animation_ms: Callable[[int], None]
+) -> None:
+    """카드 목록의 터치패드 제스처 중에 마우스 휠 반 칸이 오면 가까운 칸 경계에 서야 한다.
+
+    애니메이션 시간 0 · Begin → Update −10px × 3 → angleDelta −60(phase · pixelDelta 없음)
+    -> 휠 뒤 0(30에서 0이 81보다 가깝다 · 반 칸은 한 칸을 넘지 않는다)
+    """
+    animation_ms(0)
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    for _ in range(3):
+        _touch(win, PHASE.ScrollUpdate, -10)
+    assert bar.value() == 30, "전제 — 칸 사이에 있다"
+    _wheel(win, win.listView.viewport(), QPoint(4, 10), -NOTCH // 2)
+    assert bar.value() == 0
 
 
 def test_card_list_mouse_wheel_half_notches_still_move_one_cell(

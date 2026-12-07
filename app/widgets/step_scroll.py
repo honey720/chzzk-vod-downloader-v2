@@ -225,8 +225,9 @@ class StepScroller(QObject):
             self._touch(event)
             return
         if self._touching:
-            # 제스처 중에 온 마우스 휠 — 제스처를 버리고 휠 길로 간다. 휠이 칸 경계에서 한 칸씩 옮긴다
-            self._cancelTouch()
+            # 제스처 중에 온 마우스 휠 — 제스처를 끝내 칸 경계로 보낸 뒤 그 칸에서 휠 길로 간다. 끝내기만 하면
+            # 휠이 한 칸이 안 찰 때 목록이 칸 사이에 남는다
+            self._endTouch()
         pixels = event.pixelDelta().y()
         by_pixels = bool(pixels)
         amount = pixels if by_pixels else event.angleDelta().y()
@@ -277,8 +278,7 @@ class StepScroller(QObject):
         ended = event.phase() == Qt.ScrollPhase.ScrollEnd
         self._touchTimer.start(TOUCH_END_MS if ended else TOUCH_IDLE_MS)
         pixels = event.pixelDelta().y()
-        # pixelDelta가 없는 터치패드는 angleDelta 한 칸(`WHEEL_NOTCH`)을 한 칸 거리로 옮긴다
-        amount = pixels if pixels else round(event.angleDelta().y() * self._cell / WHEEL_NOTCH)
+        amount = pixels if pixels else self._touchAngle(event.angleDelta().y())
         bar = self._bar()
         # 휠을 위로(+) 굴리면 위치가 줄어든다 — 움직임이 없거나 그 방향의 끝이면 부모에 넘긴다
         if not amount or self._atEnd(bar.value(), amount):
@@ -287,6 +287,19 @@ class StepScroller(QObject):
         self.stop()
         bar.setValue(bar.value() - amount)
         event.accept()
+
+    def _touchAngle(self, angle: int) -> int:
+        """pixelDelta 없는 터치패드 입력의 angleDelta를 움직일 픽셀로 바꾼다.
+
+        angleDelta 한 칸(`WHEEL_NOTCH`)이 한 칸 거리다. 1px이 안 되는 나머지는 `_rest`에 남겨 다음 입력에
+        더한다 — 작은 값을 이어 받아도 합이 같은 양의 한 번 입력과 같다. 방향이 바뀌면 나머지를 버린다.
+        """
+        if self._rest * angle < 0:
+            self._rest = 0
+        self._rest += angle * self._cell
+        pixels = int(self._rest / WHEEL_NOTCH)  # 0 쪽으로 버린다 — 남은 값은 다음 입력에 더한다
+        self._rest -= pixels * WHEEL_NOTCH
+        return pixels
 
     def _endTouch(self) -> None:
         """터치패드 제스처가 끝났다 — 지금 자리에서 가까운 칸 경계로 미끄러져 간다.
@@ -302,9 +315,10 @@ class StepScroller(QObject):
         self.scrollTo(bar.value())
 
     def _cancelTouch(self) -> None:
-        """터치패드 제스처를 칸 맞추기 없이 끝낸다."""
+        """터치패드 제스처를 칸 맞추기 없이 끝낸다 — 제스처의 나머지(`_touchAngle`)는 버린다."""
         self._touching = False
         self._touchTimer.stop()
+        self._rest = 0
 
     def _atEnd(self, value: int, amount: int) -> bool:
         """value가 휠 amount 방향의 끝인지 — 위로(+)면 맨 위, 아래로(−)면 맨 끝."""
@@ -441,12 +455,14 @@ class StepScroller(QObject):
         if heading_end and self._target != bar.maximum():
             self._target = bar.maximum()
             self._animation.setEndValue(self._target)
-        # 터치패드 제스처 중이면 끝날 때 `_endTouch`가 맞춘다(#770)
-        if bar.isSliderDown() or self.isAnimating() or self._touching:
+        if bar.isSliderDown() or self.isAnimating():
             return
         if was_end:
             if bar.value() != bar.maximum():
                 bar.setValue(bar.maximum())
+            return
+        # 터치패드 제스처 중이면 칸 경계는 끝날 때 `_endTouch`가 맞춘다 — 맨 끝에 남기는 것은 위에서 했다(#770)
+        if self._touching:
             return
         value = min(bar.value(), bar.maximum())
         place = self.boundary(value)
