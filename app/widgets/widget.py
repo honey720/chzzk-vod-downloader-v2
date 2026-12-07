@@ -379,6 +379,8 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     # 편집 창이 해상도 목록의 크기를 고친다. 창이 닫혀 지워진 뒤에 와도 연결이 함께 끊긴다
     repSizeChanged = Signal(int, str)
     hoverChanged = Signal(bool)  # 호버가 켜지고 꺼졌다 — 목록이 포인터 밑 카드를 기억한다(#550)
+    # 연도 있는 1줄 폭(`row1Need(True)`) 캐시를 비웠다 — 목록이 들고 있는 가장 큰 값을 버린다
+    row1NeedChanged = Signal()
 
     # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
     # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
@@ -411,6 +413,8 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self._level = 0  # 지금 3줄 접는 단계
         self._appliedLevel = -1  # 라벨에 놓은 단계 — 다르면 글을 다시 놓는다
         self._showYear = True  # 날짜에 연도를 적는지 — 목록이 정한다
+        # 연도 있는 1줄 폭과 그때의 장치 화소 배율 — 채널명 · 날짜 · 글꼴이 바뀌면 비운다(`_forgetRow1Need`)
+        self._row1NeedYear: tuple[int, float] | None = None
         self._shown = 0.0  # 막대가 지금 보이는 진행 비율(0 ~ 1)
         self._motion: QVariantAnimation | None = None  # 도는 진행 모션 — 없으면 None
         # 도는 모션이 완료 · 실패 · 색조 걷기면 그 모션이 가는 상태 — 아니면 None(#571)
@@ -817,9 +821,13 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         2줄은 영상 제목이 아니라 저장될 파일 이름이다(#703). 상태가 바뀔 때마다(`setData`) 다시
         쓴다 — 받기를 시작하면 정해진 산출물 이름으로 바뀐다.
         """
-        self.channelNameLabel.setText(self.item.channel_name)
+        name = self.item.channel_name
+        date = card_text.upload_date_text(self.item, self._showYear)
+        if name != self.channelNameLabel.text() or date != self.dateLabel.text():
+            self._forgetRow1Need()
+        self.channelNameLabel.setText(name)
         self._clampChannelMinWidth()
-        self.dateLabel.setText(card_text.upload_date_text(self.item, self._showYear))
+        self.dateLabel.setText(date)
         self._refreshFileName()
         self._refreshPathLabel()
 
@@ -1250,7 +1258,36 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.dateLabel.setText(card_text.upload_date_text(self.item, show))
 
     def row1Need(self, with_year: bool) -> int:
-        """1줄(채널 그림 · 채널명 · 날짜)이 바라는 폭 — 채널명은 다 보이는 폭(최대 150)으로 센다."""
+        """1줄(채널 그림 · 채널명 · 날짜)이 바라는 폭 — 채널명은 다 보이는 폭(최대 150)으로 센다.
+
+        연도 있는 폭은 목록이 창 폭이 바뀔 때마다 묻는다 — 한 번 센 값을 들고 있다가 채널명 · 날짜 글이
+        바뀔 때(`_applyHeader`), 글꼴 · QSS가 바뀔 때(`changeEvent`), 장치 화소 배율이 달라졌을 때 다시 센다.
+        """
+        ratio = self.devicePixelRatioF()
+        if with_year and self._row1NeedYear is not None and self._row1NeedYear[1] == ratio:
+            return self._row1NeedYear[0]
+        need = self._measureRow1(with_year)
+        if with_year:
+            self._row1NeedYear = (need, ratio)
+        return need
+
+    def _forgetRow1Need(self) -> None:
+        """연도 있는 1줄 폭 캐시를 비우고 목록에 알린다.
+
+        캐시가 비어 있어도 알린다 — 날짜가 없던 카드는 센 적이 없지만 날짜가 생기면 목록의 가장 큰 값에
+        들어가야 한다.
+        """
+        self._row1NeedYear = None
+        self.row1NeedChanged.emit()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """글꼴 · QSS가 바뀌면 1줄 폭 캐시를 비운다 — 채널명 · 날짜 라벨의 글꼴이 바뀌었을 수 있다."""
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._forgetRow1Need()
+
+    def _measureRow1(self, with_year: bool) -> int:
+        """1줄이 바라는 폭을 라벨의 지금 글꼴로 센다 — 캐시 없이."""
         spacing = self.topLayout.spacing()
         name = min(self.channelNameLabel.sizeHint().width(), self.channelNameLabel.maximumWidth())
         date = card_text.upload_date_text(self.item, with_year)
