@@ -8,7 +8,7 @@ This guide walks a first-time user from downloading the app to saving a video. I
 
 Download the file for your OS from the [Releases](https://github.com/honey720/chzzk-vod-downloader-v2/releases) page. The file list is in the table in the [README](../README-en.md#-download).
 
-There are two Windows builds.
+On Windows, pick one of the two builds. To keep settings and logs inside the app folder, get the portable (zip) build; to run a single downloaded file directly, get the .exe.
 
 | | portable (zip) (`CVDv2-<version>-windows-portable.zip`) | .exe (`CVDv2-<version>-windows.exe`) |
 |---|---|---|
@@ -17,8 +17,6 @@ There are two Windows builds.
 
 - The two builds keep separate settings. To use your .exe settings in the portable (zip) build, copy the files in `%APPDATA%\chzzk-vod-downloader-v2` into `data/` yourself.
 - The portable (zip) build does not start from a folder you cannot write to (such as `C:\Program Files`). Extract it to a writable folder such as Documents or the desktop.
-- In the portable (zip) build, Portable is added after the version on the `App:` line of **Diagnostic info** on the **Advanced** tab and on the `app_version:` line of the download log (`download_*.log`).
-- Starting with 2.12.0, every release includes both the portable (zip) and the .exe build.
 
 If macOS blocks the app on first launch or your antivirus flags the file, see **User notes** in the README.
 
@@ -66,23 +64,26 @@ Changes apply only when you click **Save**. You can edit a card only before it s
 
 ## 5. Download sections (✂)
 
-![Section editor](images/section-edit-en.png)
-
 To download only part of a video, click ✂ (Edit sections) on a waiting card. Clips don't have this button.
 
-- Click **+ Add section** to add a row, then enter the start and end times. You can add up to 20 sections.
-- Just type digits — they fill in from the right, starting with seconds (`0100` = 1 minute). Type `.` to move to the frame field next to it.
-- Leave the start or end empty to use the start or end of the video.
-- Each section is saved as its own file. Drag ⠿ on the left of a row to reorder.
+<!-- VIDEO:section-edit -->
 
-After you click **OK**, the card shows "Sections N".
+![Section editor](images/section-edit-en.png)
+
+- Click **+ Add section** to add a row, enter the start and end times, then click **OK**. Just type digits — they fill in from the right, starting with seconds (`0100` = 1 minute).
+- To set a frame too, type `.` to move to the frame field next to it.
+- Leave the start or end empty to use the start or end of the video.
+- You can add up to 20 sections, and each one is saved as its own file. To reorder, drag ⠿ on the left of a row.
 
 ## 6. Status filters, pause, retry
 
-- **Status filters**: open the dropdown in the third row and pick Waiting, In progress, Paused, Finished or Failed to show only cards in that state. Pick **All** to show every card. The number next to each name is the card count. While a filter is on, the dropdown text is shown in the accent color. Adding cards does not change the filter, so if a new card does not show up, pick **All**.
-- **Pause**: while downloading, the bottom button turns into ‖ (Pause all). Click it again to resume. The ‖ on a card does the same.
-- **Stop**: ■ (Stop) stops the download. If a download is in progress, the app asks first.
-- **Retry**: ↻ (Retry) on a failed card only puts it back into the waiting state. Fix the cause shown on the card first, then click ↻. If a download is in progress, the card is downloaded when its turn comes, in on-screen order along with the other waiting cards. Otherwise, start again with ▷.
+![Cards in several states](images/main-cards-en.png)
+
+- **To show cards in one state only**: open the dropdown in the third row and pick Waiting, In progress, Paused, Finished or Failed. The number next to each name is the card count.
+- **To show every card again**: pick **All** in the dropdown. While a filter is on, the dropdown text is shown in the accent color. Adding cards does not change the filter, so if a new card does not show up, pick **All**.
+- **To pause**: while downloading, click ‖ (Pause all) at the bottom. Click it again to resume. The ‖ on a card does the same.
+- **To stop downloading**: click ■ (Stop). If a download is in progress, the app asks first.
+- **To download a failed card again**: fix the cause shown on the card first, then click ↻ (Retry). ↻ only puts the card back into the waiting state. If a download is in progress, the card is downloaded when its turn comes, in on-screen order along with the other waiting cards; otherwise, start again with ▷.
 
 ## 7. Settings
 
