@@ -693,6 +693,30 @@ class TestYearFitCost:
         _list_at(view, long_drop)
         assert cards[0].dateLabel.text() == "10. 26."
 
+    def test_list_first_shown_narrow_takes_the_year_away(self, qapp) -> None:
+        """숨은 채 카드를 받고 좁은 폭으로 처음 보인 목록은 보인 뒤 연도를 빼야 한다.
+
+        긴 채널명 · 「LCK」 목록이 연도를 뺀 폭 L. 같은 카드를 숨은 목록에 넣고 폭 L로 정한 뒤 처음 보임
+        -> 두 카드 다 "10. 26."
+        """
+        reference, ref_cards = _list([_item(channel=LONG_CHANNEL), _item(channel="LCK")])
+        long_drop = _year_drop(reference, ref_cards[0])
+        view = ContentListView()
+        model = ContentListModel()
+        view.setModel(model)
+        items = [_item(channel=LONG_CHANNEL), _item(channel="LCK")]
+        for item in items:
+            model.addItem(item)
+        view.resize(long_drop, 500)
+        view.hide()
+        _host(view)
+        _settle()
+        assert not view.isVisible(), "전제: 목록이 숨은 채다"
+        view.show()
+        _settle()
+        assert view.isVisible() and view.width() == long_drop
+        assert [view.widgetFor(item).dateLabel.text() for item in items] == ["10. 26."] * 2
+
     @pytest.mark.parametrize(
         ("prepare", "change", "moves_max"),
         [row[1:] for row in ROW1_CHANGES],

@@ -249,8 +249,10 @@ class ContentListView(QScrollArea):
         self._scheduleRehover()
         if event.size().width() != event.oldSize().width():
             # 연도는 1줄 폭에만 달렸다 — 높이만 바뀌면 보지 않는다. 다음 턴으로 미루면 옛 날짜로 한 번
-            # 그린 뒤 날짜 · 채널명이 옮겨진다 — 그리기 전에 여기서 끝낸다
-            self._fitDates()
+            # 그린 뒤 날짜 · 채널명이 옮겨진다 — 그리기 전에 여기서 끝낸다. 처음 보일 때의 크기 이벤트는
+            # 카드가 보이기 전에 온다 — 보이는 카드가 없어 판정하지 못했으면 다음 턴으로 미룬다
+            if not self._fitDates():
+                self._scheduleDates()
 
     # ---- 날짜 연도 — 목록 전체가 함께 뺀다 (#554) ----
     # 같은 폭에서 연도가 있는 카드와 없는 카드가 섞이지 않게 목록이 한 번에 정한다. 판정은 창 폭 · 필터가
@@ -269,18 +271,20 @@ class ContentListView(QScrollArea):
             self._datesPending = True
             QTimer.singleShot(0, self, self._fitDates)
 
-    def _fitDates(self) -> None:
+    def _fitDates(self) -> bool:
         """보이는 카드의 1줄이 연도 있는 날짜로 들어가는지 보고 목록 전체의 연도를 정한다.
 
         연도를 적는 중이면 한 장이라도 안 들어갈 때 뺀다. 뺀 뒤에는 모든 카드에 +8px이 남을 때
         되돌린다(`narrow_steps.RETURN_SLACK` — 경계에서 오가지 않게).
+
+        Returns:
+            판정했는지 — 보이는 날짜 카드가 없거나 카드가 아직 배치되지 않았으면 False
         """
         self._datesPending = False
         self._newCards.clear()
         self._container.layout().activate()
         need = self._row1NeedMax()
-        if need is not None:
-            self._decideYear(need, allow_show=True)
+        return need is not None and self._decideYear(need, allow_show=True)
 
     def _fitNewDates(self) -> None:
         """들어온 카드만 본다 — 연도를 적는 중인데 들어가지 않는 카드가 있으면 목록 전체에서 뺀다."""
@@ -320,21 +324,26 @@ class ContentListView(QScrollArea):
                 return card.row1Room()
         return 0
 
-    def _decideYear(self, need: int, allow_show: bool) -> None:
-        """연도 있는 1줄 폭 `need`가 1줄 자리에 들어가는지로 목록 전체의 연도를 정한다."""
+    def _decideYear(self, need: int, allow_show: bool) -> bool:
+        """연도 있는 1줄 폭 `need`가 1줄 자리에 들어가는지로 목록 전체의 연도를 정한다.
+
+        Returns:
+            1줄 자리를 쟀는지 — 보이는 카드가 아직 배치되지 않았으면(자리 0) False
+        """
         room = self._row1Room()
         if room <= 0:
-            return
+            return False
         if self._showYear:
             show = need <= room
         elif allow_show:
             show = need + RETURN_SLACK <= room
         else:
-            return
+            return True
         if show != self._showYear:
             self._showYear = show
             for widget in self._widgets.values():
                 widget.setShowYear(show)
+        return True
 
     # ---- 카드 화면 설정 (#645) ----
 
