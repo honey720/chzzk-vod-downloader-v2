@@ -468,6 +468,88 @@ class TestListWideYear:
             QApplication.processEvents()
         assert calls == []
 
+    def _drop_then_remove_dated(self, extra: list[ContentItem]) -> ContentListView:
+        """연도가 빠진 폭에서 날짜 카드 둘을 지운 목록 — `extra` 카드는 남는다."""
+        view, cards = _list([*self._cards_items(), *extra])
+        self._drop_width(view, cards)
+        for card in cards[:2]:
+            view._model.removeRows(view._model.getRow(card.item))
+        for _ in range(3):
+            QApplication.processEvents()
+        assert not view.showsYear(), "전제: 연도가 빠진 채다"
+        return view
+
+    def _cards_items(self) -> list[ContentItem]:
+        return [_item(channel="a channel name that is very long indeed"), _item(channel="LCK")]
+
+    def _add_and_settle(self, view: ContentListView, item: ContentItem) -> ContentItemWidget:
+        view._model.addItem(item)
+        for _ in range(3):
+            QApplication.processEvents()
+        card = view.widgetFor(item)
+        assert card.isVisible()
+        return card
+
+    def test_year_returns_when_a_date_card_enters_an_emptied_list(self, qapp) -> None:
+        """연도가 빠진 목록을 비운 뒤 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드, 연도가 빠진 폭에서 두 카드를 지움 -> 빈 목록에 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view = self._drop_then_remove_dated([])
+        card = self._add_and_settle(view, _item(channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
+    def test_year_returns_when_a_date_card_joins_dateless_cards(self, qapp) -> None:
+        """날짜 없는 카드만 남은 목록에 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 · 날짜 빈 카드, 연도가 빠진 폭에서 날짜 카드 둘을 지움 -> 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view = self._drop_then_remove_dated([_item(created="")])
+        card = self._add_and_settle(view, _item(channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
+    def _filtered_out(self) -> tuple[ContentListView, CardOrder, list[ContentItemWidget], int]:
+        """연도가 빠진 폭에서 「완료」 칩으로 날짜 카드(대기) 둘을 모두 가린 목록과 그 폭."""
+        items = self._cards_items()
+        view, _model, order = _ordered_list(items)
+        cards = [view.widgetFor(item) for item in items]
+        drop = self._drop_width(view, cards)
+        order.setFilter("finished")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert not any(card.isVisible() for card in cards), "전제: 날짜 카드가 모두 가려졌다"
+        assert not view.showsYear(), "전제: 연도가 빠진 채다"
+        return view, order, cards, drop
+
+    def test_year_returns_when_filtered_date_cards_show_again_with_room(self, qapp) -> None:
+        """날짜 카드가 칩에 모두 가려진 동안 넓힌 목록에서 칩을 풀면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭 D에서 「완료」 칩 -> 폭 D+9 -> 「전체」 칩
+        -> 두 카드 "2026. 10. 26."
+        """
+        view, order, cards, drop = self._filtered_out()
+        _list_at(view, drop + RETURN_SLACK + 1)
+        order.setFilter("all")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert all(card.isVisible() for card in cards)
+        assert [card.dateLabel.text() for card in cards] == ["2026. 10. 26."] * 2
+
+    def test_year_returns_when_a_date_card_enters_while_date_cards_are_filtered(self, qapp) -> None:
+        """날짜 카드가 칩에 모두 가려진 목록에 보이는 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭에서 「완료」 칩 -> 완료 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view, _order, _cards, _drop = self._filtered_out()
+        card = self._add_and_settle(view, _item(DownloadState.FINISHED, channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
     def test_card_without_a_date_does_not_take_the_year_away(self, qapp, monkeypatch) -> None:
         """날짜가 빈 카드의 1줄이 넘쳐도 날짜 있는 카드가 연도와 들어가면 연도가 남아야 한다.
 
