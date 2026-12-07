@@ -12,7 +12,7 @@
 
 > 치지직 다시보기와 클립을 다운로드하는 프로그램입니다.
 
-<!-- VIDEO:demo -->
+https://github.com/user-attachments/assets/c010b7f7-55d2-4b40-b95b-09905f4ac815
 
 ---
 

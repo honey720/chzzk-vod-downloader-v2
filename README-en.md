@@ -12,8 +12,9 @@
 
 > Download Chzzk VODs and clips.
 
-<!-- VIDEO:demo -->
-<!-- *Shown in Korean UI.* -->
+https://github.com/user-attachments/assets/c010b7f7-55d2-4b40-b95b-09905f4ac815
+
+*Shown in Korean UI.*
 
 ---
 

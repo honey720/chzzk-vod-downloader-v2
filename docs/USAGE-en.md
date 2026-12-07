@@ -31,7 +31,7 @@ If macOS blocks the app on first launch or your antivirus flags the file, see **
 
 ## 3. Add videos, pick a resolution, download
 
-![Card list](images/main-hover-en.png)
+https://github.com/user-attachments/assets/6aeac390-000f-4661-aaa8-5d5d78fa208c
 
 1. Paste a Chzzk VOD or clip URL into the URL field and press Enter or click ＋ (Add). You can also drag a video card from the Chzzk page, or text containing URLs, onto the list.
 2. Each video gets its own card. A card is saved to the folder shown on the save location button at the time you add it.
@@ -51,7 +51,7 @@ Press Ctrl+Z (⌘+Z on macOS) to bring back a deleted card.
 
 ## 4. Edit a card — file name, resolution, save location
 
-![Card edit window](images/card-edit-en.png)
+https://github.com/user-attachments/assets/75871608-ef69-43cb-aabe-636925413626
 
 Click ✎ (Edit) on a waiting card, or double-click the card, to open the edit window.
 
@@ -66,9 +66,7 @@ Changes apply only when you click **Save**. You can edit a card only before it s
 
 To download only part of a video, click ✂ (Edit sections) on a waiting card. Clips don't have this button.
 
-<!-- VIDEO:section-edit -->
-
-![Section editor](images/section-edit-en.png)
+https://github.com/user-attachments/assets/a824a034-11dc-4e3a-b585-31497ce9bec8
 
 - Click **+ Add section** to add a row, enter the start and end times, then click **OK**. Just type digits — they fill in from the right, starting with seconds (`0100` = 1 minute).
 - To set a frame too, type `.` to move to the frame field next to it.
@@ -77,13 +75,13 @@ To download only part of a video, click ✂ (Edit sections) on a waiting card. C
 
 ## 6. Status filters, pause, retry
 
-![Status filter dropdown · Pause all](images/status-filter-en.png)
+https://github.com/user-attachments/assets/92a0291b-13b2-496f-960c-ef8b4dc7fdac
 
 - **To show cards in one state only**: open the dropdown in the third row and pick Waiting, In progress, Paused, Finished or Failed. The number next to each name is the card count.
 - **To show every card again**: pick **All** in the dropdown. While a filter is on, the dropdown text is shown in the accent color. Adding cards does not change the filter, so if a new card does not show up, pick **All**.
 - **To pause**: while downloading, click ‖ (Pause all) at the bottom. Click it again to resume. The ‖ on a card does the same.
-- **To stop downloading**: click ■ (Stop). If a download is in progress, the app asks first.
 - **To download a failed card again**: fix the cause shown on the card first, then click ↻ (Retry). ↻ only puts the card back into the waiting state. If a download is in progress, the card is downloaded when its turn comes, in on-screen order along with the other waiting cards; otherwise, start again with ▷.
+- **To stop downloading**: click ■ (Stop). If a download is in progress, the app asks first.
 
 ## 7. Settings
 
