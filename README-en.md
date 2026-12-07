@@ -13,8 +13,7 @@
 > Download Chzzk VODs and clips.
 
 <!-- VIDEO:demo -->
-
-*Shown in Korean UI.*
+<!-- *Shown in Korean UI.* -->
 
 ---
 

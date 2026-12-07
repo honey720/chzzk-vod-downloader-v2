@@ -77,7 +77,7 @@ To download only part of a video, click ✂ (Edit sections) on a waiting card. C
 
 ## 6. Status filters, pause, retry
 
-![Cards in several states](images/main-cards-en.png)
+![Status filter dropdown · Pause all](images/status-filter-en.png)
 
 - **To show cards in one state only**: open the dropdown in the third row and pick Waiting, In progress, Paused, Finished or Failed. The number next to each name is the card count.
 - **To show every card again**: pick **All** in the dropdown. While a filter is on, the dropdown text is shown in the accent color. Adding cards does not change the filter, so if a new card does not show up, pick **All**.
