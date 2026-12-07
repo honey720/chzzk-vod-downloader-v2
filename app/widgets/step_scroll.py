@@ -2,7 +2,8 @@
 
 쓰는 곳과 한 칸(오너 2026-11-14 「한 칸씩 내리게」 · 2026-12-03 「설정 창도 부드럽게」):
 
-- 카드 목록 — 카드 한 장(81px). 스크롤 위치를 늘 칸 경계에 맞춘다(`snap=True`)
+- 카드 목록 — 카드 한 장(81px). 스크롤 위치를 칸 경계에 맞춘다(`snap=True`). 터치패드 제스처 동안만 손가락을
+  따라 칸 사이에 서고, 손을 떼면 가까운 칸 경계로 간다
 - 설정 창 탭 쪽 — 옵션 한 행(48px). 칸 경계에 맞추지 않는다
 - 구간 창 목록 — 구간 한 줄(글꼴에 따라 바뀌어 함수로 준다). 칸 경계에 맞추지 않는다
 
@@ -15,7 +16,15 @@
 import math
 from collections.abc import Callable
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QObject, QVariantAnimation
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QEvent,
+    QObject,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QAbstractScrollArea, QAbstractSlider
 
@@ -27,6 +36,14 @@ WHEEL_NOTCH = 120
 # 한 값을 쓴다(#711). 0이거나 설정 「부드러운 애니메이션」이 꺼져 있으면 바로 옮긴다. 굴리는 중에 다음 휠이
 # 오면 목표 칸을 더해 지금 자리에서 다시 이 시간으로 간다
 SCROLL_ANIMATION_MS = 120
+
+# 터치패드 End 뒤 제스처가 끝났다고 보기까지 기다리는 시간(ms) — 손을 뗀 End 뒤에는 관성(Momentum)이 이어질
+# 수 있어 바로 칸에 맞추지 않는다. 관성은 화면 한 프레임(약 16ms) 간격으로 오므로 몇 프레임을 기다린다(#770)
+TOUCH_END_MS = 80
+
+# End 없이 터치패드 입력이 끊긴 제스처를 끝났다고 보는 시간(ms) — End를 보내지 않는 장치 · phase 없는
+# pixelDelta를 위한 것이다. 관성 사이 간격(한 프레임)보다 넉넉히 길게 둔다(#770)
+TOUCH_IDLE_MS = 150
 
 # 스크롤바 동작 가운데 아래로 · 위로 걸음 — 그 자리를 칸 경계로 맞춘다. 페이지는 뷰포트 높이라 칸의 배수가
 # 아니고, 화살표 한 걸음도 칸 경계가 아닌 자리(맨 끝 · 굴리다 멈춘 자리)에서 시작하면 경계를 벗어난다
@@ -44,6 +61,15 @@ def _always() -> bool:
     return True
 
 
+def _isTouch(event: QWheelEvent) -> bool:
+    """터치패드 입력인지 — phase가 있거나(맥 트랙패드 · Magic Mouse · libinput) pixelDelta가 있다.
+
+    마우스 휠은 phase가 `NoScrollPhase`이고 pixelDelta가 없다. pixelDelta도 phase도 없는 작은 angleDelta(Windows
+    정밀 터치패드 · 고해상도 휠)는 둘을 가를 수 없어 마우스 휠로 본다(#770).
+    """
+    return event.phase() != Qt.ScrollPhase.NoScrollPhase or bool(event.pixelDelta().y())
+
+
 class StepScroller(QObject):
     """스크롤 영역 하나의 세로 휠 스크롤을 한 칸씩 부드럽게 맡는다.
 
@@ -54,8 +80,12 @@ class StepScroller(QObject):
 
     칸 경계에 맞추는 영역(`snap=True` — 카드 목록):
 
-    - 휠: 한 칸(`WHEEL_NOTCH`)에 한 칸. pixelDelta가 있으면(터치패드 등) 칸 높이만큼의 픽셀을, 없으면
-      angleDelta를 한 칸만큼 모은다. 방향이나 단위가 바뀌면 모은 값을 버린다
+    - 마우스 휠(phase 없음 · pixelDelta 없음): 한 칸(`WHEEL_NOTCH`)의 angleDelta를 모아 한 칸. 방향이
+      바뀌면 모은 값을 버린다
+    - 터치패드(phase가 `NoScrollPhase`가 아니거나 pixelDelta가 있음): 제스처 동안 손가락을 1:1로 따라가 칸
+      사이에도 선다. pixelDelta가 없으면 angleDelta를 칸 비율로 옮긴다. 손을 떼면 가까운 칸 경계로 미끄러져
+      간다 — End 뒤 `TOUCH_END_MS` 안에 관성이 이어지지 않거나, 입력이 `TOUCH_IDLE_MS` 동안 끊기면 끝으로
+      본다. 제스처 동안 범위가 바뀌어도 칸 맞추기는 끝날 때 한다(#770)
     - 화살표는 다음 칸 경계(singleStep = 칸), 바탕 누름(페이지)은 넘어간 칸을 버린 칸 경계
     - 범위가 바뀌어(창 크기 · 카드 추가 · 지우기 · 필터) 위치가 칸 경계를 벗어나면 가장 가까운 칸 경계로
       바로 옮긴다. 맨 끝에 있던 목록은 새 맨 끝에 남는다 — 마지막 카드가 다 보인 채다
@@ -105,6 +135,11 @@ class StepScroller(QObject):
         self._byPixels = False  # _rest가 pixelDelta(px) 값인지 — 아니면 angleDelta
         self._target = 0  # 굴리는 중이면 가는 자리 — 굴리지 않을 때는 쓰지 않는다
         self._animation: QVariantAnimation | None = None
+        self._touching = False  # 터치패드 제스처가 이어지는 중인지 — 칸 경계에 맞추는 영역만 쓴다
+        # 터치패드 제스처의 끝을 알리는 타이머 — 입력마다 다시 건다
+        self._touchTimer = QTimer(self)
+        self._touchTimer.setSingleShot(True)
+        self._touchTimer.timeout.connect(self._endTouch)
         bar = area.verticalScrollBar()
         bar.sliderPressed.connect(self.stop)
         bar.actionTriggered.connect(self._onBarAction)
@@ -182,7 +217,16 @@ class StepScroller(QObject):
         return animation is not None and animation.state() == QAbstractAnimation.State.Running
 
     def wheel(self, event: QWheelEvent) -> None:
-        """휠 한 칸에 한 칸씩 움직인다 — 더 움직일 수 없는 방향이면 받지 않는다(ignore)."""
+        """휠 한 칸에 한 칸씩 움직인다 — 더 움직일 수 없는 방향이면 받지 않는다(ignore).
+
+        칸 경계에 맞추는 영역의 터치패드 입력은 `_touch`가 손가락을 따라간다(#770).
+        """
+        if self._snap and _isTouch(event):
+            self._touch(event)
+            return
+        if self._touching:
+            # 제스처 중에 온 마우스 휠 — 제스처를 버리고 휠 길로 간다. 휠이 칸 경계에서 한 칸씩 옮긴다
+            self._cancelTouch()
         pixels = event.pixelDelta().y()
         by_pixels = bool(pixels)
         amount = pixels if by_pixels else event.angleDelta().y()
@@ -211,13 +255,56 @@ class StepScroller(QObject):
             self._glide(amount, by_pixels)
             event.accept()
             return
+        # 여기 오는 것은 마우스 휠의 angleDelta뿐이다 — pixelDelta는 위에서 `_touch`로 갔다
         self._rest += amount
-        unit = self._cell if by_pixels else WHEEL_NOTCH
-        steps = int(self._rest / unit)  # 0 쪽으로 버린다 — 남은 값은 다음 휠에 더한다
-        self._rest -= steps * unit
+        steps = int(self._rest / WHEEL_NOTCH)  # 0 쪽으로 버린다 — 남은 값은 다음 휠에 더한다
+        self._rest -= steps * WHEEL_NOTCH
         if steps:
             self.scrollTo(self._place(self._index(target) - steps))
         event.accept()
+
+    def _touch(self, event: QWheelEvent) -> None:
+        """터치패드 입력 하나 — 손가락이 움직인 만큼 바로 옮기고, 제스처가 끝나는 때를 다시 잡는다.
+
+        제스처의 첫 입력이면 굴리기를 그 자리에서 멈추고 모은 휠 값을 버린다. End면 관성이 이어질 수 있어
+        `TOUCH_END_MS`, 그 밖은 `TOUCH_IDLE_MS` 뒤에 `_endTouch`가 칸 경계로 맞춘다 — 그 안에 다음 입력이
+        오면 다시 기다린다(#770).
+        """
+        if not self._touching:
+            self._touching = True
+            self._rest = 0
+            self.stop()
+        ended = event.phase() == Qt.ScrollPhase.ScrollEnd
+        self._touchTimer.start(TOUCH_END_MS if ended else TOUCH_IDLE_MS)
+        pixels = event.pixelDelta().y()
+        # pixelDelta가 없는 터치패드는 angleDelta 한 칸(`WHEEL_NOTCH`)을 한 칸 거리로 옮긴다
+        amount = pixels if pixels else round(event.angleDelta().y() * self._cell / WHEEL_NOTCH)
+        bar = self._bar()
+        # 휠을 위로(+) 굴리면 위치가 줄어든다 — 움직임이 없거나 그 방향의 끝이면 부모에 넘긴다
+        if not amount or self._atEnd(bar.value(), amount):
+            event.ignore()
+            return
+        self.stop()
+        bar.setValue(bar.value() - amount)
+        event.accept()
+
+    def _endTouch(self) -> None:
+        """터치패드 제스처가 끝났다 — 지금 자리에서 가까운 칸 경계로 미끄러져 간다.
+
+        손잡이를 끄는 중이면 맞추지 않는다 — 놓을 때 `_snapReleased`가 맞춘다.
+        """
+        if not self._touching:
+            return
+        self._cancelTouch()
+        bar = self._bar()
+        if bar.isSliderDown():
+            return
+        self.scrollTo(bar.value())
+
+    def _cancelTouch(self) -> None:
+        """터치패드 제스처를 칸 맞추기 없이 끝낸다."""
+        self._touching = False
+        self._touchTimer.stop()
 
     def _atEnd(self, value: int, amount: int) -> bool:
         """value가 휠 amount 방향의 끝인지 — 위로(+)면 맨 위, 아래로(−)면 맨 끝."""
@@ -354,7 +441,8 @@ class StepScroller(QObject):
         if heading_end and self._target != bar.maximum():
             self._target = bar.maximum()
             self._animation.setEndValue(self._target)
-        if bar.isSliderDown() or self.isAnimating():
+        # 터치패드 제스처 중이면 끝날 때 `_endTouch`가 맞춘다(#770)
+        if bar.isSliderDown() or self.isAnimating() or self._touching:
             return
         if was_end:
             if bar.value() != bar.maximum():
