@@ -2,7 +2,7 @@
 
 FAT 계열(FAT · FAT32)은 파일 하나가 4GiB − 1바이트를 넘을 수 없다. 긴 영상의 구간 파일은 그보다
 클 수 있고, 넘는 순간의 쓰기는 "디스크에 남은 공간이 없다"(ENOSPC)로 실패한다 — 공간이 넉넉한데도
-그렇다. 받기 전에 저장 폴더의 파일 시스템을 읽어 미리 알린다(``core.downloaders.base``).
+그렇다. 받기 전에 저장 폴더의 파일 시스템을 읽어 미리 알린다(``core.engine.base``).
 
 이름을 읽는 방법은 OS마다 다르다.
 
@@ -20,6 +20,7 @@ import ctypes.util
 import os
 import platform
 import sys
+from collections.abc import Callable
 
 # FAT 계열의 파일 하나의 최대 크기(바이트) — 4GiB − 1. 디렉토리 항목의 크기 칸이 32비트다
 FAT_MAX_FILE_BYTES = 4 * 1024**3 - 1
@@ -139,7 +140,7 @@ class _StatFs(ctypes.Structure):
     ]
 
 
-def _macos_statfs():
+def _macos_statfs() -> Callable[..., int]:
     """libc의 statfs 함수 — 처음 쓸 때 한 번만 찾는다.
 
     Intel(x86_64)에서는 같은 구조체를 채우는 이름이 ``statfs$INODE64``다. Apple Silicon(arm64)에는

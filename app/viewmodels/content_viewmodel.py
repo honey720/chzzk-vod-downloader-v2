@@ -15,14 +15,14 @@ content/worker.py(조회 콜백 본체·풀→메인 Signal)를 여기로 흡수
 - 다운로드 관문 문구 tr() 2건은 이 클래스가 소유한다(컨텍스트 `ContentViewModel`).
 
 번역 컨텍스트가 둘인 것은 사실에 맞다 — 조회 오류는 대화상자에, 관문 문구는
-카드 3행에 뜬다. tests/unit/test_card_state_matrix.py가 컨텍스트를 "카드에 뜨는
+카드 3행에 뜬다. tests/app/gui/test_card_state_matrix.py가 컨텍스트를 "카드에 뜨는
 문구"의 경계로 쓰므로, 둘을 한 컨텍스트에 두면 대화상자 문구에 카드 길이
 규약이 적용된다. 제외 목록으로 푸는 것은 새 문구가 생길 때마다 누군가 추가해야
 하고 잊으면 조용히 잘못 재므로 쓰지 않는다.
 
 스레드 경계: 조회는 QThreadPool 워커에서 돌고, 반영(자리표시 교체·통지)은
 `_WorkerRelay`(메인 스레드 QObject)가 큐 연결로 받아 메인 스레드에서 한다.
-tests/unit/test_fetch_thread_boundary.py가 이 경계를 잰다 — 풀에서 끝났다고
+tests/app/gui/test_fetch_thread_boundary.py가 이 경계를 잰다 — 풀에서 끝났다고
 슬롯을 직접 부르면 모델·위젯이 풀 스레드에서 갱신된다.
 """
 
@@ -30,17 +30,27 @@ import logging
 import os
 import tempfile
 import threading
+import time
+from datetime import date
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
+from app.viewmodels.card_order import CardOrder
 from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
 from app.viewmodels.model import ContentListModel
-from app.viewmodels.section_edit_viewmodel import SectionRefitter, SectionSizer
+from app.viewmodels.name_template import (
+    AS_IS_TEMPLATE,
+    added_today,
+    ensure_file_name,
+    fill_file_name,
+)
+from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
-from core.services import metadata_service
-from core.services.metadata_service import MetadataError
+from app.system import settings
+from core.chzzk import metadata_service
+from core.chzzk.metadata_service import MetadataError
 from core.utils.paths import build_output_path, ensure_unique_path
 from core.models.download_state import DownloadState
 
@@ -53,6 +63,17 @@ _fetch_logger = logging.getLogger(__name__)
 # 이 시간만큼 기다리는 대가가 있지만, 무한 정지(0B 침묵) 대신 유한 대기 후
 # 명확한 실패가 목적이다
 _WRITE_PROBE_TIMEOUT_S = 5.0
+
+UNDO_LIMIT = 50  # 되살릴 수 있는 지우기 수(#561) — 한 번에 여러 장을 지웠어도 하나로 센다(설계 §6 C4, 프로토 50)
+# 엔진이 쥔 카드의 상태(#561) — 받는 중(자르는 중 · 합치는 중 포함) · 일시정지. 지울 때 엔진을 멈추고, 되살리면 대기다.
+# 목록의 BUSY_STATES(app/widgets/widget.py)와 같은 값 — 뷰모델은 위젯 모듈을 import하지 않는다
+WORKING_STATES = (DownloadState.RUNNING, DownloadState.PAUSED)
+# 카드의 속도 · 남은 시간 글을 바꾸는 간격(초) — 진행 통지가 0.25초마다 와도 이 글은 1초에 한 번만
+# 바꾼다(읽기 쉽게, 오너 2026-11-10). 진행률 · 받은 크기 · 막대는 통지마다 바뀐다 (#557)
+RATE_TEXT_SECONDS = 1.0
+# 그 간격의 이 배가 지나면 바꾼다 — 통지 간격이 시계 단위만큼 흔들려도 넷째 통지에서 바뀌게
+RATE_TEXT_FILL = 0.9
+_clock = time.monotonic  # 속도 · 남은 시간 글의 시계 — 테스트가 바꿔 끼운다
 
 
 def probe_writable(directory: str, timeout_s: float = _WRITE_PROBE_TIMEOUT_S) -> tuple[bool, str]:
@@ -90,6 +111,12 @@ def probe_writable(directory: str, timeout_s: float = _WRITE_PROBE_TIMEOUT_S) ->
     return reason == "", reason
 
 
+def preferred_resolution() -> int | None:
+    """설정 `defaultResolution`을 카드 추가 때 고를 해상도로 읽는다 — None은 가장 높은 것이다 (#646)."""
+    value = settings.load_setting("defaultResolution")
+    return None if value == "best" else value
+
+
 # 다운로드 대상이 아닌 카드 상태 — 끝났거나(완료 · 실패) 아직 조회 중이다
 _NOT_DOWNLOADABLE = (DownloadState.FINISHED, DownloadState.FAILED, ItemState.LOADING)
 
@@ -97,7 +124,7 @@ _NOT_DOWNLOADABLE = (DownloadState.FINISHED, DownloadState.FAILED, ItemState.LOA
 class FetchJob(QObject):
     """메타데이터 조회 한 건 — 풀 스레드에서 `run()`하고 결과를 Signal로 메인에 넘긴다 (구 ContentWorker, #72).
 
-    조회 로직(URL 파싱 → API 조회 → 에러 분기)은 core/services/metadata_service.py에
+    조회 로직(URL 파싱 → API 조회 → 에러 분기)은 core/chzzk/metadata_service.py에
     있다. 이 클래스는 다음만 담당한다:
     - core 호출 결과를 finished/error Signal로 emit (시그니처·페이로드 무변경).
       emit은 풀 스레드에서 일어나고, 수신자(`_WorkerRelay`)가 메인 스레드에 살아
@@ -110,13 +137,13 @@ class FetchJob(QObject):
     finished = Signal(object, str)
     error = Signal(str)
 
-    def __init__(self, vod_url: str, cookies: dict, downloadPath: str):
+    def __init__(self, vod_url: str, cookies: dict, downloadPath: str) -> None:
         super().__init__()
         self.vod_url = vod_url
         self.cookies = cookies
         self.downloadPath = downloadPath
 
-    def run(self):
+    def run(self) -> None:
         """메타데이터를 조회해 finished(성공) 또는 error(실패) Signal을 emit한다."""
         try:
             result, content_type = metadata_service.fetch_content(
@@ -144,7 +171,7 @@ class FetchJob(QObject):
 
         lupdate가 `-no-obsolete`로 .ts를 재생성하므로(compile_translations.py 참고)
         키가 소스에서 사라지면 번역 항목도 삭제된다 — 반드시 리터럴로 tr()을 호출해
-        추출 대상을 유지한다. 키 목록은 core/services/metadata_service.py가 던지는
+        추출 대상을 유지한다. 키 목록은 core/chzzk/metadata_service.py가 던지는
         message_key 전체와 1:1이다.
         """
         translated = {
@@ -172,16 +199,42 @@ class _WorkerRelay(QObject):
     살아 있다.
     """
 
-    def __init__(self, viewmodel: "ContentViewModel", worker):
+    def __init__(self, viewmodel: "ContentViewModel", worker) -> None:
         super().__init__(viewmodel)
         self._viewmodel = viewmodel
         self._worker = worker
 
-    def onFinished(self, result, content_type):
+    def onFinished(self, result, content_type) -> None:
         self._viewmodel._workerFinished(self._worker, result, content_type)
 
-    def onError(self, error_message):
+    def onError(self, error_message) -> None:
         self._viewmodel._workerError(self._worker, error_message)
+
+
+class RemoveCards:
+    """카드 지우기 한 번 — 한 장이든 여러 장이든 되돌리기 한 번에 함께 되살아난다 (#561).
+
+    `redo`가 지우고 `undo`가 지운 자리로 되살린다. 지울 때 엔진이 쥐고 있던 카드(받는 중 · 일시정지)는
+    멈추고 지웠으므로(임시 파일 · 구간 파일이 지워진다) 대기로 되살린다. 그 밖 카드는 지울 때의 상태 ·
+    편집값 · 구간 그대로다(프로토 `RemoveCard`).
+    """
+
+    def __init__(self, viewmodel: "ContentViewModel", items: list[ContentItem]) -> None:
+        self._viewmodel = viewmodel
+        model = viewmodel.model
+        # (목록 행, 카드) — 행이 작은 것부터. 되살릴 때 이 차례로 넣어야 저마다의 행이 지울 때와 같다
+        self.entries = sorted(((model.getRow(item), item) for item in items), key=lambda e: e[0])
+        self.working = {item for item in items if item.downloadState in WORKING_STATES}
+
+    def items(self) -> list[ContentItem]:
+        """이 지우기가 든 카드."""
+        return [item for _row, item in self.entries]
+
+    def redo(self) -> None:
+        self._viewmodel._detach(self.items())
+
+    def undo(self) -> None:
+        self._viewmodel._attach(self.entries, self.working)
 
 
 class ContentViewModel(QObject):
@@ -193,6 +246,8 @@ class ContentViewModel(QObject):
     finishedAllRequested = Signal()
     fetchRequested = Signal(str)
     contentError = Signal(str)
+    # 조회 중인 카드가 생겼다(True) · 다 끝났다(False) — 등록 버튼 안의 도는 표시(#495)
+    fetchingChanged = Signal(bool)
     # 배치가 구간 편집 중인 카드를 기다리기 시작했다(True) · 그만 기다린다(False) (#309) —
     # 편집 창이 아래쪽 안내를 켜고 끈다
     editWaitChanged = Signal(bool)
@@ -205,9 +260,21 @@ class ContentViewModel(QObject):
     itemResumed = Signal(object)
     itemFinished = Signal(object, bool)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.model = ContentListModel()
+        # 필터 · 정렬 상태와 보이는 차례 = 다운로드 차례(#495). ⚠️ 목록 뷰가 모델에 잇기 전에 만든다 —
+        # 뷰가 카드를 넣을 때 이 객체에 자리를 묻는다(같은 시그널은 이은 차례로 돈다)
+        self.order = CardOrder(self.model, self)
+        # 카드 상태는 이 알림들 뒤에 바뀌어 있다 — 순서 뷰모델이 칩 숫자 · 자리를 그 차례 끝에 다시 본다
+        for signal in (
+            self.itemStarted,
+            self.itemStopped,
+            self.itemPaused,
+            self.itemResumed,
+            self.itemFinished,
+        ):
+            signal.connect(self.order.touch)
         self.downloadPath = ""
         self.threadpool = QThreadPool()
         # 조회 중인 워커 → 자리표시 아이템. 결과가 도착할 때까지 워커의 파이썬
@@ -215,6 +282,13 @@ class ContentViewModel(QObject):
         # 파괴되어 큐에 남은 finished/error 전달이 유실된다 (#124)
         self._pendingPlaceholders = {}
         self._relays = {}
+        # 조회 중인 워커 → 등록할 때의 기본 해상도(None = 가장 높은 것). 조회 사이 설정을 바꿔도 등록한
+        # 때의 값으로 고른다 — 「저장 뒤 추가하는 카드부터」(#646)
+        self._pendingResolutions: dict[FetchJob, int | None] = {}
+        # 조회 중인 등록의 파일명 템플릿 — 등록한 때의 설정(#648)
+        self._pendingTemplates: dict[FetchJob, str] = {}
+        # 조회 중인 등록의 {added_date} — URL을 넣은 날이다. 조회가 자정을 넘겨 끝나도 이 날을 쓴다(#719)
+        self._pendingDays: dict[FetchJob, date] = {}
         # 구간 편집 창이 열려 있는 카드 (#309). 다운로드 대상에서 건너뛴다 — 상태
         # (DownloadState)로 만들지 않는다. 엔진과 카드는 이 값을 모른다
         self._editingItem: ContentItem | None = None
@@ -227,6 +301,10 @@ class ContentViewModel(QObject):
         self._sectionRefitter.settled.connect(self._onSectionSettled)
         # 구간 카드가 받을 크기를 백그라운드에서 센다 — 구간을 확인했을 때와 해상도 변경의 조회가 끝났을 때
         self._sectionSizer = SectionSizer(self.model, self.threadpool, self)
+        # 지우기 되돌리기(#561, 설계 §6 C4) — Ctrl/⌘+Z가 마지막 지우기부터 되살린다. 오래된 것부터 차례로, 한도
+        # UNDO_LIMIT. 설계 · 프로토는 QUndoStack이지만 QUndoStack은 QtGui에 있어 뷰모델이 쓸 수 없다
+        # (tests/meta/test_app_layer_imports.py) — 다시 하기 없이 되돌리기만 쓰므로 같은 규칙의 목록으로 둔다
+        self._removals: list[RemoveCards] = []
 
     def fetchContent(self, vod_url: str, cookies: dict, downloadPath: str) -> None:
         # 조회가 끝나기 전에도 카드가 보이도록 LOADING 상태의 자리표시 아이템을
@@ -250,16 +328,25 @@ class ContentViewModel(QObject):
         relay = _WorkerRelay(self, worker)
         self._pendingPlaceholders[worker] = placeholder
         self._relays[worker] = relay
+        self._pendingResolutions[worker] = preferred_resolution()
+        self._pendingTemplates[worker] = settings.load_setting("fileNameTemplate")
+        self._pendingDays[worker] = added_today()
+        if len(self._pendingPlaceholders) == 1:
+            self.fetchingChanged.emit(True)
 
         worker.finished.connect(relay.onFinished)
         worker.error.connect(relay.onError)
 
         self.threadpool.start(lambda: worker.run())
 
-    def _workerFinished(self, worker, result, content_type):
+    def _workerFinished(self, worker, result, content_type) -> None:
         # result는 (vod_url, metadata, unique_reps, resolution, base_url, downloadPath, liveRewindPlaybackJson) 형식
         placeholder = self._pendingPlaceholders.pop(worker, None)
         self._relays.pop(worker, None)
+        preferred = self._pendingResolutions.pop(worker, None)
+        template = self._pendingTemplates.pop(worker, None)
+        added_day = self._pendingDays.pop(worker, None)
+        self._emitFetchingDone()
         if placeholder is None:
             return
         (
@@ -288,18 +375,34 @@ class ContentViewModel(QObject):
             content_type,
             liveRewindPlaybackJson,
         )
+        item.preferred_resolution = preferred
+        # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
+        fill_file_name(item, template or "", added_day)
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
-    def _workerError(self, worker, error_message):
+    def _workerError(self, worker, error_message) -> None:
         placeholder = self._pendingPlaceholders.pop(worker, None)
         self._relays.pop(worker, None)
+        self._pendingResolutions.pop(worker, None)
+        self._pendingTemplates.pop(worker, None)
+        self._pendingDays.pop(worker, None)
+        self._emitFetchingDone()
         if placeholder is not None:
             row = self.model.getRow(placeholder)
             if row is not None:
                 self.model.removeRows(row, 1)
                 self.deleteItemRequested.emit(placeholder, self.model.rowCount())
         self.contentError.emit(error_message)
+
+    def isFetching(self) -> bool:
+        """조회가 끝나지 않은 등록이 있는지 — 등록 버튼의 도는 표시(#495)."""
+        return bool(self._pendingPlaceholders)
+
+    def _emitFetchingDone(self) -> None:
+        """마지막 조회가 끝났으면 알린다(결과를 쓰기 전 — 성공 · 실패 모두)."""
+        if not self._pendingPlaceholders:
+            self.fetchingChanged.emit(False)
 
     # ---- 다운로드 관문 문구 — 카드 3행에 뜨는 tr() 2건 (컨텍스트 ContentViewModel) ----
 
@@ -316,27 +419,101 @@ class ContentViewModel(QObject):
             "The file could not be saved. Check the download path and free disk space."
         )
 
-    def clrearFinishedItems(self):
-        if not self.model.isEmpty():
-            for row in reversed(range(self.model.rowCount())):
-                item = self.model.itemAt(row)
-                # 아이템이 완료 상태이면 삭제
-                if item.downloadState == DownloadState.FINISHED:
-                    self.removeItem(item)
+    def removeItem(self, item: ContentItem) -> None:
+        """카드 하나를 지운다 — `removeItems([item])`과 같다(Ctrl/⌘+Z로 되살린다)."""
+        self.removeItems([item])
 
-    def removeItem(self, item: ContentItem):
-        row = self.model.getRow(item)
-        if row is not None:
-            self.model.removeRows(row, 1)
-            item.section_head = None  # 구간을 정하며 받아 둔 moov를 버린다 (#309)
-            # 이 카드의 조회 · 크기 세기가 돌고 있으면 그만두게 한다 — 결과를 쓸 카드가 없다
-            self._sectionRefitter.cancel(item)
-            self._sectionSizer.cancel(item)
-            self._resumeHeldBatch()  # 기다리던 카드가 지워졌을 수 있다
-            index = self.model.rowCount()
-            self.deleteItemRequested.emit(item, index)
+    def removeItems(self, items) -> None:
+        """카드 여럿을 한 번에 지운다 — 되돌리기 한 번에 함께 되살아난다 (#561).
 
-    def downloadItem(self):
+        목록에 없는 카드는 건너뛴다. 엔진이 쥔 카드는 부르는 쪽(`MainWindow`)이 먼저 멈춘다 — 이
+        뷰모델은 엔진을 모른다. 되살릴 수 있게 카드를 들고 있으므로 목록은 위젯을 지우지 않고 숨겨 둔다.
+        """
+        present = [item for item in dict.fromkeys(items) if self.model.getRow(item) is not None]
+        if not present:
+            return
+        removal = RemoveCards(self, present)
+        removal.redo()
+        self._removals.append(removal)
+        if len(self._removals) > UNDO_LIMIT:
+            dropped = self._removals.pop(0)  # 가장 오래된 지우기 — 그 카드는 이제 되살릴 수 없다
+            held = {item for r in self._removals for item in r.items()}
+            self.model.release(item for item in dropped.items() if item not in held)
+
+    def canUndoRemove(self) -> bool:
+        """되살릴 지우기가 있는지."""
+        return bool(self._removals)
+
+    def undoRemove(self) -> None:
+        """마지막 지우기를 되살린다 — 없으면 아무 일도 없다. 되살린 지우기는 목록에서 빠진다(다시 하기는 없다)."""
+        if self._removals:
+            self._removals.pop().undo()
+
+    def _detach(self, items: list[ContentItem]) -> None:
+        """카드를 목록에서 뺀다 — 되살릴 수 있게 든 채로(`ContentListModel.removeRows(keep=True)`).
+
+        여러 장 작업(`beginBulk`)으로 묶는다 — 목록 레이아웃 · 칩 숫자는 끝에 한 번 맞춘다.
+        """
+        self.model.beginBulk()
+        try:
+            for item in items:
+                row = self.model.getRow(item)
+                if row is None:
+                    continue
+                self.model.removeRows(row, 1, keep=True)
+                item.section_head = None  # 구간을 정하며 받아 둔 moov를 버린다 (#309)
+                # 이 카드의 조회 · 크기 세기가 돌고 있으면 그만두게 한다 — 결과를 쓸 카드가 없다
+                self._sectionRefitter.cancel(item)
+                self._sectionSizer.cancel(item)
+                self.deleteItemRequested.emit(item, self.model.rowCount())
+        finally:
+            self.model.endBulk()
+        self._resumeHeldBatch()  # 기다리던 카드가 지워졌을 수 있다
+
+    def _attach(self, entries: list[tuple[int, ContentItem]], working: set[ContentItem]) -> None:
+        """지운 카드를 지운 자리로 되살린다 — 행이 작은 것부터 넣는다.
+
+        그 사이 목록이 줄었으면 끝에 붙인다. 지울 때 엔진이 쥐고 있던 카드는 대기로(진행 · 속도 · 준비
+        표시를 비운다). 지우며 그만두게 한 길이 확인 · 크기 세기는 다시 시작하거나 표시를 내린다. 여러 장
+        작업으로 묶는다(`_detach`와 같다).
+        """
+        self.model.beginBulk()
+        try:
+            for row, item in entries:
+                if self.model.getRow(item) is not None:
+                    continue
+                if (
+                    item.downloadState == ItemState.LOADING
+                    and item not in self._pendingPlaceholders.values()
+                ):
+                    # 조회가 이미 끝났다(결과는 카드가 없어 버렸다) — 되살려도 채워 줄 조회가 없어 조회 중으로 남는다
+                    self.model.release([item])
+                    continue
+                if item in working:
+                    self._resetToWaiting(item)
+                if item.section_sizing:
+                    item.section_sizing = False  # 크기 세기는 지울 때 그만뒀다 — moov도 버렸다
+                self.model.addItem(item, min(row, self.model.rowCount()))
+                if item.section_check == SECTION_CHECK_PENDING:
+                    self.refitSections(item)  # 길이 확인 조회도 지울 때 그만뒀다 — 다시 묻는다
+        finally:
+            self.model.endBulk()
+
+    @staticmethod
+    def _resetToWaiting(item: ContentItem) -> None:
+        """멈추고 지운 카드를 대기로 돌린다 — 받는 중 · 일시정지의 표시가 남지 않게."""
+        item.downloadState = DownloadState.WAITING
+        item.stateMessage = ""
+        item.download_progress = 0
+        item.download_size = ""
+        item.download_speed = ""
+        item.download_remain_time = ""
+        item.preparing = False
+        item.prepare_pending = False
+        item.cut_preparing = False
+        item.post_process = False
+
+    def downloadItem(self) -> None:
         found, item, index = self.findItem()
         if found:
             try:
@@ -463,13 +640,17 @@ class ContentViewModel(QObject):
                 return True
         return False
 
-    def onDownload(self, item: ContentItem):
+    def onDownload(self, item: ContentItem) -> None:
         """해상도가 정해진 아이템의 산출물 경로를 조립하고 다운로드를 요청한다."""
         if item:
             # 조립·중복 회피는 core가 단일 지점으로 담당한다 — 같은 제목이
             # 이미 있으면 " (n)"이 붙은 새 경로를 받는다 (#105)
             item.output_path = build_output_path(
-                item.download_path, item.title, item.resolution, item.resolution_tag
+                item.download_path,
+                ensure_file_name(item),
+                item.resolution,
+                item.resolution_tag,
+                AS_IS_TEMPLATE,
             )
         else:
             item.output_path = ensure_unique_path(os.path.join(item.download_path, "video.mp4"))
@@ -482,32 +663,39 @@ class ContentViewModel(QObject):
             # 다운로드 요청 시그널 발행
             self.downloadRequested.emit(item)
 
-    def update_progress(self, rem, size, spd, prog, item: ContentItem):
-        item.download_remain_time = rem
+    def update_progress(self, rem, size, spd, prog, item: ContentItem) -> None:
+        """진행 통지 하나를 카드에 적는다 — 속도 · 남은 시간 글만 1초에 한 번 바꾼다 (#557)."""
+        now = _clock()
+        if (
+            item.rate_text_at is None
+            or now - item.rate_text_at >= RATE_TEXT_SECONDS * RATE_TEXT_FILL
+        ):
+            item.download_remain_time = rem
+            item.download_speed = spd
+            item.rate_text_at = now
         item.download_size = size
-        item.download_speed = spd
         item.download_progress = prog
 
         self.model.notifyChanged(item)
 
-    def start(self, item):
+    def start(self, item) -> None:
         self.itemStarted.emit(item)
 
-    def stop(self, item):
+    def stop(self, item) -> None:
         self.itemStopped.emit(item)
 
-    def pause(self, item):
+    def pause(self, item) -> None:
         self.itemPaused.emit(item)
 
-    def resume(self, item):
+    def resume(self, item) -> None:
         self.itemResumed.emit(item)
 
-    def finish(self, item: ContentItem, download_time):
+    def finish(self, item: ContentItem, download_time) -> None:
         item.download_time = download_time
         self.itemFinished.emit(item, True)
         self.emitFinishedRequest(item)
 
-    def fail(self, item: ContentItem, message: str = ""):
+    def fail(self, item: ContentItem, message: str = "") -> None:
         """아이템을 실패 상태로 표시하고 배치 체인을 계속 진행한다 (#134).
 
         message는 카드의 실패 사유로 렌더된다 — 키 기반 매핑을 거친 번역
@@ -519,17 +707,21 @@ class ContentViewModel(QObject):
         self.itemFinished.emit(item, False)
         self.emitFinishedRequest(item)
 
-    def emitStopRequested(self, item: ContentItem):
+    def emitStopRequested(self, item: ContentItem) -> None:
         self.stopRequested.emit(item)
 
-    def emitFinishedRequest(self, item: ContentItem):
+    def emitFinishedRequest(self, item: ContentItem) -> None:
         self.finishedRequested.emit(item)
         self.downloadItem()
 
-    def findItem(self):
-        row_count = self.model.rowCount()
-        for row in range(row_count):
-            item = self.model.itemAt(row)
+    def findItem(self) -> tuple[bool, ContentItem | None, int | None]:
+        """다음에 받을 카드를 고른다 — (찾음, 카드, 목록 행).
+
+        고르는 차례는 화면 순서(정렬 · 방향)다 — 받을 차례가 올 때마다 그 순서에서 위부터 첫
+        받을 수 있는 카드를 고른다(#495, 설계 §2). 필터로 가린 카드도 차례에 든다. 목록 자체는
+        추가된 순서 그대로이고, 돌려주는 행은 목록의 행이다.
+        """
+        for item in self.order.ordered():
             # LOADING은 메타데이터가 아직 없어 다운로드 대상이 아니다 (#124).
             # 구간 편집 창이 열린 카드는 건너뛴다 — 창을 닫으면 다시 대상이 된다 (#309)
             if item is self._editingItem:
@@ -538,29 +730,13 @@ class ContentViewModel(QObject):
             if self._awaitsSectionCheck(item):
                 continue
             if item.downloadState not in _NOT_DOWNLOADABLE:
-                return True, item, row
+                return True, item, self.model.getRow(item)
         return False, None, None
 
-    def hasLoadingItems(self):
+    def hasLoadingItems(self) -> bool:
         """메타데이터 조회가 끝나지 않은 아이템이 있는지 여부."""
         for row in range(self.model.rowCount()):
             item = self.model.itemAt(row)
             if item.downloadState == ItemState.LOADING:
                 return True
         return False
-
-    def downloadResultCounts(self) -> tuple[int, int]:
-        """화면(모델)의 (완료, 실패) 항목 수를 센다 — 배치 종료 안내 분기용 (#134).
-
-        별도 배치 장부를 두지 않고 화면 상태를 그대로 센다: 안내의 역할은
-        "지금 화면에 보이는 결과"와 모순되지 않는 것이고, 배치의 경계는
-        항목 추가·삭제가 진행 중에도 가능해 정확한 장부가 존재하지 않는다.
-        """
-        finished = failed = 0
-        for row in range(self.model.rowCount()):
-            item = self.model.itemAt(row)
-            if item.downloadState == DownloadState.FINISHED:
-                finished += 1
-            elif item.downloadState == DownloadState.FAILED:
-                failed += 1
-        return finished, failed

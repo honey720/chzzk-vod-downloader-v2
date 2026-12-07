@@ -2,7 +2,62 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="ko_KR">
 <context>
+    <name>CardEditDialog</name>
+    <message>
+        <source>Sections outside the video are skipped.</source>
+        <translation>영상 밖 구간은 받지 않습니다.</translation>
+    </message>
+    <message>
+        <source>Open the section editor to check the length again.</source>
+        <translation>구간 창을 열면 길이를 다시 확인합니다.</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>편집</translation>
+    </message>
+    <message>
+        <source>File name</source>
+        <translation>파일명</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Sections</source>
+        <translation>구간</translation>
+    </message>
+    <message>
+        <source>Edit sections…</source>
+        <translation>구간 편집…</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>저장 위치</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>찾기…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>기본 위치</translation>
+    </message>
+    <message>
+        <source>Whole video</source>
+        <translation>전체 영상</translation>
+    </message>
+    <message>
+        <source>Select download folder</source>
+        <translation>저장 폴더 선택</translation>
+    </message>
+</context>
+<context>
     <name>ContentItemWidget</name>
+    <message>
+        <source>Failed</source>
+        <translation>실패</translation>
+    </message>
     <message>
         <source>(source)</source>
         <translation>(원본)</translation>
@@ -24,32 +79,12 @@
         <translation>받을 수 없는 구간 {0}개</translation>
     </message>
     <message>
-        <source>This resolution is shorter. Sections now end at the end of the video.</source>
-        <translation>이 해상도는 영상이 더 짧습니다. 영상 길이를 넘는 구간의 끝을 영상 끝으로 당겼습니다.</translation>
-    </message>
-    <message>
-        <source>This resolution is longer. Sections that reached the end now reach it.</source>
-        <translation>이 해상도는 영상이 더 깁니다. 영상 끝까지 받던 구간을 새 끝까지 늘렸습니다.</translation>
-    </message>
-    <message>
-        <source>Some sections start after the end of this resolution. They will be skipped. Edit the sections to fix them.</source>
-        <translation>이 해상도의 영상이 끝난 뒤에서 시작하는 구간이 있습니다. 그 구간은 받지 않습니다. 구간을 고쳐 주세요.</translation>
-    </message>
-    <message>
         <source>Sections {0} · {1}</source>
         <translation>구간 {0}개 · {1}</translation>
     </message>
     <message>
-        <source>Sections were moved to the frames of the new frame rate.</source>
-        <translation>해상도를 바꿔 프레임률이 달라져, 구간을 새 프레임에 맞게 옮겼습니다.</translation>
-    </message>
-    <message>
-        <source>Edit sections</source>
-        <translation>구간 편집</translation>
-    </message>
-    <message>
-        <source>Change save location</source>
-        <translation>저장 위치 변경</translation>
+        <source>Edit</source>
+        <translation>편집</translation>
     </message>
     <message>
         <source>checking length</source>
@@ -60,36 +95,12 @@
         <translation>길이 미확인</translation>
     </message>
     <message>
-        <source>Checking the length of this resolution...</source>
-        <translation>이 해상도의 영상 길이를 확인하는 중...</translation>
-    </message>
-    <message>
-        <source>Could not check the length of this resolution. Open the section editor to check again.</source>
-        <translation>이 해상도의 영상 길이를 확인하지 못했습니다. 구간 편집 창을 열면 다시 확인합니다.</translation>
-    </message>
-    <message>
         <source>overlap</source>
         <translation>겹침</translation>
     </message>
     <message>
         <source>Sections {0}</source>
         <translation>구간 {0}개</translation>
-    </message>
-    <message>
-        <source>To receive: {0}</source>
-        <translation>받을 양: {0}</translation>
-    </message>
-    <message>
-        <source>Sections add up to {0}</source>
-        <translation>구간 길이의 합: {0}</translation>
-    </message>
-    <message>
-        <source>Overlapping parts are received once</source>
-        <translation>겹치는 구간은 한 번만 받습니다</translation>
-    </message>
-    <message>
-        <source>Click to edit sections</source>
-        <translation>누르면 구간을 편집합니다</translation>
     </message>
     <message>
         <source>Preparing</source>
@@ -106,6 +117,10 @@
     <message>
         <source>Post-processing</source>
         <translation>후처리 중</translation>
+    </message>
+    <message>
+        <source>Downloading</source>
+        <translation>받는 중</translation>
     </message>
     <message>
         <source>{0} left</source>
@@ -128,8 +143,12 @@
         <translation>{0}개 실패</translation>
     </message>
     <message>
-        <source>Select download folder</source>
-        <translation>저장 폴더 선택</translation>
+        <source>The downloaded section files are not there anymore.</source>
+        <translation>받은 구간 파일을 찾을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The downloaded file is not there anymore.</source>
+        <translation>받은 파일을 찾을 수 없습니다.</translation>
     </message>
     <message>
         <source>Could not find &apos;{0}&apos;.</source>
@@ -160,36 +179,12 @@
         <translation>컨텐츠위젯</translation>
     </message>
     <message>
-        <source>Channel image</source>
-        <translation>채널 이미지</translation>
-    </message>
-    <message>
-        <source>Channel name</source>
-        <translation>채널 이름</translation>
-    </message>
-    <message>
-        <source>Status</source>
-        <translation>상태</translation>
-    </message>
-    <message>
-        <source>File size</source>
-        <translation>파일 크기</translation>
+        <source>Edit sections</source>
+        <translation>구간 편집</translation>
     </message>
     <message>
         <source>Delete</source>
         <translation>삭제</translation>
-    </message>
-    <message>
-        <source>Thumbnail</source>
-        <translation>썸네일</translation>
-    </message>
-    <message>
-        <source>Title</source>
-        <translation>제목</translation>
-    </message>
-    <message>
-        <source>Directory</source>
-        <translation>다운로드 위치</translation>
     </message>
     <message>
         <source>Open directory</source>
@@ -210,6 +205,26 @@
 </context>
 <context>
     <name>ContentListView</name>
+    <message>
+        <source>Delete</source>
+        <translation>삭제</translation>
+    </message>
+    <message>
+        <source>This VOD is downloading. Stop the download and delete it?</source>
+        <translation>받는 중인 VOD입니다. 다운로드를 멈추고 지울까요?</translation>
+    </message>
+    <message>
+        <source>%1 of the %2 selected VODs are downloading. Stop the download and delete them?</source>
+        <translation>고른 %2개 가운데 %1개가 받는 중입니다. 다운로드를 멈추고 지울까요?</translation>
+    </message>
+    <message>
+        <source>Stop and delete</source>
+        <translation>멈추고 지우기</translation>
+    </message>
+    <message>
+        <source>This deletes %1 VODs, including %2 that are not shown.</source>
+        <translation>보이지 않는 카드 %2개를 포함해 %1개를 지웁니다.</translation>
+    </message>
     <message>
         <source>Drag the URL here.</source>
         <translation>URL을 여기로 드래그하세요.</translation>
@@ -368,38 +383,118 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     </message>
 </context>
 <context>
-    <name>SectionEditDialog</name>
+    <name>FooterMonitor</name>
     <message>
-        <source>Edit sections</source>
-        <translation>구간 편집</translation>
+        <source>Speed · {0}</source>
+        <translation>속도 · {0}</translation>
     </message>
+    <message>
+        <source>Connections · {0}</source>
+        <translation>연결 · {0}</translation>
+    </message>
+    <message>
+        <source>Memory · {0}</source>
+        <translation>메모리 · {0}</translation>
+    </message>
+    <message>
+        <source>Free space · {0}</source>
+        <translation>여유 공간 · {0}</translation>
+    </message>
+</context>
+<context>
+    <name>RunResultLabel</name>
+    <message>
+        <source>Completed {0}</source>
+        <translation>완료 {0}</translation>
+    </message>
+    <message>
+        <source>Failed {0}</source>
+        <translation>실패 {0}</translation>
+    </message>
+</context>
+<context>
+    <name>SaveLocationButton</name>
+    <message>
+        <source>(missing)</source>
+        <translation>(없음)</translation>
+    </message>
+    <message>
+        <source>Favorites</source>
+        <translation>즐겨찾기</translation>
+    </message>
+    <message>
+        <source>Recent</source>
+        <translation>최근</translation>
+    </message>
+    <message>
+        <source>Add current folder to favorites</source>
+        <translation>지금 위치를 즐겨찾기에</translation>
+    </message>
+    <message>
+        <source>Find folder…</source>
+        <translation>폴더 찾기…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>기본 위치로</translation>
+    </message>
+    <message>
+        <source>The folder does not exist.</source>
+        <translation>폴더가 없습니다.</translation>
+    </message>
+    <message>
+        <source>Find folder</source>
+        <translation>폴더 찾기</translation>
+    </message>
+    <message>
+        <source>Add to favorites</source>
+        <translation>즐겨찾기에 더하기</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>별칭</translation>
+    </message>
+</context>
+<context>
+    <name>SaveLocations</name>
+    <message>
+        <source>Enter a name for the favorite.</source>
+        <translation>즐겨찾기 별칭을 넣어 주세요.</translation>
+    </message>
+    <message>
+        <source>You can add up to {} favorites.</source>
+        <translation>즐겨찾기는 {}개까지 둘 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>This folder is already a favorite.</source>
+        <translation>이미 즐겨찾기에 있는 폴더입니다.</translation>
+    </message>
+    <message>
+        <source>A favorite with this name already exists.</source>
+        <translation>같은 별칭의 즐겨찾기가 이미 있습니다.</translation>
+    </message>
+</context>
+<context>
+    <name>SectionEditDialog</name>
     <message>
         <source>+ Add section</source>
         <translation>+ 구간 추가</translation>
     </message>
     <message>
-        <source>Cancel</source>
-        <translation>취소</translation>
+        <source>Sections</source>
+        <translation>구간</translation>
     </message>
     <message>
-        <source>OK</source>
-        <translation>확인</translation>
+        <source>Reorder · {0}</source>
+        <translation>순서 바꾸기 · {0}</translation>
+    </message>
+    <message>
+        <source>Digits fill from the right · &apos;.&apos; goes to the frame field · empty = start/end of the video · up to {0} sections</source>
+        <translation>숫자는 오른쪽부터 채움 · &apos;.&apos;는 프레임 칸 · 비우면 영상 처음/끝 · 최대 {0}개</translation>
     </message>
     <message>
         <source>A download is waiting for this card — it continues when you close this window</source>
         <translation>이 카드를 기다리는 다운로드가 있습니다 — 창을 닫으면 이어서 받습니다</translation>
-    </message>
-    <message>
-        <source>The order is the file number (_N)</source>
-        <translation>순서가 파일 번호(_N)입니다</translation>
-    </message>
-    <message>
-        <source>Move up</source>
-        <translation>위로</translation>
-    </message>
-    <message>
-        <source>Move down</source>
-        <translation>아래로</translation>
     </message>
     <message>
         <source>Delete section</source>
@@ -408,34 +503,6 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     <message>
         <source>Clear values</source>
         <translation>값 비우기</translation>
-    </message>
-    <message>
-        <source>Sections / maximum · frame rate · end of the video</source>
-        <translation>구간 수 / 최대 · 프레임률 · 영상 끝</translation>
-    </message>
-    <message>
-        <source>Add a section (up to {0})</source>
-        <translation>구간 추가(최대 {0}개)</translation>
-    </message>
-    <message>
-        <source>Sum of the section lengths</source>
-        <translation>구간 길이의 합</translation>
-    </message>
-    <message>
-        <source>Digits fill from the right, up to {0} (0100 = 1 minute) · &apos;.&apos; moves to the frame field</source>
-        <translation>숫자를 치면 오른쪽부터 채웁니다(최대 {0}자리, 0100 = 1분) · &apos;.&apos;을 치면 프레임 칸으로</translation>
-    </message>
-    <message>
-        <source>Frame number, 0 to {0}</source>
-        <translation>프레임 번호 · 0~{0}</translation>
-    </message>
-    <message>
-        <source>Empty = start of the video</source>
-        <translation>비워 두면 영상 처음</translation>
-    </message>
-    <message>
-        <source>Empty = end of the video</source>
-        <translation>비워 두면 영상 끝</translation>
     </message>
 </context>
 <context>
@@ -520,6 +587,25 @@ Check your connection and cookies, then open this window again.</source>
     </message>
 </context>
 <context>
+    <name>SelectBar</name>
+    <message>
+        <source>Select all</source>
+        <translation>모두 선택</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>지우기</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>%1 selected</source>
+        <translation>%1개 선택</translation>
+    </message>
+</context>
+<context>
     <name>SettingDialog</name>
     <message>
         <source>Settings</source>
@@ -528,6 +614,154 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>Help</source>
         <translation>도움말</translation>
+    </message>
+    <message>
+        <source>Default save location</source>
+        <translation>기본 저장 위치</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>찾기…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>기본 위치</translation>
+    </message>
+    <message>
+        <source>Use the system Downloads folder</source>
+        <translation>시스템 다운로드 폴더를 씁니다</translation>
+    </message>
+    <message>
+        <source>Favorites</source>
+        <translation>즐겨찾기</translation>
+    </message>
+    <message>
+        <source>No favorites</source>
+        <translation>즐겨찾기 없음</translation>
+    </message>
+    <message>
+        <source>Add…</source>
+        <translation>더하기…</translation>
+    </message>
+    <message>
+        <source>Rename…</source>
+        <translation>별칭 고치기…</translation>
+    </message>
+    <message>
+        <source>Move up</source>
+        <translation>위로</translation>
+    </message>
+    <message>
+        <source>Move down</source>
+        <translation>아래로</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>지우기</translation>
+    </message>
+    <message>
+        <source>Default resolution</source>
+        <translation>기본 해상도</translation>
+    </message>
+    <message>
+        <source>File name template</source>
+        <translation>파일명 템플릿</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>원래 제목</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Live date</source>
+        <translation>라이브 날짜</translation>
+    </message>
+    <message>
+        <source>Date added</source>
+        <translation>추가한 날짜</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>영상 ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>채널</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>영상의 원래 제목</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>고른 해상도(예: 1080p)</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>방송이 켜진 날</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>영상을 목록에 추가한 날</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>영상 주소 끝의 번호</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>채널 이름</translation>
+    </message>
+    <message>
+        <source>Theme</source>
+        <translation>테마</translation>
+    </message>
+    <message>
+        <source>App</source>
+        <translation>앱</translation>
+    </message>
+    <message>
+        <source>When downloads finish</source>
+        <translation>다운로드가 끝나면</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>저장 위치</translation>
+    </message>
+    <message>
+        <source>Defaults for new cards</source>
+        <translation>새 카드 기본값</translation>
+    </message>
+    <message>
+        <source>Cards</source>
+        <translation>카드</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>쿠키</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>로그</translation>
+    </message>
+    <message>
+        <source>General</source>
+        <translation>일반</translation>
+    </message>
+    <message>
+        <source>Display</source>
+        <translation>화면</translation>
+    </message>
+    <message>
+        <source>Account</source>
+        <translation>계정</translation>
+    </message>
+    <message>
+        <source>Advanced</source>
+        <translation>고급</translation>
     </message>
     <message>
         <source>none</source>
@@ -540,6 +774,78 @@ Check your connection and cookies, then open this window again.</source>
     <message>
         <source>shutdown</source>
         <translation>시스템 종료</translation>
+    </message>
+    <message>
+        <source>Highest</source>
+        <translation>가장 높은 것</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>시스템</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>다크</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>라이트</translation>
+    </message>
+    <message>
+        <source>Save the changed settings?</source>
+        <translation>바뀐 설정을 저장할까요?</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>저장</translation>
+    </message>
+    <message>
+        <source>Don&apos;t Save</source>
+        <translation>저장 안 함</translation>
+    </message>
+    <message>
+        <source>Go back</source>
+        <translation>돌아가기</translation>
+    </message>
+    <message>
+        <source>Select download folder</source>
+        <translation>저장 폴더 선택</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>별칭</translation>
+    </message>
+    <message>
+        <source>Add to favorites</source>
+        <translation>즐겨찾기에 더하기</translation>
+    </message>
+    <message>
+        <source>Rename favorite</source>
+        <translation>즐겨찾기 별칭 고치기</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>미리 보기: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>모르는 항목입니다: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>템플릿이 너무 깁니다.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>파일 이름에 쓸 수 없는 글자가 있습니다: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Weekend evening gaming stream</source>
+        <translation>주말 저녁 게임 방송 다시보기</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>하루방송</translation>
     </message>
     <message>
         <source>Warning</source>
@@ -558,16 +864,24 @@ Check your connection and cookies, then open this window again.</source>
         <translation>로그 폴더</translation>
     </message>
     <message>
+        <source>Tint finished and failed cards</source>
+        <translation>완료 · 실패 카드 색조</translation>
+    </message>
+    <message>
+        <source>Smaller thumbnails</source>
+        <translation>썸네일 줄이기</translation>
+    </message>
+    <message>
+        <source>Smooth animations</source>
+        <translation>부드러운 애니메이션</translation>
+    </message>
+    <message>
         <source>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</source>
         <translation>치지직 쿠키 얻는 방법&lt;br&gt;&lt;br&gt;1. &lt;a href=&apos;{}&apos;&gt;치지직&lt;/a&gt;에 로그인 하세요. &lt;br&gt;2. F12를 눌러 개발자 도구를 열어주세요. &lt;br&gt;3. Application 탭에서 Cookies &gt; https://chzzk.naver.com을 클릭하세요. &lt;br&gt;4. &apos;NID_AUT&apos;, &apos;NID_SES&apos; Name의 Value 값을 붙여 넣으세요.</translation>
     </message>
     <message>
         <source>Helper</source>
         <translation>도움말</translation>
-    </message>
-    <message>
-        <source>Cookies</source>
-        <translation>쿠키</translation>
     </message>
     <message>
         <source>NID_AUT</source>
@@ -586,8 +900,156 @@ Check your connection and cookies, then open this window again.</source>
         <translation>다운로드 후</translation>
     </message>
     <message>
-        <source>Common</source>
-        <translation>일반</translation>
+        <source>Show a notification</source>
+        <translation>다운로드 끝 알림</translation>
+    </message>
+    <message>
+        <source>Detailed logs</source>
+        <translation>상세 로그</translation>
+    </message>
+    <message>
+        <source>Settings Folder</source>
+        <translation>설정 폴더</translation>
+    </message>
+    <message>
+        <source>Reset all settings</source>
+        <translation>설정 초기화</translation>
+    </message>
+    <message>
+        <source>Reset…</source>
+        <translation>초기화…</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>버전</translation>
+    </message>
+    <message>
+        <source>Diagnostic info</source>
+        <translation>진단 정보</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>복사됨</translation>
+    </message>
+    <message>
+        <source>About</source>
+        <translation>정보</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>&apos;{0}&apos;을(를) 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Reset all settings to their defaults?</source>
+        <translation>모든 설정을 초기화할까요?</translation>
+    </message>
+    <message>
+        <source>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</source>
+        <translation>쿠키 · 즐겨찾기도 지웁니다.
+언어는 앱을 다시 켠 뒤 바뀝니다.</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>초기화</translation>
+    </message>
+    <message>
+        <source>Takes effect after restart</source>
+        <translation>다시 시작하면 적용됩니다</translation>
+    </message>
+</context>
+<context>
+    <name>SortButton</name>
+    <message>
+        <source>Added order</source>
+        <translation>추가된 순서</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>제목순</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>채널명순</translation>
+    </message>
+    <message>
+        <source>Upload date</source>
+        <translation>업로드순</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>상태순</translation>
+    </message>
+    <message>
+        <source>Sort by</source>
+        <translation>정렬 기준</translation>
+    </message>
+    <message>
+        <source>Direction</source>
+        <translation>방향</translation>
+    </message>
+    <message>
+        <source>Oldest added first</source>
+        <translation>먼저 넣은 것부터</translation>
+    </message>
+    <message>
+        <source>Newest added first</source>
+        <translation>나중 것부터</translation>
+    </message>
+    <message>
+        <source>A to Z</source>
+        <translation>가나다순</translation>
+    </message>
+    <message>
+        <source>Z to A</source>
+        <translation>역순</translation>
+    </message>
+    <message>
+        <source>Newest first</source>
+        <translation>최신 먼저</translation>
+    </message>
+    <message>
+        <source>Oldest first</source>
+        <translation>오래된 먼저</translation>
+    </message>
+    <message>
+        <source>Downloading first</source>
+        <translation>받는 중 먼저</translation>
+    </message>
+    <message>
+        <source>Finished first</source>
+        <translation>완료 먼저</translation>
+    </message>
+</context>
+<context>
+    <name>StatusFilterCombo</name>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Waiting</source>
+        <translation>대기</translation>
+    </message>
+    <message>
+        <source>In progress</source>
+        <translation>진행</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>일시정지</translation>
+    </message>
+    <message>
+        <source>Finished</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>Failed</source>
+        <translation>실패</translation>
     </message>
 </context>
 <context>
@@ -604,6 +1066,10 @@ Check your connection and cookies, then open this window again.</source>
 <context>
     <name>VodDownloader</name>
     <message>
+        <source>The language changes after you restart the app.</source>
+        <translation>언어는 다시 시작하면 바뀝니다.</translation>
+    </message>
+    <message>
         <source>Warning</source>
         <translation>경고</translation>
     </message>
@@ -612,44 +1078,40 @@ Check your connection and cookies, then open this window again.</source>
         <translation>VOD URL을 입력하세요.</translation>
     </message>
     <message>
-        <source>Fetching resolutions...</source>
-        <translation>해상도 가져오는 중...</translation>
-    </message>
-    <message>
         <source>Path does not exist.</source>
         <translation>경로가 존재하지 않습니다.</translation>
-    </message>
-    <message>
-        <source>Resolutions fetched successfully.</source>
-        <translation>해상도 가져오기 성공.</translation>
-    </message>
-    <message>
-        <source>Error</source>
-        <translation>오류</translation>
-    </message>
-    <message>
-        <source>Error occurred during content request:</source>
-        <translation>컨텐츠 요청 중 오류가 발생했습니다:</translation>
-    </message>
-    <message>
-        <source>Failed to fetch resolutions.</source>
-        <translation>해상도를 가져오지 못했습니다.</translation>
-    </message>
-    <message>
-        <source>Pause</source>
-        <translation>일시정지</translation>
     </message>
     <message>
         <source>Download</source>
         <translation>다운로드</translation>
     </message>
     <message>
-        <source>No VODs added.</source>
-        <translation>추가된 VOD가 없습니다.</translation>
-    </message>
-    <message>
         <source>Still loading video information. Please try again in a moment.</source>
         <translation>영상 정보를 불러오는 중입니다. 잠시 후 다시 시도해 주세요.</translation>
+    </message>
+    <message>
+        <source>VOD Download</source>
+        <translation>VOD 다운</translation>
+    </message>
+    <message>
+        <source>Enter Chzzk URL · Enter to add</source>
+        <translation>치지직 URL 입력 · Enter로 등록</translation>
+    </message>
+    <message>
+        <source>Add</source>
+        <translation>등록</translation>
+    </message>
+    <message>
+        <source>Select</source>
+        <translation>선택</translation>
+    </message>
+    <message>
+        <source>Finish selecting</source>
+        <translation>선택 끝내기</translation>
+    </message>
+    <message>
+        <source>No VOD can be started right now.</source>
+        <translation>지금 시작할 수 있는 VOD가 없습니다.</translation>
     </message>
     <message>
         <source>Downloading</source>
@@ -660,52 +1122,61 @@ Check your connection and cookies, then open this window again.</source>
         <translation>다운로드가 진행 중입니다. 종료하시겠습니까?</translation>
     </message>
     <message>
+        <source>Resume</source>
+        <translation>이어 받기</translation>
+    </message>
+    <message>
+        <source>Pause all</source>
+        <translation>모두 일시정지</translation>
+    </message>
+    <message>
+        <source>Download failed</source>
+        <translation>다운로드에 실패했습니다</translation>
+    </message>
+    <message>
+        <source>Completed {0}</source>
+        <translation>완료 {0}</translation>
+    </message>
+    <message>
+        <source>Download finished</source>
+        <translation>다운로드를 마쳤습니다</translation>
+    </message>
+    <message>
+        <source>Completed {0}/{1}</source>
+        <translation>완료 {0}/{1}</translation>
+    </message>
+    <message>
+        <source>Downloading</source>
+        <comment>menu bubble</comment>
+        <translation>받는 중</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <comment>menu bubble</comment>
+        <translation>일시정지</translation>
+    </message>
+    <message>
+        <source>All failed</source>
+        <comment>menu bubble</comment>
+        <translation>전부 실패</translation>
+    </message>
+    <message>
+        <source>Some failed</source>
+        <comment>menu bubble</comment>
+        <translation>일부 실패</translation>
+    </message>
+    <message>
         <source>Completed</source>
+        <comment>menu bubble</comment>
         <translation>완료</translation>
     </message>
     <message>
-        <source>All downloads failed. Check the failed cards for the reason.</source>
-        <translation>다운로드에 모두 실패했습니다. 실패한 카드에서 사유를 확인해 주세요.</translation>
-    </message>
-    <message>
-        <source>Download finished, but some items failed. Check the failed cards for the reason.</source>
-        <translation>다운로드가 끝났지만 일부 항목은 실패했습니다. 실패한 카드에서 사유를 확인해 주세요.</translation>
-    </message>
-    <message>
-        <source>Download completed.</source>
-        <translation>다운로드를 완료했습니다.</translation>
-    </message>
-    <message>
-        <source>Downloads: {}/{}</source>
-        <translation>다운로드: {}/{}</translation>
-    </message>
-    <message>
-        <source>Chzzk VOD Downloader</source>
-        <translation>치지직 VOD 다운로더</translation>
+        <source>Failed {0}</source>
+        <translation>실패 {0}</translation>
     </message>
     <message>
         <source>Settings</source>
         <translation>설정</translation>
-    </message>
-    <message>
-        <source>Enter Chzzk URL</source>
-        <translation>치지직 URL 입력</translation>
-    </message>
-    <message>
-        <source>Enter download path</source>
-        <translation>다운로드 경로 입력</translation>
-    </message>
-    <message>
-        <source>Add VOD</source>
-        <translation>VOD 추가</translation>
-    </message>
-    <message>
-        <source>Find path</source>
-        <translation>경로 찾기</translation>
-    </message>
-    <message>
-        <source>Clear Finished</source>
-        <translation>완료된 VOD 삭제</translation>
     </message>
     <message>
         <source>Stop</source>

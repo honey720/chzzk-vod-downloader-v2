@@ -26,6 +26,10 @@ selections는 처음부터 튜플(리스트 형태)로 모델링한다 — 단�
 
 from dataclasses import dataclass
 
+# 한 번에 받을 수 있는 구간 수의 상한 — 구간 검증(core.sections.selections)과 임시 폴더 이름의
+# 길이 예산(core.utils.paths)이 함께 쓴다 (#468)
+MAX_SELECTIONS = 20
+
 
 @dataclass(frozen=True)
 class TimeRange:
@@ -34,7 +38,7 @@ class TimeRange:
     생성할 때 start < end를 검사한다 — 길이가 0이거나 뒤집힌 구간은 받을 것이
     없으므로 계획에 들어오기 전에 막는다 (#178). 사용자 입력을 규칙별로
     판정해 알려야 하는 쪽은 객체를 만들기 전에 (시작, 끝) 쌍으로
-    ``core.utils.selections.validate_selections``를 부른다.
+    ``core.sections.selections.validate_selections``를 부른다.
 
     Raises:
         ValueError: start < end가 아닌 경우 (같은 값, 역순, NaN 포함)

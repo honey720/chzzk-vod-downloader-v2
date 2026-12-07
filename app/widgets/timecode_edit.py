@@ -19,12 +19,12 @@
 두 칸을 합친 값(``TimePointEdit.text()``)은 빈 시각이 아니면 **언제나 네 칸** ``HH:MM:SS:FF``다. 그 값이
 타임코드로 맞는지(분 · 초가 60 미만인지, 프레임이 프레임률 미만인지)는 이 칸들이 판정하지
 않는다 — 올림하거나 고치지 않고 친 그대로 내놓고, 해석과 검증은 받는 쪽
-(``core/utils/timecode.py``)이 한다.
+(``core/sections/timecode.py``)이 한다.
 
 칸 하나(``TimecodeEdit``)는 두 자리 묶음 몇 개를 오른쪽부터 채우는 숫자 칸이다 — 묶음 수가
 3이면 시분초 칸, 1이면 프레임 칸이다.
 
-QLineEdit을 잇는다 — 테두리 · 포커스 강조 · 오류 강조(``invalid`` 속성) · 툴팁 · 탭 순서를 전역
+공용 입력 칸 ``TextField``(QLineEdit)를 잇는다 — 테두리 · 포커스 강조 · 오류 강조(``setInvalid``) · 툴팁 · 탭 순서를 전역
 QSS와 Qt가 그대로 준다. 글자만 이 클래스가 그린다(흐린 부분과 밝은 부분의 색이 달라 QLineEdit의
 한 가지 글자색으로는 그릴 수 없다). QLineEdit 자신의 글자는 늘 비워 두고 읽기 전용으로 둔다 —
 자체 커서 · 선택 · 붙여넣기 · 입력기 조합이 끼어들지 않는다. 키는 이 클래스가 받는다.
@@ -33,12 +33,13 @@ QSS와 Qt가 그대로 준다. 글자만 이 클래스가 그린다(흐린 부�
 채워져 가운데를 골라 고칠 일이 없다. 복사(Ctrl+C)는 선택과 무관하게 네 칸 값 전체를 넣는다.
 """
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
-    QLineEdit,
     QMenu,
     QStyle,
     QStyleOptionFrame,
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 import app.theme as theme
+from app.widgets.text_field import TextField
 
 MAX_DIGITS = 8  # HHMMSSFF — 묶음 넷짜리 칸이 받는 숫자의 수
 _DIGITS = "0123456789"  # 받는 글자 — 아스키 숫자만(str.isdigit은 다른 문자 체계의 숫자도 참이다)
@@ -103,7 +105,7 @@ def split_time_point(text: str) -> tuple[str, str] | None:
     return ":".join(parts), "0" * _FIELD_DIGITS
 
 
-class TimecodeEdit(QLineEdit):
+class TimecodeEdit(TextField):
     """숫자만 받아 오른쪽부터 채우는 입력 칸 — 두 자리 묶음 fields개(시분초 칸은 3, 프레임 칸은 1).
 
     - 숫자: 맨 오른쪽에 붙는다. 자리가 다 차면 받지 않는다. 값이 있는 칸에 들어와 처음 친
@@ -124,12 +126,12 @@ class TimecodeEdit(QLineEdit):
     dotPressed = Signal()  # "."을 쳤다 — 칸에는 들어가지 않는다
     touched = Signal()  # 키를 누르거나 마우스로 눌렀다 — 그 입력을 처리하기 **전에** 나온다
 
-    def __init__(self, parent: QWidget | None = None, fields: int = _FIELDS):
+    def __init__(self, parent: QWidget | None = None, fields: int = _FIELDS) -> None:
         """
         Args:
             fields: 두 자리 묶음의 수 — 4는 시각 하나, ``CLOCK_FIELDS``는 시분초, ``FRAME_FIELDS``는 프레임
         """
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self._fields = fields
         self._max_digits = fields * _FIELD_DIGITS
         self._copy_source = None  # 복사할 글을 내는 함수 — 없으면 이 칸의 값
@@ -460,7 +462,7 @@ class TimePointEdit(QWidget):
     pasted = Signal()  # 붙여넣은 글을 받았다 — edited 뒤에 나온다(값이 그대로여도 나온다)
     touched = Signal()  # 두 칸 가운데 하나에 키 · 마우스 입력이 왔다 — 처리하기 전에 나온다
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -561,7 +563,7 @@ class TimePointEdit(QWidget):
             self.edited.emit(self.text())
         return True
 
-    def _handler(self, part: TimecodeEdit):
+    def _handler(self, part: TimecodeEdit) -> Callable[[str], bool]:
         def handle(text: str) -> bool:
             accepted = self.pasteInto(part, text)
             if accepted:
@@ -572,7 +574,7 @@ class TimePointEdit(QWidget):
 
     # ---- 두 칸의 신호 ----
 
-    def _edited(self, part: TimecodeEdit):
+    def _edited(self, part: TimecodeEdit) -> Callable[[str], None]:
         def relay(_text: str) -> None:
             if not isValid(self):
                 return
@@ -581,7 +583,7 @@ class TimePointEdit(QWidget):
 
         return relay
 
-    def _committed(self, part: TimecodeEdit):
+    def _committed(self, part: TimecodeEdit) -> Callable[[], None]:
         def relay() -> None:
             if not isValid(self):
                 return  # 창이 닫히며 칸이 포커스를 잃었다 — 이 묶음은 이미 사라졌다

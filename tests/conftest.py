@@ -4,16 +4,20 @@
 어느 위치에서 pytest를 실행하든 import할 수 있게 한다.
 """
 
+import ctypes
 import faulthandler
 import gc
+import logging
 import os
 import re
 import socket
 import subprocess
 import sys
 import threading
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
+import pluggy
 import pytest
 import requests.adapters
 
@@ -24,7 +28,7 @@ import requests.adapters
 # 스택을 한 번 잡았다 — pytest 자체의 세션 종료 강제 GC
 # (_pytest/unraisableexception.py::gc_collect_harder) 도중에 죽는다.
 # 상시 켜 둬서 다음에 재발해도 CI 로그만으로 실마리를 잡을 수 있게 한다.
-# 상세 경계·가설은 tests/unit/test_widget_theme.py의
+# 상세 경계·가설은 tests/app/gui/test_widget_theme.py의
 # `_apply_dark_card_qss` 픽스처 docstring 참고.
 faulthandler.enable()
 
@@ -32,16 +36,24 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from tests.qt_platform import NATIVE_SWITCH  # noqa: E402
 from tests.qt_platform import apply as apply_qt_platform_defaults  # noqa: E402
+from tests.qt_platform import start_worker_display  # noqa: E402
 
 # 로컬 테스트가 Qt 창을 실제 화면에 띄우지 않게 한다 (#399) — 값을 정하지 않은 로컬 실행만
 # offscreen으로(CVDV2_TEST_NATIVE=1이면 실제 플랫폼, CI · 이미 정한 값은 그대로). Qt는 앱을 만들 때
 # 이 값을 읽으므로 어느 테스트 모듈이 앱을 만들기 전, 여기서 정한다
 apply_qt_platform_defaults(os.environ, sys.platform)
+# Linux CI의 xdist 워커는 워커마다 따로 Xvfb를 쓴다 (#592) — 한 X 서버를 함께 쓰면 다른 워커의
+# activateWindow()가 이 워커 창의 초점을 빼앗는다. 그 밖의 실행에서는 아무것도 하지 않는다
+start_worker_display(os.environ, sys.platform)
 
-import config.config as config_module  # noqa: E402 — sys.path 삽입 후에 와야 한다
-import core.downloaders.hls_aes_downloader as hls_aes_module  # noqa: E402
-import core.downloaders.m3u8_downloader as m3u8_module  # noqa: E402
+import app.system.settings as settings_module  # noqa: E402 — sys.path 삽입 후에 와야 한다
+import app.system.motion_preference as motion_preference  # noqa: E402
+import app.system.ui_language as ui_language  # noqa: E402
+import app.viewmodels.card_display as card_display  # noqa: E402
+import core.sources.hls_aes_downloader as hls_aes_module  # noqa: E402
+import core.sources.m3u8_downloader as m3u8_module  # noqa: E402
 from core.utils.paths import temp_dir_for  # noqa: E402
 from tests.console_window import install as hide_console_windows  # noqa: E402
 
@@ -49,12 +61,41 @@ from tests.console_window import install as hide_console_windows  # noqa: E402
 # 호출도 덮도록 모듈을 읽을 때 건다. creationflags를 직접 준 호출(제품의 ffmpeg 등)은 그대로다
 hide_console_windows(subprocess, sys.platform)
 
+# ============ OS 창 활성을 바꾸는 테스트 (#523) ============
+# 창 최소화 · 최소화 풀기 · activateWindow는 실제 화면에서 OS의 포그라운드 창을 바꾼다 — 같은 화면의
+# 다른 xdist 워커(다른 프로세스) 창도 활성을 잃거나 얻는다. 활성만 바뀌어도 렌더가 달라지는 위젯이 있어
+# (헤더 저장 위치 · 정렬 버튼) 그 워커의 렌더 비교 · 포커스 테스트가 실패한다. 프로세스마다 활성이 따로인
+# offscreen과 CI에서는 그대로 돌고, 실제 화면 병렬(CVDV2_TEST_NATIVE=1 · xdist 워커)에서만 건너뛴다 —
+# 그 테스트는 실제 화면 직렬(`-m os_window`, `-n` 없이)로 따로 돌린다.
+OS_WINDOW_MARK = "os_window"  # OS 창 활성 · 최소화를 바꾸는 테스트 표시
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """`os_window` 표시를 등록한다."""
+    config.addinivalue_line(
+        "markers",
+        f"{OS_WINDOW_MARK}: OS 창 활성 · 최소화를 바꾼다 — 실제 화면 병렬 실행에서는 건너뛴다",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """실제 화면 병렬 실행이면 `os_window` 표시가 붙은 테스트를 건너뛴다(#523)."""
+    if os.environ.get(NATIVE_SWITCH) != "1" or not os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    skip = pytest.mark.skip(
+        reason="실제 화면 병렬에서는 다른 워커 창의 활성을 바꾼다 — -m os_window를 -n 없이 따로 돌린다"
+    )
+    for item in items:
+        if item.get_closest_marker(OS_WINDOW_MARK):
+            item.add_marker(skip)
+
+
 # 외부 API 응답을 흉내 내는 픽스처 파일 저장 위치
 MOCK_RESPONSES_DIR = Path(__file__).resolve().parent / "fixtures" / "mock_responses"
 
 
 @pytest.fixture
-def load_mock_response():
+def load_mock_response() -> Callable[[str], str]:
     """mock_responses 디렉토리의 픽스처 파일 내용을 문자열로 읽어 오는 헬퍼를 반환한다."""
 
     def _load(name: str) -> str:
@@ -85,7 +126,7 @@ class NetworkAttemptBlocked(RuntimeError):
 class _NetworkGuard:
     """나가는 연결의 시도를 막고 (어느 테스트가, 어디로) 기록한다. 스레드 안전."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """기록 리스트와 그것을 지키는 락, 그리고 시도를 귀속시킬 현재 테스트 이름을 준비한다."""
         self._lock = threading.Lock()
         self._attempts: list[tuple[str, str]] = []
@@ -114,7 +155,7 @@ def _describe_socket_target(address) -> str:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def network_guard():
+def network_guard() -> Iterator[_NetworkGuard]:
     """세션 내내 socket 연결과 requests 어댑터 전송을 막는다 — 요청은 외부로 나가지 않는다.
 
     차단은 **되돌리지 않는다.** 세션이 끝나면 프로세스도 끝나므로 복원할 이유가
@@ -124,15 +165,15 @@ def network_guard():
     """
     guard = _NetworkGuard()
 
-    def blocked_connect(self, address, *args, **kwargs):
+    def blocked_connect(self, address, *args, **kwargs) -> None:
         """socket.socket.connect / connect_ex 자리 — 주소를 기록하고 연결 없이 예외."""
         guard.record(_describe_socket_target(address))
 
-    def blocked_create_connection(address, *args, **kwargs):
+    def blocked_create_connection(address, *args, **kwargs) -> None:
         """socket.create_connection 자리 — urllib3 등 고수준 경로가 여기로 온다."""
         guard.record(_describe_socket_target(address))
 
-    def blocked_send(self, request, *args, **kwargs):
+    def blocked_send(self, request, *args, **kwargs) -> None:
         """requests HTTPAdapter.send 자리 — 소켓에 닿기 전, 메서드와 URL만 기록하고 예외."""
         guard.record(f"{request.method} {request.url}")
 
@@ -150,7 +191,7 @@ def network_guard():
 
 
 @pytest.fixture(autouse=True)
-def _no_network_attempts(network_guard, request):
+def _no_network_attempts(network_guard, request) -> Iterator[None]:
     """테스트가 끝나면 그 사이의 연결 시도가 0건임을 단언한다 — 예외를 삼킨 스레드가 있어도 드러난다."""
     network_guard.current_test = request.node.nodeid
     yield
@@ -161,24 +202,72 @@ def _no_network_attempts(network_guard, request):
     )
 
 
-# ============ 전역 config.json 격리 (#199) ============
-# 개별 테스트가 CONFIG_DIR/CONFIG_FILE을 각자 격리하지 않으면
+# ============ 전역 설정 격리 (#199 · #475) ============
+# 개별 테스트가 앱 데이터 폴더(설정 DB · logs/)를 각자 격리하지 않으면
 # app.views.mainWindow.VodDownloader 등 앱 계층을 실배선으로 태우는
-# 테스트가 실유저 config.json을 조용히 덮어쓴다 — #150이 만든 경로 찾기
+# 테스트가 실유저 설정을 조용히 덮어쓴다(#475 전에는 config.json, 지금은 설정 DB) — #150이 만든 경로 찾기
 # 로깅 테스트가 그 배선을 탔는데, #166이 같은 지점("입력 확정"·"창 닫기")에
 # 실제 저장까지 발동하는 보존 로직을 얹으면서 오염이 시작됐다. #166은
 # 자기가 새로 만든 테스트만 메모리로 격리했고, 먼저 있던 테스트는 새는
-# 지점으로 남았다(tests/unit/test_path_action_logging.py::window). 개별
+# 지점으로 남았다(tests/app/logic/test_path_action_logging.py::window). 개별
 # 수정 대신 전역 autouse로 막아, 다음에 또 새 진입점이 생겨도 기본이
 # 안전하게 유지되게 한다. 개별 테스트가 이미 갖고 있는 자체 격리
 # (config_store 등, 저장 이력 검증 같은 자기 목적이 있다)는 그대로 둔다 —
 # 같은 값으로 다시 monkeypatch되어도 무해하다.
 @pytest.fixture(autouse=True)
-def _isolate_real_config(tmp_path, monkeypatch):
-    """모든 테스트에서 config.json 읽기·쓰기(및 CONFIG_DIR/logs 로그 파일)를 임시 위치로 돌린다."""
+def _isolate_real_config(tmp_path, monkeypatch) -> None:
+    """모든 테스트에서 앱 데이터 폴더(설정 DB · 옛 config.json · logs/)를 임시 위치로 돌린다.
+
+    메모리 모드(코드가 모르는 DB 버전)도 테스트마다 끈다 — 앞 테스트가 켠 채 남으면 뒤 테스트가
+    DB 대신 메모리를 잰다.
+    """
     isolated_dir = tmp_path / "_isolated_config"
-    monkeypatch.setattr(config_module, "CONFIG_DIR", str(isolated_dir))
-    monkeypatch.setattr(config_module, "CONFIG_FILE", str(isolated_dir / "config.json"))
+    monkeypatch.setattr(settings_module, "DATA_DIR", str(isolated_dir))
+    monkeypatch.setattr(settings_module, "_memory", None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_card_display() -> Iterator[None]:
+    """카드 화면 설정(`card_display`)의 읽어 둔 값을 테스트 앞뒤로 비운다 (#554).
+
+    비우지 않으면 앞 테스트가 고른 진행 표시 · 썸네일 모양이 뒤 테스트의 카드에 남는다.
+    """
+    card_display.use(None)
+    yield
+    card_display.use(None)
+
+
+@pytest.fixture(autouse=True)
+def _pin_os_animations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OS 애니메이션 설정 읽기(`motion_preference.system_animations`)를 켬으로 고정한다 (#645).
+
+    고정하지 않으면 애니메이션을 고르지 않은 테스트의 카드가 그 머신의 OS 설정(러너의 접근성 설정 ·
+    gsettings 유무)을 따른다. OS 읽기는 tests/app/logic/test_motion_preference.py가 갈래마다 잰다.
+    """
+    monkeypatch.setattr(motion_preference, "system_animations", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _pin_system_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    """시스템 언어 읽기(`ui_language.system_language`)를 영어로 고정한다 (#649).
+
+    고정하지 않으면 언어를 고르지 않은 테스트의 설정 창이 그 머신의 화면 언어를 보인다. OS 읽기는
+    tests/app/logic/test_ui_language.py가 갈래마다 잰다.
+    """
+    monkeypatch.setattr(ui_language, "system_language", lambda: "en_US")
+
+
+@pytest.fixture(autouse=True)
+def _keep_root_log_level() -> Iterator[None]:
+    """루트 로거 레벨을 테스트 끝에 되돌린다 (#649).
+
+    설정 창 저장 · 초기화가 본 창에서 루트 레벨을 바꾼다 — 되돌리지 않으면 뒤 테스트의 로그 캡처가 앞 테스트의
+    레벨을 잰다.
+    """
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 # ============ 전역 choose_temp_dir 격리 (#192) ============
@@ -188,10 +277,10 @@ def _isolate_real_config(tmp_path, monkeypatch):
 # 타 스위트가 느려지고, tmp_path와 시스템 임시 폴더가 우연히 같은
 # 볼륨이 아닌 CI 환경에서는 판정이 흔들려 임시 폴더 위치가 테스트마다
 # 달라질 수 있다(재현성 상실). #192 기능 자체를 검증하는 테스트
-# (tests/unit/core/test_choose_temp_dir.py)만 이 픽스처를 지역적으로
+# (tests/core/sources/test_choose_temp_dir.py)만 이 픽스처를 지역적으로
 # 되돌려(monkeypatch로 실제 choose_temp_dir를 복원) 실 프로브를 태운다.
 @pytest.fixture(autouse=True)
-def _isolate_choose_temp_dir(monkeypatch):
+def _isolate_choose_temp_dir(monkeypatch) -> None:
     """기본은 임시 폴더를 산출물 폴더에 그대로 두는 기존 동작으로 고정한다."""
 
     def _default_temp_dir(output_path: str) -> str:
@@ -222,7 +311,7 @@ def _isolate_choose_temp_dir(monkeypatch):
 # 건드리지 않는다. autouse 픽스처는 가장 먼저 세워져 가장 나중에 걷히므로,
 # 테스트 자신의 정리(qtbot·파일별 픽스처)가 끝난 뒤의 잔여만 여기로 온다.
 @pytest.fixture(autouse=True)
-def _destroy_top_level_widgets(request, _isolate_real_config):
+def _destroy_top_level_widgets(request, _isolate_real_config) -> Iterator[None]:
     """테스트가 끝나면 살아 있는 최상위 위젯을 닫고 실제로 파괴한 뒤, 하나도 안 남았음을 단언한다."""
     yield
     from PySide6.QtCore import QCoreApplication, QEvent
@@ -244,8 +333,54 @@ def _destroy_top_level_widgets(request, _isolate_real_config):
     # 클수록 오래 걸려 Qt를 쓰지 않는 테스트 수천 건에서 돌리면 전체 시간이 크게 늘어난다
     if "qapp" in request.fixturenames:
         gc.collect()
-    leftover = [f"{type(w).__name__}({w.objectName() or '-'})" for w in QApplication.topLevelWidgets()]
+    leftover = [
+        f"{type(w).__name__}({w.objectName() or '-'})" for w in QApplication.topLevelWidgets()
+    ]
     assert not leftover, f"테스트 뒤 파괴되지 않은 최상위 위젯 {len(leftover)}개: {leftover}"
+
+
+# ============ macOS autorelease pool 비우기 (#674) ============
+# pytest는 테스트 본문과 정리 픽스처를 Cocoa 이벤트 처리 밖(메인 스레드)에서 부른다. 그 자리에서 Qt가
+# 창을 파괴할 때 생기는 autorelease는 메인 스레드의 암묵 autorelease pool에 쌓이고, 이 pool은 프로세스가
+# 끝날 때까지 비워지지 않는다 — 파괴한 창의 NSWindow가 해제되지 않고 테스트마다 쌓인다.
+# processEvents · qWait로는 줄지 않는다(Qt 이벤트 디스패처의 pool은 이벤트 처리 한 바퀴 안의 것만 비운다).
+# 테스트 하나(setup · call · teardown)를 pool 하나로 감싸 정리 픽스처까지 끝난 뒤 비운다.
+# macOS가 아니면 아무것도 하지 않는다 — libobjc도 열지 않는다
+LIBOBJC_PATH = "/usr/lib/libobjc.A.dylib"  # macOS Objective-C 런타임
+_OBJC: ctypes.CDLL | None = None  # 연 libobjc — macOS에서 처음 쓸 때 연다
+
+
+def _autorelease_pool() -> tuple[Callable[[], int], Callable[[int], None]] | None:
+    """autorelease pool을 여는 함수와 비우는 함수를 돌려준다. macOS가 아니면 None이다."""
+    global _OBJC
+    if sys.platform != "darwin":
+        return None
+    if _OBJC is None:
+        objc = ctypes.CDLL(LIBOBJC_PATH)
+        objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPush.argtypes = []
+        objc.objc_autoreleasePoolPop.restype = None
+        objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+        _OBJC = objc
+    return _OBJC.objc_autoreleasePoolPush, _OBJC.objc_autoreleasePoolPop
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Generator:
+    """macOS에서 테스트 하나(setup · call · teardown)를 autorelease pool 하나로 감싼다(#674).
+
+    pool은 정리 픽스처(`_destroy_top_level_widgets`)까지 끝난 뒤 비운다. 그래야 정리 픽스처가
+    파괴한 창의 NSWindow가 그 테스트 안에서 해제된다. macOS가 아니면 그대로 넘긴다.
+    """
+    pool_functions = _autorelease_pool()
+    if pool_functions is None:
+        return (yield)
+    push, pop = pool_functions
+    pool = push()
+    try:
+        return (yield)
+    finally:
+        pop(pool)
 
 
 # ============ 실패 GUI 테스트 스크린샷 (#154) ============
@@ -278,7 +413,9 @@ def _capture_screenshots(nodeid: str, outcome: str) -> list[str]:
 
 
 @pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):
+def pytest_runtest_makereport(
+    item, call
+) -> Generator[None, pluggy.Result[pytest.TestReport], None]:
     outcome = yield
     rep = outcome.get_result()
     if rep.when != "call":

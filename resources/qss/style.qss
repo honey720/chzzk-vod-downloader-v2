@@ -58,32 +58,31 @@ QToolTip {
 
 /* ---------- 상·하단 패널 ---------- */
 
-/* 안쪽 여백은 QSS padding이 아니라 레이아웃 마진(theme.METRICS["framePadding"],
- * application/mainWindow.py::setupDynamicUi가 런타임에 건다)이 준다 —
- * 상단·카드·하단의 좌측 정렬선이 같은 토큰 하나로 관통하게 하기 위해서다. */
-QFrame#headerFrame,
+/* 바는 창 끝까지 — 모서리 없이, 목록 쪽 한 줄만 경계선(#536 — 설계 §11.1, 프로토 11b .bar · .hdr · .foot). 헤더바 아래 ·
+ * 하단바 위 선은 카드 행 사이 구분선과 같은 선이다(설계 §13, #611). 바 면(@barBg)은 카드 면에서 한 단계 다른 면이다
+ * (#611 176i).
+ * 안쪽 여백은 QSS padding이 아니라 레이아웃 마진(theme.METRICS["outerMargin"] · ["barPadY"],
+ * app/views/mainWindow.py::_applyLayoutMetrics가 런타임에 건다)이 준다 — 바 안 내용 끝과
+ * 카드 바깥 끝이 같은 두 선에 놓이게 하기 위해서다. */
+QFrame#headerFrame {
+    background-color: @barBg;
+    border: none;
+    border-bottom: 1px solid @border;
+    border-radius: 0px;
+}
+
 QFrame#infoFrame {
-    background-color: @surface;
-    border: 1px solid @border;
-    border-radius: @frameRadius;
+    background-color: @barBg;
+    border: none;
+    border-top: 1px solid @border;
+    border-radius: 0px;
 }
 
-/* 조회 상태 메시지 — 성공·실패를 색으로 구분한다(#244 상단 재설계).
- * `status` 동적 속성은 application/mainWindow.py::_setLinkStatus가 건다. */
-QLabel#linkStatusLabel {
+/* 하단바 모니터링 · 실행 결과(#504 — 셸 S2). 보조 글이라 카드의 메타 글과 같은 크기 · 색이다.
+ * 라벨은 app/widgets/footer_bar.py가 만든다. */
+QLabel#footerMonitor,
+QLabel#footerResult {
     font-size: @fontSizeMeta;
-    color: @textMuted;
-}
-
-QLabel#linkStatusLabel[status="ok"] {
-    color: @stateFinished;
-}
-
-QLabel#linkStatusLabel[status="error"] {
-    color: @stateFailed;
-}
-
-QLabel#downloadCountLabel {
     color: @textMuted;
 }
 
@@ -112,35 +111,24 @@ QLabel#thumbnailLabel {
     font-size: @fontSizeMeta;
 }
 
-/* ---- 카드 글자 위계(#244 재설계) — 위에서 아래로 무게가 내려간다 ----
- * 제목(크고 밝음) > 채널명(작고 굵음) > 상태(작음·상태색) >
- * 종류·크기(작음·muted) > 경로(가장 작음·muted).
- * 값은 전부 theme.py FONTS 토큰 — 숫자만 바꾸면 앱 전체가 따라온다. */
+/* ---- 카드 글자(#550 — 설계 §11.4 「크기 둘 14 · 12」) ----
+ * 제목만 14 굵게, 나머지(채널명 · 날짜 · 상태 · 저장 위치 · 정보)는 12. 채널명 · 날짜 · 저장 위치 ·
+ * 정보는 회색, 상태 글은 상태색. 값은 전부 theme.py 토큰이다. */
 
-#titleLabel,
-#titleEdit {
+#titleLabel {
     font-size: @fontSizeTitle;
+    font-weight: 700;
     color: @text;
 }
 
-/* 제목은 클릭하면 편집된다(파일명이 된다) — 호버에서 편집 가능하다는
- * 힌트를 준다(#245). 편집은 **대기 상태에서만** 성립하므로(받기 시작하면
- * 이미 그 이름으로 쓰고 있다) 힌트도 대기에서만 — `editable`은
- * content/widget.py::applyStateStyle이 상태에 맞춰 심는다. 대기가 아닌데
- * 강조가 뜨면 클릭이 안 되는 것을 된다고 말하는 셈이다(#244 3행 정리).
- * 커서(IBeam↔화살표)도 같은 곳이 건다. */
-#titleLabel[editable="true"]:hover {
-    color: @accent;
+#channelNameLabel,
+#dateLabel,
+#directoryLabel {
+    font-size: @fontSizeMeta;
+    color: @textMuted;
 }
 
-#channelNameLabel {
-    font-size: @fontSizeChannel;
-    font-weight: @channelWeight;
-    color: @text;
-}
-
-/* 3행 상태 슬롯 텍스트(#245) — 진행 %·속도·남은시간 / ✓ 완료 / ✕ 사유.
- * `state` 동적 속성은 content/widget.py::applyStateStyle이 건다
+/* 3줄 상태 글(#245 · #550) — `state` 동적 속성은 app/widgets/widget.py::applyStateStyle이 건다
  * (진행바와 같은 패턴). */
 #statusLabel {
     font-size: @fontSizeMeta;
@@ -158,41 +146,70 @@ QLabel#thumbnailLabel {
     color: @textMuted;
 }
 
-/* 대기 카드에서는 이 자리(재생 시간 · 파일 크기 · 구간 요약)를 누르면 구간 편집 창이
- * 열린다(#309). 제목과 같은 규칙이다 — 누를 수 있을 때만 호버에서 알린다. `editable`은
- * app/widgets/widget.py::_applySectionHint가 상태에 맞춰 심는다. */
-#fileSizeLabel[editable="true"]:hover {
-    color: @accent;
-}
-
-#directoryLabel,
-#directoryEdit {
-    font-size: @fontSizePath;
-    color: @textMuted;
-}
-
-/* 경로 글자는 대기 카드에서만 누를 수 있다(저장 폴더 바꾸기) — 구간 요약 · 제목과 같은
- * 규칙으로 그때만 호버에서 알린다(#309). `editable`은 app/widgets/widget.py::
- * _applyEditability가 상태에 맞춰 심는다. */
-#directoryLabel[editable="true"]:hover {
-    color: @accent;
-}
-
-/* 카드 테두리 — 항상 중립색이다(#244). 상태는 상태 아이콘·상태 텍스트·
- * (진행분이 있을 때 — 진행·일시정지 — 보이는) 하단 진행바가 알린다 — 카드 프레임 자체는
- * state 동적 속성을 안 본다.
+/* 카드 행 — 띠 목록(설계 §13, #611): 테두리 · 모서리 없이 아래 구분선 하나(@border, 행 사이 선). 구분선은 항상
+ * 중립색이다(#244) — 상태는 상태 아이콘 · 상태 글 · (진행분이 있을 때) 하단 진행바가 알린다.
  *
- * padding은 QSS가 아니라 카드 내부 레이아웃 마진(theme.METRICS["cardPadding"])
- * 이 준다 — 하단 진행바가 카드 가장자리에 딱 붙어야 해서(padding이 있으면
- * 바가 테두리에서 떨어진다) 프레임 자체는 0으로 둔다. 가로 0 규칙(#227
- * PR #234의 3-OS 폭 회귀)은 tests/unit/test_widget_theme.py::
- * TestCardInnerWidthIsUnchanged가 새 기준으로 계속 고정한다. */
+ * padding은 QSS가 아니라 카드 내부 레이아웃 마진(theme.METRICS["cardPadding"] · ["cardPadY"])이 준다 — 하단
+ * 진행바가 행 아래끝에 딱 붙어야 해서 프레임 자체는 0으로 둔다. */
 #contentFrame {
     background-color: @cardBg;
-    border: 1px solid @border;
-    border-radius: @cardRadius;
+    border: none;
+    border-bottom: 1px solid @border;
+    border-radius: 0px;
     padding: 0px;
 }
+
+/* 카드 호버 — 바탕 반 단계(#550 · #611 176q). `hover`는 app/widgets/widget.py::setHovered가 심는다 — QSS
+ * :hover는 목록이 바뀐 뒤 포인터 밑 카드를 다시 맞출 수 없다(app/widgets/view.py::_rehover) */
+#contentFrame[hover="true"] {
+    background-color: @cardHoverBg;
+}
+
+/* 완료 · 실패 카드 전체 색조(#554 — 설계 §12.1 카드 배치 · §8의 6). 색은 theme.py가 상태 색의 색상 ·
+ * ΔE00 목표로 셈한다. `tint`는 app/widgets/widget.py::applyStateStyle이 심는다. 호버면 그 색조에서 반 단계 */
+#contentFrame[tint="finished"] {
+    background-color: @cardTintFinished;
+}
+
+#contentFrame[tint="finished"][hover="true"] {
+    background-color: @cardTintFinishedHover;
+}
+
+#contentFrame[tint="failed"] {
+    background-color: @cardTintFailed;
+}
+
+#contentFrame[tint="failed"][hover="true"] {
+    background-color: @cardTintFailedHover;
+}
+
+/* 고른 행(선택 모드, #611 — 설계 §13): 카드 면(색조 카드면 색조 면)에서 한 단계인 중립 선택 면 — 강조색을
+ * 섞지 않는다(Windows 11 목록 방식, #611 176q). 고름+호버도 선택 면 그대로다. 왼쪽 강조색 띠는 카드 면이
+ * 그린다. `picked`는 app/widgets/contentItemWidget.py::CardFace.setSelected가 심는다. 속성 수가 같은 호버 ·
+ * 색조 규칙보다 뒤에 두어 이기게 하고, 색조 카드는 속성 둘 규칙으로 중립 선택 규칙을 이긴다 */
+#contentFrame[picked="true"] {
+    background-color: @cardSelectedBg;
+}
+
+#contentFrame[tint="finished"][picked="true"] {
+    background-color: @cardTintFinishedSelected;
+}
+
+#contentFrame[tint="failed"][picked="true"] {
+    background-color: @cardTintFailedSelected;
+}
+
+/* 색조 위 상태 글 — 같은 색상의 밝기만 옮겨 4.5를 지키는 색(theme.py `…OnTint`) */
+#contentFrame[tint="finished"] #statusLabel[state="finished"] {
+    color: @stateFinishedOnTint;
+}
+
+#contentFrame[tint="failed"] #statusLabel[state="failed"] {
+    color: @stateFailedOnTint;
+}
+
+/* 카드의 키보드 초점은 카드 안에 그리지 않는다(#561) — 목록이 카드 바깥에 focus ring 하나를 그린다
+ * (app/widgets/focus_ring.py). 카드 테두리는 초점과 무관하게 평소 색 그대로다 */
 
 /* 카드 조작 아이콘(일시정지·재개·재시도·폴더·삭제)의 도형 색은 QSS가 아니라
  * content/icons.py::IconButton이 theme.py 토큰(textMuted / 호버 text·
@@ -202,12 +219,32 @@ QLabel#thumbnailLabel {
 
 /* ---------- 버튼 ---------- */
 
+/* outline: none — Tab 키로 초점이 오면 Fusion이 글 둘레에 자기 초점 사각형(면 + 테두리)을 따로 그린다. 앱의
+ * 키보드 초점 표시는 버튼마다 따로 있다(강조색 테두리 · 그리기 코드). 끄지 않으면 그 안에 작은 상자가 하나 더 보인다.
+ * 바 · 대화상자 · 선택 줄의 모든 버튼이 이 규칙을 받는다 */
 QPushButton {
     background-color: @surfaceAlt;
     color: @text;
     border: 1px solid @border;
     border-radius: @radius;
-    padding: 6px 14px;
+    padding: 6px @buttonPadX;
+    outline: none;
+}
+
+/* 메뉴바 「VOD 다운」 — 오른쪽 안쪽 여백에 상태 버블 자리를 늘 잡아 둔다(#523, 설계 §2). 버블이 숨어도
+ * 버튼 폭이 그대로라 메뉴바가 움직이지 않는다. 버블 · 깜빡이는 테두리는 버튼 위에 얹는 자식 위젯이 그린다
+ * (app/widgets/menu_button.py) */
+QPushButton#menuDownloadButton {
+    padding-right: @menuButtonPadRight;
+}
+
+/* 메뉴바 메뉴 버튼 모양(#529 — 설계 §11.3 · §11.7): 바 컨트롤 높이(@barControl)는 코드가 건다
+ * (mainWindow._applyLayoutMetrics), 모서리는 컨트롤 반경. 위아래 여백은 0으로 두고 글을 높이 가운데에 둔다.
+ * 호버 면 · 초점 테두리는 S3-3 */
+QPushButton[role="menu"] {
+    border-radius: @controlRadius;
+    padding-top: 0px;
+    padding-bottom: 0px;
 }
 
 QPushButton:hover {
@@ -226,40 +263,47 @@ QPushButton:disabled {
     border-color: @border;
 }
 
-/* 주 동작 — 다운로드 */
-QPushButton#downloadButton {
+/* 주 동작 — 다운로드 · 카드 편집 창 저장(role=primary, #545) */
+QPushButton#downloadButton,
+QPushButton[role="primary"] {
     background-color: @accent;
     color: @onAccent;
     border-color: @accent;
 }
 
-QPushButton#downloadButton:hover {
+QPushButton#downloadButton:hover,
+QPushButton[role="primary"]:hover {
     background-color: @accentHover;
     border-color: @accentHover;
 }
 
-QPushButton#downloadButton:pressed {
+QPushButton#downloadButton:pressed,
+QPushButton[role="primary"]:pressed {
     background-color: @accentPressed;
     border-color: @accentPressed;
 }
 
-QPushButton#downloadButton:disabled {
-    background-color: @surface;
+/* 꺼진 주 동작 — 면 surfaceAlt · 글 textDisabled, 테두리 없음(투명 — 자리만). 테두리는 입력 칸만 그린다(#611 —
+ * 오너 실기 2026-11-15: 꺼진 ▶은 테두리가 있고 꺼진 ■은 없었다) */
+QPushButton#downloadButton:disabled,
+QPushButton[role="primary"]:disabled {
+    background-color: @surfaceAlt;
     color: @textDisabled;
-    border-color: @border;
+    border-color: transparent;
 }
 
-/* 아이콘 버튼(조작·삭제) — iconSize 정사각 고정이라 여백을 0으로 되돌려야
- * 도형이 안 잘린다. `role`은 ui/contentItemWidget.py가 동적 속성으로 심는다. */
+/* 아이콘 버튼(조작·삭제) — cardButton 정사각 고정이라 여백을 0으로 되돌려야
+ * 도형이 안 잘린다. `role`은 app/widgets/contentItemWidget.py가 동적 속성으로 심는다. */
 QPushButton[role="icon"] {
     padding: 0px;
     background-color: transparent;
     border-color: transparent;
 }
 
+/* 호버는 면만 — 테두리는 투명 그대로(바 버튼 규칙과 같다, #611) */
 QPushButton[role="icon"]:hover {
     background-color: @surfaceHover;
-    border-color: @borderStrong;
+    border-color: transparent;
 }
 
 QPushButton[role="icon"]:pressed {
@@ -274,89 +318,433 @@ QPushButton[role="icon"][interactive="false"]:pressed {
     border-color: transparent;
 }
 
-/* 해상도(#244 재설계) — 선택된 것만 채워진 pill, 나머지는 배경·테두리
- * 없는 muted 텍스트다(전부 외곽선 pill이던 이전 모습은 줄 전체가
- * 버튼 무더기로 보였다). `role`·`selected`·`caret`는 content/pill.py가 심는다.
- * 평소엔 선택 pill 하나만 `[1080p ▾]`로 접혀 있고 누르면 그 자리에서
- * 펼쳐진다(#244 3행 정리 — content/widget.py::setExpanded).
- * 선택 = `[selected="true"]` (이전의 `:disabled`는 접힌 pill을 누를 수
- * 없게 하므로 폐기 — 선택 pill도 활성이다). */
-QPushButton[role="resolution"] {
-    padding: 0px 8px;
-    border: none;
-    background-color: transparent;
-    border-radius: @pillRadius;
-    color: @textMuted;
+/* 칩(#495 — 설정 창 탭 줄). 면 · 테두리 · 상태는 아래 셸 바 절(#536)이 칠한다 — 고른 칩 = 바 면,
+ * 나머지 = 면 · 테두리 없는 글. `role`은 app/views/dialog.py가 심는다. */
+QPushButton[role="filter"] {
+    padding: 2px 10px;
     font-size: @fontSizeMeta;
-    /* 본 글자는 왼쪽에 붙인다 — 보조 글자("60fps")가 있으면 그 오른쪽에
-     * content/pill.py::paintEvent가 그린다(#318). 보조 글자가 없는 pill은 폭이
-     * 글자에 딱 맞아 가운데 정렬과 같은 자리다. */
-    text-align: left;
-}
-
-/* 접힘 표시(▾) 자리 — 8(가장자리) + 8(도형) + 4(글자와의 간격). 도형은
- * content/pill.py::paintEvent가 이 padding 안에 그린다. */
-QPushButton[role="resolution"][caret="true"] {
-    padding-right: 20px;
-}
-
-QPushButton[role="resolution"]:hover {
-    color: @text;
-    background-color: @surfaceHover;
-}
-
-QPushButton[role="resolution"][selected="true"] {
-    background-color: @accent;
-    color: @onAccent;
-}
-
-/* 부차 조작(완료된 VOD 삭제 등) — 주요 버튼과 같은 무게로 두지 않는다
- * (#244 하단 재설계). 평소엔 테두리 없는 muted 텍스트, 호버에서만 살아난다. */
-QPushButton[role="subtle"] {
-    background-color: transparent;
-    border: none;
     color: @textMuted;
-    font-size: @fontSizeMeta;
-    padding: 4px 8px;
 }
 
-QPushButton[role="subtle"]:hover {
-    color: @text;
-    background-color: @surfaceHover;
-    border-radius: @radius;
+/* ---------- 대화상자 버튼 (#622 — Windows 11 표준 대화상자 버튼) ----------
+ * 설정 · 편집 · 구간 · 확인 창 안의 버튼. 보조 버튼은 면 dialogButton(두 테마 모두 입력 칸 면 — 창 바탕보다
+ * 밝다, app/theme.py) + 옅은 1px 테두리(border), 호버 · 눌림은 테두리를 그대로 두고 면만 한 단계씩
+ * (dialogButtonHover · dialogButtonPressed). 주 동작(role="primary")은 위
+ * 강조색 채움 규칙 그대로다 — 속성 선택자가 더 구체적이라 아래 규칙이 덮지 않는다. 본 창 바 버튼 · 카드 버튼은
+ * 대화상자 밖이라 이 절과 무관하다.
+ * 키보드로 받은 초점에만 강조색 테두리를 그린다 — `keyFocus`는 app/widgets/focus_ring.py::KeyFocusMarker가 창마다
+ * 버튼에 심는다("true"일 때만 그린다). 강조색 채움 버튼은 채움과 3.0 이상인 focusOnAccent(본 창 ▶와 같다) */
+QDialog QPushButton {
+    background-color: @dialogButton;
+    border-color: @border;
 }
 
-QPushButton[role="subtle"]:disabled {
+QDialog QPushButton:hover {
+    background-color: @dialogButtonHover;
+    border-color: @border;
+}
+
+QDialog QPushButton:pressed {
+    background-color: @dialogButtonPressed;
+    border-color: @border;
+}
+
+/* 꺼짐은 기본 버튼 규칙과 같게 — 위 호버 규칙보다 뒤에 두어 꺼진 버튼이 호버 면을 받지 않는다 */
+QDialog QPushButton:disabled {
+    background-color: @surface;
+    border-color: @border;
+}
+
+QDialog QPushButton[keyFocus="true"]:focus {
+    border-color: @accent;
+}
+
+QDialog QPushButton[role="primary"][keyFocus="true"]:focus {
+    border-color: @focusOnAccent;
+}
+
+/* ---------- 설정 창 행 규칙 (#673) ----------
+ * 탭 쪽 안 배치는 app/views/dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
+ * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 · 선 없음), 묶음 띠(창 왼쪽 끝 ~ 오른쪽 끝 · 모서리 없음 · 카드 면 ·
+ * 위아래 1px 선), 꺼진 옵션명. 행 사이 구분선 · 머리글 아랫줄은 없다 — 묶음 경계는 띠와 머리글 위 여백 24(코드)다.
+ * 컨트롤 모서리는 6(controlRadius) — 선택 칸 · 입력 칸 · 즐겨찾기 목록 · 탭 쪽 버튼 · 이 창 대화상자 버튼. 높이 32는
+ * 코드가 건다. 위아래 안쪽 여백 0은 고정 높이 안에서 글이 잘리지 않게 한다. 행마다 바뀌는 면은 없다 — 호버 · 초점은 컨트롤 자신이
+ * 낸다(체크박스 상자는 app/theme.py 앱 스타일). 확인 창 · 별칭 입력 창은 이 창의 자식이지만 탭 쪽 · 이 창 버튼 상자
+ * 밖이라 이 절이 닿지 않는다. 창 바탕(@settingsBg)도 이 창 하나에만 건다 — 확인 창 · 별칭 입력 창은 @windowBg 그대로 */
+QDialog#SettingDialog {
+    background-color: @settingsBg;
+}
+
+/* 탭 쪽 스크롤 영역(#676) — 창 바탕색을 칠하고 그 안의 쪽은 그대로 비춘다 */
+QStackedWidget#settingsPages QScrollArea {
+    background-color: @settingsBg;
+    border: none;
+}
+
+QStackedWidget#settingsPages QScrollArea > QWidget > QWidget {
     background-color: transparent;
+}
+
+QStackedWidget#settingsPages QLabel#settingsGroupHeader {
+    background-color: transparent;
+    color: @text;
+    font-size: @fontSizeGroupHeader;
+    font-weight: bold;
+    border: none;
+    padding: 0px;
+}
+
+QStackedWidget#settingsPages QFrame#settingsBand {
+    background-color: @cardBg;
+    border: none;
+    border-top: 1px solid @border;
+    border-bottom: 1px solid @border;
+    border-radius: 0px;
+}
+
+/* 체크박스가 꺼지면 옵션명도 흐리게 — 전역 QWidget 글 색 규칙이 꺼진 라벨에도 text를 칠하므로 따로 되살린다 */
+QStackedWidget#settingsPages QLabel[role="optionName"]:disabled {
     color: @textDisabled;
 }
 
-/* ---------- 입력창 ---------- */
+QStackedWidget#settingsPages QComboBox,
+QStackedWidget#settingsPages QLineEdit,
+QStackedWidget#settingsPages QFrame#favoriteList {
+    border-radius: @controlRadius;
+}
+
+QStackedWidget#settingsPages QComboBox {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+QStackedWidget#settingsPages QPushButton,
+QDialog#SettingDialog > QDialogButtonBox QPushButton {
+    border-radius: @controlRadius;
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+/* 파일명 템플릿 넣기 칩 · 미리 보기(#648) — 칩 셋이 한 줄에 들도록 글과 좌우 여백을 줄인다 */
+QStackedWidget#settingsPages QPushButton[role="insert"] {
+    font-size: @fontSizeMeta;
+    padding: 0px 8px;
+}
+
+/* 딸린 줄의 흐린 글 — 파일명 미리 보기 · 언어 다시 시작 안내(#649) */
+QStackedWidget#settingsPages QLabel#fileNamePreview,
+QStackedWidget#settingsPages QLabel#languageNote {
+    color: @textMuted;
+    font-size: @fontSizeMeta;
+}
+
+/* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
+ * 메뉴바 · 헤더바 · 하단바 안의 컨트롤만 — 설정 창 · 편집 창은 설정 메뉴 단계에서 맞춘다.
+ * 높이(@barControl)는 코드가 건다(mainWindow._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.
+ * 누르면 바로 일이 일어나는 버튼(동작 버튼)은 한 규칙(설계 §13, #611): 평소 면 · 테두리 없음, 호버 = 면 barHover,
+ * 눌림 = 면 barPressed(호버 면과 고른 면 사이, 176v), 고른 칩 · 켠 선택 버튼 = 면 barSelected(호버는 이 면에서 바 면 쪽으로 반 단계, 176v), 고른 메뉴 = 면 surfaceAlt
+ * (테두리 없음), 키보드 초점 = 테두리 강조색.
+ * 테두리가 늘 보이는 것은 입력 칸 — URL 입력창과 값을 고르는 펼침 버튼(입력 칸 절)뿐이다. 주 동작(▶ · ‖ — 다운로드
+ * 버튼)은 강조색 채움 그대로다.
+ * 초점은 키보드로만 받는다(초점 정책 Tab — 마우스로 누른 뒤 테두리가 남지 않는다). */
+QFrame#appMenuBar QPushButton,
+QFrame#headerFrame QPushButton,
+QFrame#headerFrame QToolButton,
+QFrame#headerFrame QLineEdit,
+QFrame#headerFrame QComboBox,
+QFrame#infoFrame QPushButton,
+QFrame#settingsTabs QPushButton {
+    border-radius: @controlRadius;
+}
+
+/* 바 버튼 평소 · 호버 · 눌림 · 꺼짐(#611) — 투명 테두리 1px는 자리만 잡는다(focus ring 테두리가 켜져도 크기가 같다) */
+QFrame#appMenuBar QPushButton,
+QFrame#headerFrame QPushButton,
+QFrame#infoFrame QPushButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+}
+
+QFrame#appMenuBar QPushButton:hover,
+QFrame#headerFrame QPushButton:hover,
+QFrame#infoFrame QPushButton:hover {
+    background-color: @barHover;
+    border-color: transparent;
+}
+
+QFrame#appMenuBar QPushButton:pressed,
+QFrame#headerFrame QPushButton:pressed,
+QFrame#infoFrame QPushButton:pressed {
+    background-color: @barPressed;
+    border-color: transparent;
+}
+
+QFrame#appMenuBar QPushButton:disabled,
+QFrame#headerFrame QPushButton:disabled,
+QFrame#infoFrame QPushButton:disabled {
+    background-color: transparent;
+    border-color: transparent;
+}
+
+/* 주 동작(▶ · ‖) — 강조색 채움 그대로(위 바 버튼 규칙보다 구체적으로 다시 건다) */
+QFrame#infoFrame QPushButton#downloadButton {
+    background-color: @accent;
+    border-color: @accent;
+}
+
+QFrame#infoFrame QPushButton#downloadButton:hover {
+    background-color: @accentHover;
+    border-color: @accentHover;
+}
+
+QFrame#infoFrame QPushButton#downloadButton:pressed {
+    background-color: @accentPressed;
+    border-color: @accentPressed;
+}
+
+QFrame#infoFrame QPushButton#downloadButton:disabled {
+    background-color: @surfaceAlt;
+    border-color: transparent;
+}
+
+/* 선택 버튼(#561) — 선택 모드 안에서는 켠 모양(면 barSelected, 테두리 없음 — #611 · 176t). 도형은 IconButton이 그린다 */
+/* outline: none — 칩과 같은 까닭으로 Fusion의 초점 사각형을 끈다(#651) */
+QFrame#headerFrame QPushButton#selectButton {
+    padding: 0px;
+    outline: none;
+}
+
+QFrame#headerFrame QPushButton#selectButton[on="true"] {
+    background-color: @barSelected;
+    border-color: transparent;
+}
+
+/* 켠 선택 버튼의 키보드 초점도 고른 칩과 같은 꼴 — 가장자리 1px 강조색 테두리 하나(#651). 위 켠 규칙이 테두리를
+ * 끄므로 더 구체적으로 되살린다. 마우스 초점은 아래 [keyFocus="false"] 규칙이 끈다 */
+QFrame#headerFrame QPushButton#selectButton[on="true"]:focus {
+    border-color: @accent;
+}
+
+/* 선택 줄(#561 — 설계 §12.1 「선택 모드」): 면 · 테두리는 SelectBar가 그린다(말풍선과 같은 떠 있는 면). 안 버튼은
+ * 평소 면 · 테두리 없음, 호버 · 누름만 면(테두리 안쪽 2px 들여 — 자리는 그대로). 지우기는 포인터가 오면 실패 색 면 */
+QWidget#selectBar QLabel#selectCount {
+    color: @text;
+    font-size: @fontSizeMeta;
+    padding: 0px 2px;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: @controlRadius;
+    margin: 2px;
+    padding: 0px;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"]:hover {
+    background-color: @barHover;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"]:pressed {
+    background-color: @barPressed;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"][danger="true"]:hover,
+QWidget#selectBar QPushButton[role="selectIcon"][danger="true"]:pressed {
+    background-color: @stateFailed;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"]:disabled {
+    background-color: transparent;
+}
+
+QWidget#selectBar QPushButton[role="selectIcon"]:focus {
+    border-color: @accent;
+}
+
+QWidget#selectBar QPushButton#selectCheck {
+    background: transparent;
+    border: none;
+}
+
+/* 메뉴바(#536 — 설계 §12.1 「셸 모양은 프로토대로」, 프로토 11b · 11k): 바 면만 — 아래 경계선은 두지 않는다. 메뉴바와
+ * 헤더바는 같은 바 면 한 덩어리이고, 바 ↔ 목록 경계는 헤더바 아래 선 하나다(설계 §13, #611).
+ * 메뉴 탭은 밑줄 탭(#611 — 176d 그림 ③): 면은 어느 상태에도 없다. 고른 탭 = 글 text · 굵게(속성 on — :checked
+ * 글꼴은 크기 힌트에 들지 않는다) + 아래 강조색 밑줄, 고르지 않은 탭 = 흐린 글, 호버 · 눌림 = 글 text. 밑줄과
+ * 키보드 초점 상자(밑줄과 겹치지 않는 글 둘레)는 app/widgets/menu_button.py::MenuButton.paintEvent가 그린다 —
+ * QSS 테두리는 네 변이 한 색이라 밑줄과 초점을 가를 수 없다. 투명 테두리 1px는 늘 둔다(버블 자리 계산이 센다) */
+QFrame#appMenuBar {
+    background-color: @barBg;
+    border: none;
+    border-radius: 0px;
+}
+
+QFrame#appMenuBar QPushButton[role="menu"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    color: @textMuted;
+    padding-left: @menuTabPadX;
+}
+
+QFrame#appMenuBar QPushButton[role="menu"][on="true"] {
+    font-weight: bold;
+}
+
+QFrame#appMenuBar QPushButton[role="menu"]:checked,
+QFrame#appMenuBar QPushButton[role="menu"]:hover,
+QFrame#appMenuBar QPushButton[role="menu"]:pressed {
+    background-color: transparent;
+    border-color: transparent;
+    color: @text;
+}
+
+/* 초점 상자는 그리기 코드가 맡는다 — 아래 공용 초점 규칙(테두리 강조색)을 탭에서는 끈다 */
+QFrame#appMenuBar QPushButton[role="menu"]:focus {
+    border-color: transparent;
+}
+
+/* 설정 창 탭 줄 칩(#536 · #611 · #644 — 설계 §13 · §12.1): 고른 칩 = 면 barSelected만(테두리 없음, 강조색 채움
+ * 아님 — 채운 강조 버튼은 다운로드 하나 · 바 면에서 두 단계라 호버보다 진하고 포인터를 올려도 그대로 — 176t), 나머지 =
+ * 면 · 테두리 없는 글(투명 테두리 1px로 자리만). 호버 · 눌림 동안(176l)과 고른 동안(176u)은 text.
+ * 헤더바 상태 필터는 칩이 아니라 선택 칸이다(#710 — 아래 「닫힌 선택 칸」) */
+/* outline: none — Tab 키로 초점이 오면 Fusion이 글 둘레에 자기 초점 사각형(면 + 테두리)을 따로 그린다. 끄지 않으면
+ * 가장자리 focus ring 안에 작은 상자가 하나 더 보인다(#651) */
+QFrame#settingsTabs QPushButton[role="filter"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    outline: none;
+}
+
+QFrame#settingsTabs QPushButton[role="filter"]:checked {
+    background-color: @barSelected;
+    border-color: transparent;
+    color: @text;
+}
+
+QFrame#settingsTabs QPushButton[role="filter"]:hover {
+    background-color: @barHover;
+    border-color: transparent;
+    color: @text;
+}
+
+QFrame#settingsTabs QPushButton[role="filter"]:pressed {
+    background-color: @barPressed;
+    border-color: transparent;
+}
+
+/* 고른 칩은 포인터를 올려도 고른 면 그대로다 — 호버 규칙 뒤에 둔다(176t) */
+QFrame#settingsTabs QPushButton[role="filter"]:checked:hover {
+    background-color: @barSelected;
+}
+
+/* 키보드 초점은 고른 칩 · 안 고른 칩 모두 칩 가장자리 1px 강조색 테두리 하나다 — 면 · 크기 · 모서리는 그대로이고
+ * 간격 · 두 겹이 없다(#651). 테두리 바깥은 바 면(barBg)이라 강조색이 고른 면 위에서도 보인다. 고른 칩 규칙보다
+ * 뒤에 두어 초점이 앞선다. 마우스 초점은 아래 [keyFocus="false"] 규칙이 끈다 */
+QFrame#settingsTabs QPushButton[role="filter"]:focus {
+    border-color: @accent;
+}
+
+QFrame#appMenuBar QPushButton:focus,
+QFrame#headerFrame QPushButton:focus,
+QFrame#headerFrame QToolButton:focus,
+QFrame#infoFrame QPushButton:focus {
+    border-color: @accent;
+}
+
+/* 강조색 채움 버튼(▶) 위 초점 — 채움 · 바 면 모두와 3.0 이상인 초점 테두리(@focusOnAccent) */
+QFrame#infoFrame QPushButton#downloadButton:focus {
+    border-color: @focusOnAccent;
+}
+
+/* 마우스로 받은 초점에는 강조색 테두리가 없다(#611 176h · 176i). `keyFocus`는 app/widgets/focus_ring.py::KeyFocusMarker가
+ * 바 컨트롤(메뉴바 · 헤더바 · 하단바)에 심는다("false" = 마우스 · 그 밖). 위 초점 규칙보다 구체적으로 평소 테두리로
+ * 되돌린다 — 버튼은 테두리 없음(면으로 모양), 펼침 칸은 입력 칸 테두리(호버 · 눌림은 입력 칸 규칙 그대로). 메뉴 탭의
+ * 초점 상자는 그리기 코드가 같은 속성을 읽는다 */
+QFrame#appMenuBar QPushButton[keyFocus="false"]:focus,
+QFrame#headerFrame QPushButton[keyFocus="false"]:focus,
+QFrame#infoFrame QPushButton[keyFocus="false"]:focus,
+QFrame#headerFrame QPushButton#selectButton[on="true"][keyFocus="false"]:focus,
+QFrame#infoFrame QPushButton#downloadButton[keyFocus="false"]:focus,
+QFrame#settingsTabs QPushButton[keyFocus="false"]:focus {
+    border-color: transparent;
+}
+
+QFrame#headerFrame QToolButton[role="drop"][keyFocus="false"]:focus {
+    border-color: @fieldEdge;
+}
+
+QFrame#headerFrame QToolButton[role="drop"][keyFocus="false"]:focus:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QFrame#headerFrame QToolButton[role="drop"][keyFocus="false"]:focus:pressed,
+QFrame#headerFrame QToolButton[role="drop"][keyFocus="false"]:focus:open {
+    border-color: @accent;
+}
+
+/* ---------- 입력 칸 — 값을 쓰는 칸 · 값을 고르는 칸 (#611 — 설계 §13) ----------
+ * 입력창(QLineEdit)과 펼침 버튼(role="drop" — 저장 위치 · 정렬, 저장 위치 아이콘 모양 포함)은 한
+ * 모양이다: 면 surfaceAlt · 테두리 네 변 같은 1px · 모서리 radius(바 안에서는 controlRadius — 셸 바 절). 펼침
+ * 버튼은 바탕 · 테두리만 여기서 칠하고 도형 · 글 · ⌄는 app/widgets/header_controls.py::DropButton.paintEvent가
+ * 그린다. 설정 단계의 공용 선택 칸도 이 규칙을 쓴다.
+ * 상태(#611 176h — 176g의 「아래 변만 진하게 · 초점 아래 2px」를 바꿈): 평소 = 네 변 fieldEdge, 호버 = 네 변 두 단계
+ * 진하게(fieldEdgeHover, #611 176s), 초점 · 펼친 동안 · 눌림 = 네 변 강조색 1px(호버보다 뒤에 두어 초점이 앞선다 — 굵기가
+ * 같아 칸 높이 · 글 자리가 그대로다), 꺼짐 = 네 변 옅은 border · 글 textDisabled(면 그대로 — 꺼진 칸은 대비 3:1
+ * 대상이 아니다). 테두리를 그리는 것은 이 입력 칸뿐이다 — 버튼은 면으로 모양을 낸다(꺼짐 포함). */
+QLineEdit,
+QToolButton[role="drop"] {
+    background-color: @fieldBg;
+    color: @text;
+    border: 1px solid @fieldEdge;
+    border-radius: @radius;
+}
 
 QLineEdit {
-    background-color: @surfaceAlt;
-    color: @text;
-    border: 1px solid @border;
-    border-radius: @radius;
-    padding: 5px 8px;
+    padding: @fieldPadY 8px;
     selection-background-color: @accent;
     selection-color: @onAccent;
 }
 
-QLineEdit:focus {
+/* URL 입력창 안쪽 좌우 여백 — 펼침 버튼(header_controls.BUTTON_PADDING 10)과 같게(#611) */
+QLineEdit#urlInput {
+    padding: @fieldPadY @fieldPadX;
+}
+
+QToolButton[role="drop"] {
+    padding: 0px;
+}
+
+QLineEdit:hover,
+QToolButton[role="drop"]:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QLineEdit:focus,
+QToolButton[role="drop"]:focus,
+QToolButton[role="drop"]:pressed,
+QToolButton[role="drop"]:open {
     border-color: @accent;
 }
 
-QLineEdit:disabled {
+QLineEdit:disabled,
+QToolButton[role="drop"]:disabled {
     color: @textDisabled;
+    border: 1px solid @border;
+}
+
+/* 스타일의 펼침 표시는 지운다 — 하나라도 빼면 그 부분만 네이티브로 남는다 */
+QToolButton[role="drop"]::menu-indicator {
+    image: none;
+    width: 0px;
 }
 
 /* ---------- 구간 편집 창 (#309) ---------- */
 
-/* 틀린 칸 — `invalid`는 app/views/section_dialog.py가 검증 결과에 맞춰 심는다.
+/* 틀린 칸 — 공용 입력 칸 TextField(app/widgets/text_field.py)의 `invalid`. 구간 창 · URL 칸 · 파일명 템플릿이
+ * 검증 결과에 맞춰 setInvalid로 켠다. `errorEdge`가 거짓인 칸은 오류여도 이 규칙이 걸리지 않는다.
  * :focus 규칙보다 뒤에 두어 입력 중에도 오류 색이 남는다. */
-QLineEdit[invalid="true"],
-QLineEdit[invalid="true"]:focus {
+QLineEdit[invalid="true"][errorEdge="true"],
+QLineEdit[invalid="true"][errorEdge="true"]:focus {
     border-color: @stateFailed;
 }
 
@@ -366,8 +754,9 @@ QLineEdit[invalid="true"]:focus {
 }
 
 #sectionHeaderLabel,
+#sectionHintLabel,
 #sectionWaitHintLabel,
-#sectionNumberLabel,
+#cardEditWaitHintLabel,
 #sectionNoticeLabel,
 #sectionNoteLabel,
 #sectionSumLabel,
@@ -379,6 +768,18 @@ QLineEdit[invalid="true"]:focus {
 #sectionErrorLabel {
     font-size: @fontSizeMeta;
     color: @stateFailed;
+}
+
+/* 구간 행 호버 띠는 QSS가 칠하지 않는다 — 띠가 행 밖(다음 행의 위 여백)까지 걸쳐 행 목록이 그린다.
+ * 색은 rowHoverBg, 모서리는 menuHoverRadius(app/views/section_dialog.py::_RowList, #586) */
+
+/* 구간 번호(#sectionNumberLabel)는 따로 적지 않는다 — 본문 색 · 보통 크기(QWidget 규칙, 프로토 구간 행 #586) */
+
+/* 구간 행 ✕ — 면 · 테두리 · 호버 · 눌림 · 꺼짐은 기본 버튼 규칙(QPushButton) 그대로, 글 크기와 여백만 줄인
+ * 작은 상자(프로토 구간 행 #586). 카드의 ✕(role="icon")와는 다른 버튼이다 */
+QPushButton#sectionDeleteButton {
+    font-size: @fontSizeMeta;
+    padding: @sectionDeletePadY @sectionDeletePadX;
 }
 
 /* 구간 길이의 합이 영상보다 길다는 알림 — 오류(빨강)보다 약하고 흐린 안내보다는 또렷하게 */
@@ -407,75 +808,82 @@ QWidget#sectionRowContainer {
     background-color: transparent;
 }
 
-/* `selection-background-color`/`selection-color`를 여기(QComboBox 자신)에
- * 둔다 — 아래 팝업(`QAbstractItemView`)에 놓으면 안 먹는다. `::item:selected`
- * 서브컨트롤도 시도했지만 안 먹었다(둘 다 실측 확인). QComboBox 자체가 QSS로
- * 스타일되는 순간 그 내부 팝업 델리게이트가 QPalette::Highlight를 더는 안
- * 쓰게 바뀌는데(고장 주입으로 확정 — QComboBox 규칙만 빼면 파레트 강조가
- * 다시 산다), 그 대체 경로가 정확히 이 프로퍼티들이다. Qt 공식 스타일시트
- * 레퍼런스가 QComboBox 프로퍼티로 문서화해 둔 경로와 일치한다. */
+/* 손잡이로 행을 끄는 동안 들어갈 자리 선 — 두께는 app/views/section_dialog.py의 DRAG_LINE (#586) */
+QFrame#sectionDropLine {
+    background-color: @accent;
+    border: none;
+}
+
+/* 닫힌 선택 칸(ChoiceCombo) — 입력 칸 규칙과 같다. 펼치면 Qt 목록 대신 메뉴가 뜬다(#620) */
 QComboBox {
-    background-color: @surfaceAlt;
+    background-color: @fieldBg;
     color: @text;
-    border: 1px solid @border;
+    border: 1px solid @fieldEdge;
     border-radius: @radius;
-    padding: 5px 8px;
-    selection-background-color: @accent;
-    selection-color: @onAccent;
+    padding: @fieldPadY @fieldPadX;
 }
 
 QComboBox:hover {
-    border-color: @borderStrong;
+    border-color: @fieldEdgeHover;
 }
 
-/* 닫힌 화살표 버튼(#240 감사 항목 1) — 여기를 비워두면 Fusion 기본 버튼
- * 렌더링(팔레트 Button 색)이 그대로 남아 다크에서는 옅은 회색, 라이트에서는
- * 흰 사각형으로 도드라진다(실측 확인). 이미지 리소스 없이 border만으로
- * 화살표를 그린다 — 동봉물이 안 늘어난다. */
+/* 초점 · 펼친 동안 — 네 변 강조색 1px */
+QComboBox:focus,
+QComboBox:on {
+    border-color: @accent;
+}
+
+/* 마우스로 누르거나 고른 뒤에는 평소 테두리다(#673) — `keyFocus`는 app/widgets/focus_ring.py::watch_dialog_buttons가
+ * 창마다 심는다("false" = 마우스 · 그 밖). 입력 칸은 마우스 초점에도 강조색. 펼친 동안은 종류와 상관없이 강조색 */
+QComboBox[keyFocus="false"]:focus {
+    border-color: @fieldEdge;
+}
+
+QComboBox[keyFocus="false"]:focus:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QComboBox[keyFocus="false"]:focus:on {
+    border-color: @accent;
+}
+
+/* 헤더바 상태 필터(#710) — 높이는 코드가 바 컨트롤 높이로 건다(위아래 여백 없음). 「전체」가 아니면(`filtered` —
+ * app/widgets/status_filter.py::StatusFilterCombo가 심는다) 글만 강조색으로 칠해 필터가 걸린 것을 보인다. 테두리는
+ * 위 선택 칸 규칙 그대로다 — 강조색 테두리는 키보드 초점 · 펼친 동안만이라 필터가 걸려도 초점과 구분된다.
+ * 글은 accentHover다 — 다크의 accent는 칸 면 위 글 대비가 4.5에 못 미친다(tests/app/gui/test_theme_contrast.py) */
+QFrame#headerFrame QComboBox {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+QFrame#headerFrame QComboBox[filtered="true"] {
+    color: @accentHover;
+}
+
+/* 꺼진 콤보 — 입력 칸과 같이 테두리 옅은 border · 글 textDisabled(#611). 면은 그대로 */
+QComboBox:disabled {
+    color: @textDisabled;
+    border: 1px solid @border;
+}
+
+/* 꺾쇠 자리 — 헤더 드롭다운(DropButton)처럼 칸 오른쪽 안쪽 끝에 둔다(#622). 안쪽 여백 안(content)의 오른쪽
+ * 16px = 글 ↔ 꺾쇠 간격 6 + 꺾쇠 10(app/widgets/header_controls.py CARET_GAP · CARET_WIDTH). 구분선 · 호버 면은
+ * 없다 — 칸 면을 그대로 칠한다. 여기를 비워두면 Fusion 기본 버튼 렌더링(팔레트 Button 색)이 남는다(#240).
+ * 꺾쇠는 app/widgets/choice_combo.py::ChoiceCombo.paintEvent가 그린다(헤더와 같은 chevron_down). */
 QComboBox::drop-down {
-    subcontrol-origin: padding;
-    subcontrol-position: top right;
-    width: 20px;
-    border-left: 1px solid @border;
-    background-color: @surfaceAlt;
+    subcontrol-origin: content;
+    subcontrol-position: center right;
+    width: 16px;
+    border: none;
+    background-color: @fieldBg;
 }
 
-QComboBox::drop-down:hover {
-    background-color: @surfaceHover;
-}
-
-/* border-triangle 트릭 — width/height를 0으로 두고 위쪽 변만 색을 주면
- * 삼각형이 된다. ⚠️ 실측: 좌우 변에 CSS처럼 `transparent` 키워드를 쓰면
- * Qt가 모서리를 안 마이터링해 그냥 사각형이 찍힌다(빨간 네모로 실측
- * 확인) — `transparent` 대신 드롭다운 배경과 같은 실제 색을 줘야 삼각형이
- * 제대로 나온다(배경과 같은 색이라 시각적으로는 안 보이면서 도형만
- * 만든다). 그래서 `:hover`에서 배경이 바뀌면 좌우 변 색도 같이 바꿔야
- * 이음매가 안 보인다. 이미지·새 리소스 없이 순수 QSS만으로 화살표를 낸다. */
+/* 스타일의 화살표는 지운다 — 그릴 것(면)이 없으면 Qt가 네이티브 화살표로 돌아가므로 면을 주고 크기를 0으로 둔다 */
 QComboBox::down-arrow {
     width: 0px;
     height: 0px;
-    border-left: 4px solid @surfaceAlt;
-    border-right: 4px solid @surfaceAlt;
-    border-top: 5px solid @textMuted;
-}
-
-QComboBox::down-arrow:hover {
-    border-left-color: @surfaceHover;
-    border-right-color: @surfaceHover;
-}
-
-/* 팝업은 별도 최상위 윈도우다 — border-radius를 주면 위젯 페인팅만 둥글고
- * 창 자체는 사각형이라 귀퉁이가 어긋난다(#240 감사 항목 3과 같은 원인).
- * 그래서 각지게 둔다 — QToolTip과 같은 이유. */
-QComboBox QAbstractItemView {
-    background-color: @surface;
-    color: @text;
-    border: 1px solid @border;
-    outline: none;
-}
-
-QComboBox QAbstractItemView::item {
-    padding: 4px 8px;
+    border: none;
+    background-color: @fieldBg;
 }
 
 /* ---------- 설정 창 ---------- */
@@ -515,23 +923,16 @@ QProgressBar::chunk {
     border-radius: @barRadius;
 }
 
-/* 카드 하단 진행바(#244 재설계) — 카드 아래 가장자리에 딱 붙는 전체 폭
- * 막대(진행분이 있을 때 — 진행·일시정지 — 보임; 가시성은
- * content/widget.py::applyStateStyle). 일시정지에서는 [state="paused"]의
- * muted 색으로 "돌고 있지 않다"를 알린다.
- * ⚠️ 여기 border-radius는 카드 곡률을 못 따라간다 — 높이(@barHeight)가 작아
- * Qt가 반지름을 높이 절반으로 눌러 그리고, 그 결과 막대 양끝이 카드의 둥근
- * 모서리 바깥으로 튀어나온다(실기 렌더 실측). 카드 곡률로 잘라내는 것은
- * content/widget.py::_placeProgressBar의 마스크가 한다. */
+/* 카드 하단 진행바(#244 재설계 · #611) — 행 아래끝(구분선 자리)에 겹치는 전체 폭 막대(진행분이 있을 때 — 진행 ·
+ * 일시정지 — 보임; 자리는 app/widgets/widget.py::_placeProgressBar). 트랙은 그리지 않는다 — 구분선이 트랙이다
+ * (설계 §13). 일시정지에서는 [state="paused"]의 muted 색으로 "돌고 있지 않다"를 알린다. */
 #contentFrame QProgressBar {
+    background-color: transparent;
     border-radius: 0px;
-    border-bottom-left-radius: @cardRadius;
-    border-bottom-right-radius: @cardRadius;
 }
 
 #contentFrame QProgressBar::chunk {
     border-radius: 0px;
-    border-bottom-left-radius: @cardRadius;
 }
 
 QProgressBar[state="waiting"]::chunk {
@@ -558,13 +959,13 @@ QProgressBar[state="failed"]::chunk {
 
 QScrollBar:vertical {
     background: transparent;
-    width: 10px;
+    width: @scrollBarWidth;
     margin: 0px;
 }
 
 QScrollBar::handle:vertical {
     background: @scrollHandle;
-    border-radius: 5px;
+    border-radius: @scrollHandleRadius;
     min-height: 28px;
 }
 
@@ -574,13 +975,13 @@ QScrollBar::handle:vertical:hover {
 
 QScrollBar:horizontal {
     background: transparent;
-    height: 10px;
+    height: @scrollBarWidth;
     margin: 0px;
 }
 
 QScrollBar::handle:horizontal {
     background: @scrollHandle;
-    border-radius: 5px;
+    border-radius: @scrollHandleRadius;
     min-width: 28px;
 }
 
@@ -607,4 +1008,52 @@ QMessageBox {
 
 QMessageBox QLabel {
     color: @text;
+}
+
+/* 카드 편집 창 (#545) — 머리 제목은 굵게, 보조 글(채널 · 날짜 · 파일명 꼬리 · 구간 줄)은 흐린 글 */
+QLabel#cardEditTitle {
+    font-weight: bold;
+}
+
+QLabel#cardEditMeta,
+QLabel#cardEditHead,
+QLabel#cardEditTail,
+QLabel#cardEditSectionLines {
+    color: @textMuted;
+    font-size: @fontSizeMeta;
+}
+
+/* 설정 창 다운로드 탭 즐겨찾기 목록 (#646) — 입력 칸과 같은 면 · 테두리 · 모서리, focus를 받으면 강조색 테두리.
+ * 고른 줄은 바 고른 면(barSelected)이고 경로 · 빈 목록 안내는 흐린 글이다. 줄은 focus를 받지 않는다 */
+QFrame#favoriteList {
+    background-color: @fieldBg;
+    border: 1px solid @fieldEdge;
+    border-radius: @radius;
+}
+
+QFrame#favoriteList:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QFrame#favoriteList:focus {
+    border-color: @accent;
+}
+
+QFrame#favoriteRow {
+    background-color: transparent;
+    border: none;
+    border-radius: @menuHoverRadius;
+}
+
+QFrame#favoriteRow[selected="true"] {
+    background-color: @barSelected;
+}
+
+QLabel#favoriteName {
+    color: @text;
+}
+
+QLabel#favoritePath,
+QLabel#favoriteEmpty {
+    color: @textMuted;
 }

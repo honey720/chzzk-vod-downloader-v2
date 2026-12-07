@@ -9,7 +9,7 @@ override해 레이아웃이 내용 폭보다 좁게 줄 수 있게 하고, `size
 넓게 줄 수 있게 하고 (b) 실제 폭보다 넘치면 `elidedText()`로 잘라 보여주고
 (c) 잘린 전체 값은 툴팁으로 노출한다.
 
-`app/widgets/contentItemWidget.py`(Designer 생성)가 `titleLabel`/`directoryLabel`
+`app/widgets/contentItemWidget.py`(카드 위젯 구현, 손으로 유지)가 `titleLabel`/`directoryLabel`
 생성 시 `QLabel` 대신 이 클래스를 쓴다 — `app/widgets/widget.py`가 아니라 이
 파일에 둔 이유는 `app/widgets/widget.py`가 `app/widgets/contentItemWidget.py`를
 import하므로, 거꾸로 `contentItemWidget.py`가 `app/widgets/widget.py`를 import하면 순환
@@ -17,17 +17,44 @@ import하므로, 거꾸로 `contentItemWidget.py`가 `app/widgets/widget.py`를 
 독립 모듈에 두는 것과 같은 이유).
 """
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import QEvent, QRect, Qt, QSize
+from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
 from PySide6.QtWidgets import QLabel, QSizePolicy
 
 
 class ElidingLabel(QLabel):
-    def __init__(self, parent=None, elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight):
+    def __init__(
+        self,
+        parent=None,
+        elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+        tip_when_elided: bool = False,
+        with_tip: bool = True,
+        max_lines: int = 1,
+    ) -> None:
+        """말줄임 라벨을 만든다.
+
+        Args:
+            tip_when_elided: 참이면 툴팁을 글이 잘렸을 때만 단다 — 보이는 글을 되풀이하는 툴팁을
+                없앤다(#550). 거짓이면 늘 전체 글을 툴팁으로 단다(기존 동작)
+            with_tip: 거짓이면 툴팁을 달지 않는다 — 잘려도 그렇다. 카드 제목 · 정보 글이 쓴다(오너
+                2026-11-15 「카드 정보는 툴팁에 숨기지 않는다」, #599)
+            max_lines: 2 이상이면 폭을 넘는 글을 띄어쓰기에서 줄 바꿈해 이 줄 수까지 보이고, 그래도 남으면
+                마지막 줄을 `elide_mode`로 줄인다. 높이는 지금 폭에서 보이는 줄 수를 따른다
+                (`heightForWidth`). 1이면 한 줄 말줄임이다(기본, #648)
+        """
         super().__init__(parent)
         self._elide_mode = elide_mode
         self._full_text = ""
         self._last_elide_width = -1
+        self._tip_when_elided = tip_when_elided
+        self._with_tip = with_tip
+        self._max_lines = max(1, max_lines)
+        self._cut = False  # 여러 줄 라벨에서 글이 다 보이지 않는지(isElided)
+        self._shown_height = (
+            0  # 여러 줄 라벨이 지금 보이는 글을 그리는 데 드는 높이(px, 0이면 아직 안 잼)
+        )
+        self._detail_tip = ""  # 잘렸는지와 무관하게 다는 툴팁(setDetailTip)
+        self._elided_tip = ""  # 잘렸을 때 전체 글 대신 다는 툴팁(setElidedTip)
         # Ignored였던 첫 시도는 실제로 폭 0에 눌렸다(PR #229 오너 실기 확인 후속 실측 — 아래 참고).
         # Preferred(QLabel 기본값)를 유지하되 sizeHint를 작고 고정된 값으로
         # 바꿔치기하는 쪽이 맞다 — Ignored는 "sizeHint를 아예 안 본다"는
@@ -50,7 +77,75 @@ class ElidingLabel(QLabel):
         # "지금 표시 중인(이미 elide된) 텍스트" 기준으로 계산되어 또 다른
         # 되먹임 루프(여유가 생겨도 영원히 "..."에 갇힘)가 생긴다.
         metrics = QFontMetrics(self.font())
+        if self._max_lines > 1:
+            return QSize(metrics.horizontalAdvance("…") + 4, self._shownHeight())
         return QSize(metrics.horizontalAdvance("…") + 4, metrics.height())
+
+    def hasHeightForWidth(self) -> bool:
+        """여러 줄 라벨이면 높이가 폭을 따른다고 레이아웃에 알린다."""
+        return self._max_lines > 1 or super().hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:
+        """여러 줄 라벨이면 그 폭에서 보일 줄들을 그리는 데 드는 높이를 돌려준다."""
+        if self._max_lines > 1:
+            return self._wrappedHeight(self._wrap(width)[0])
+        return super().heightForWidth(width)
+
+    def _shownHeight(self) -> int:
+        if not self._shown_height:
+            self._shown_height = self._wrappedHeight(QLabel.text(self).split("\n"))
+        return self._shown_height
+
+    def _wrappedHeight(self, lines: list[str]) -> int:
+        """줄들을 그리는 데 드는 높이 — QLabel이 글을 그리는 `drawText`와 같은 잣대로 잰다.
+
+        줄 높이는 글꼴의 `lineSpacing`이 아니라 실제로 쓰인 글꼴을 따른다 — 한글이 대체 글꼴로 그려지면 그 글꼴의 줄이
+        더 높아, 줄 수 × `lineSpacing`이면 첫 줄 · 끝 줄이 잘린다(#648 offscreen 캡처). 빈 글은 한 줄 높이다.
+        """
+        metrics = QFontMetrics(self.font())
+        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        box = metrics.boundingRect(QRect(0, 0, 1 << 20, 1 << 20), flags, "\n".join(lines))
+        return max(box.height(), metrics.height())
+
+    def _wrap(self, width: int) -> tuple[list[str], bool]:
+        """전체 글을 폭에 맞춰 줄 바꿈한 줄 목록과 잘렸는지를 돌려준다.
+
+        띄어쓰기에서 먼저 바꾸고, 띄어쓰기 없이 한 줄보다 긴 낱말만 글자 사이에서 바꾼다
+        (`WrapAtWordBoundaryOrAnywhere`, #701 오너 실기). `max_lines`를 넘으면
+        마지막 줄에 남은 글 전부를 넣고 `elide_mode`로 줄인다. 빈 글은 빈 줄 하나다.
+        """
+        text = self._full_text
+        if not text:
+            return [""], False
+        metrics = QFontMetrics(self.font())
+        if width <= 0:
+            return [metrics.elidedText(text, self._elide_mode, 0)], True
+        # 줄 자리(textStart · textLength)는 UTF-16 단위다 — 이모지 하나가 2라 파이썬 글자 자리로 자르지 않는다
+        units = text.encode("utf-16-le")
+
+        def part(start: int, length: int | None = None) -> str:
+            end = len(units) if length is None else 2 * (start + length)
+            return units[2 * start : end].decode("utf-16-le")
+
+        layout = QTextLayout(text, self.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        starts: list[tuple[int, int]] = []  # 줄마다 (시작 위치, 글자 수)
+        layout.beginLayout()
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            starts.append((line.textStart(), line.textLength()))
+        layout.endLayout()
+        if len(starts) <= self._max_lines:
+            return [part(start, length) for start, length in starts], False
+        lines = [part(start, length) for start, length in starts[: self._max_lines - 1]]
+        rest = part(starts[self._max_lines - 1][0])
+        lines.append(metrics.elidedText(rest, self._elide_mode, width))
+        return lines, True
 
     def sizeHint(self) -> QSize:
         # override 안 하면 QLabel 기본 구현이 "지금 화면에 그려진(이미
@@ -62,6 +157,8 @@ class ElidingLabel(QLabel):
         # 기준 폭을 요구해야, 레이아웃이 여유가 있을 때 그만큼 실제로
         # 돌려준다.
         metrics = QFontMetrics(self.font())
+        if self._max_lines > 1:
+            return QSize(metrics.horizontalAdvance(self._full_text) + 4, self._shownHeight())
         return QSize(metrics.horizontalAdvance(self._full_text) + 4, metrics.height())
 
     def setElideMode(self, mode: Qt.TextElideMode) -> None:
@@ -70,15 +167,54 @@ class ElidingLabel(QLabel):
 
     def setText(self, text: str) -> None:
         self._full_text = text
-        self.setToolTip(text)
+        if self._with_tip and not self._tip_when_elided:
+            self.setToolTip(text)
         self._applyElide(force=True)
 
     def text(self) -> str:
         return self._full_text
 
-    def resizeEvent(self, event):
+    def isElided(self) -> bool:
+        """보이는 글이 전체 글과 다른지(잘렸는지) 돌려준다 — 여러 줄로 나눠 다 보이면 잘린 것이 아니다."""
+        if self._max_lines > 1:
+            return self._cut
+        return QLabel.text(self) != self._full_text
+
+    def setDetailTip(self, tip: str) -> None:
+        """잘렸는지와 무관하게 늘 다는 툴팁(실패 사유 전문 · 구간 설명 등)을 정한다 — 빈 글이면 없앤다.
+
+        잘렸을 때만 툴팁을 다는 라벨(`tip_when_elided`)에서 쓴다. 정한 툴팁이 있으면 그것이
+        잘린 글의 툴팁을 대신한다.
+        """
+        self._detail_tip = tip
+        self._syncElidedTip()
+
+    def setElidedTip(self, tip: str) -> None:
+        """잘렸을 때 전체 글 대신 달 툴팁을 정한다 — 빈 글이면 전체 글로 돌아간다.
+
+        보이는 글이 긴 값의 일부일 때 쓴다 — 카드 둘째 줄은 확장자 앞까지 보이고 툴팁은 전체 파일
+        이름이다(#703). 잘리지 않으면 툴팁을 달지 않는 것은 그대로다.
+        """
+        self._elided_tip = tip
+        self._syncElidedTip()
+
+    def _syncElidedTip(self) -> None:
+        """잘렸을 때만 툴팁을 다는 라벨이면 툴팁을 지금 표시에 맞춘다."""
+        if self._with_tip and self._tip_when_elided:
+            elided = (self._elided_tip or self._full_text) if self.isElided() else ""
+            tip = self._detail_tip or elided
+            if tip != self.toolTip():
+                self.setToolTip(tip)
+
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._applyElide()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if self._max_lines > 1 and event.type() == QEvent.Type.FontChange:
+            # 글꼴이 바뀌면(QSS 글 크기) 같은 폭에서도 줄 수 · 줄 높이가 달라진다
+            self._applyElide(force=True)
 
     def _applyElide(self, force: bool = False) -> None:
         # 카드 1000개 상태에서 리사이즈 한 번마다 라벨 4000개가 다시 이 메서드를
@@ -89,10 +225,17 @@ class ElidingLabel(QLabel):
         if not force and width == self._last_elide_width:
             return
         self._last_elide_width = width
-        metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(self._full_text, self._elide_mode, width)
-        if elided != super().text():
-            super().setText(elided)
+        if self._max_lines > 1:
+            # 보이는 글이 바뀌면 아래 QLabel.setText가 updateGeometry를 부른다 — 행 높이를 다시 받는다
+            lines, self._cut = self._wrap(width)
+            self._shown_height = self._wrappedHeight(lines)
+            shown = "\n".join(lines)
+        else:
+            metrics = QFontMetrics(self.font())
+            shown = metrics.elidedText(self._full_text, self._elide_mode, width)
+        if shown != super().text():
+            super().setText(shown)
+        self._syncElidedTip()
 
 
 class PathLabel(ElidingLabel):
@@ -111,7 +254,7 @@ class PathLabel(ElidingLabel):
     `setText()`만 부르면(Designer 초기 문구 등) 단계 없이 기본 말줄임이다.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None) -> None:
         super().__init__(parent, elide_mode=Qt.TextElideMode.ElideMiddle)
         self._prefix = ""
         self._last = ""
@@ -145,7 +288,9 @@ class PathLabel(ElidingLabel):
             shown = folded  # ② 중간 폴더 접기 — 마지막 폴더 온전
         else:
             room = max(width - metrics.horizontalAdvance(self._prefix), 0)
-            shown = self._prefix + metrics.elidedText(self._last, Qt.TextElideMode.ElideMiddle, room)  # ③
+            shown = self._prefix + metrics.elidedText(
+                self._last, Qt.TextElideMode.ElideMiddle, room
+            )  # ③
         if shown != QLabel.text(self):
             QLabel.setText(self, shown)
 
@@ -158,8 +303,9 @@ class TwoLineLabel(ElidingLabel):
     숫자를 잘랐다.
 
     보이는 순서는 ① 한 줄 — 두 문장을 ``JOINER``로 잇는다 → ② 두 줄 — 문장마다 한 줄 →
-    ③ 둘째 줄만 말줄임이다. 첫 줄은 어느 단계에서도 줄이지 않는다. 툴팁은 어느 단계에서나
-    두 문장을 이은 전체 글이다(``ElidingLabel``과 같다).
+    ③ 둘째 줄만 말줄임이다. 첫 줄은 어느 단계에서도 줄이지 않는다. 툴팁은 두 문장을 이은
+    전체 글이다. ``tip_when_elided``이면 글이 다 보이지 않을 때(③ 말줄임, 또는 첫 줄이 폭보다
+    넓을 때)만 단다 — ② 두 줄로 나눠도 다 보이면 툴팁이 없다(#626).
 
     높이는 글이 없어도 늘 두 줄만큼을 청한다 — 글이 생기고 사라져도, 한 줄에서 두 줄로 바뀌어도
     줄의 높이가 움직이지 않는다. 폭은 ``ElidingLabel``과 같다(최소는 작게, 바라는 폭은 한 줄로
@@ -169,10 +315,11 @@ class TwoLineLabel(ElidingLabel):
     JOINER = " · "  # 한 줄일 때 두 문장을 잇는 글
     LINES = 2  # 청하는 높이의 줄 수
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, parent=None, tip_when_elided: bool = False) -> None:
+        super().__init__(parent, tip_when_elided=tip_when_elided)
         self._head = ""
         self._tail = ""
+        self._cut = False  # 보이는 글에 두 문장이 다 들어가지 않았는지(isElided)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
     def setLines(self, head: str, tail: str) -> None:
@@ -196,6 +343,10 @@ class TwoLineLabel(ElidingLabel):
     def _linesHeight(self) -> int:
         return QFontMetrics(self.font()).lineSpacing() * self.LINES
 
+    def isElided(self) -> bool:
+        """두 문장이 다 보이지 않는지 돌려준다 — 두 줄로 나눈 것은 잘린 것이 아니다."""
+        return self._cut
+
     def _applyElide(self, force: bool = False) -> None:
         width = self.width()
         if not force and width == self._last_elide_width:
@@ -205,8 +356,10 @@ class TwoLineLabel(ElidingLabel):
         whole = self._full_text
         if not self._tail:
             shown = metrics.elidedText(whole, self._elide_mode, width)  # 문장 하나 — 기본 말줄임
+            cut = shown != whole
         elif metrics.horizontalAdvance(whole) <= width:
             shown = whole  # ① 한 줄
+            cut = False
         else:
             # ② 두 줄 — 둘째 줄이 넘치면 ③ 그 줄만 줄인다. 첫 줄은 그대로 둔다.
             # 들어가는지는 한 줄로 이을지를 정할 때와 같은 잣대(글의 폭)로 직접 견준다 —
@@ -215,5 +368,9 @@ class TwoLineLabel(ElidingLabel):
             if metrics.horizontalAdvance(tail) > width:
                 tail = metrics.elidedText(tail, self._elide_mode, width)
             shown = self._head + "\n" + tail
+            # 첫 줄은 줄이지 않으므로 폭보다 넓으면 라벨 끝에서 잘려 보인다 — 그것도 잘린 것이다
+            cut = tail != self._tail or metrics.horizontalAdvance(self._head) > width
+        self._cut = cut
         if shown != QLabel.text(self):
             QLabel.setText(self, shown)
+        self._syncElidedTip()

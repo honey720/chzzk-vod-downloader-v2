@@ -34,7 +34,7 @@ Qt 의존에 대하여:
     사라졌다 — 구 버전이 쓰던 QCoreApplication·QTimer·Signal 큐 연결이 필요
     없다. 완료·실패는 워커 스레드 콜백으로 받고, 메인 스레드는 핸들 대기
     (handle.wait)로 동기화한다. 조회도 ContentWorker(Qt) 대신
-    core/services/metadata_service.py를 직접 호출한다.
+    core/chzzk/metadata_service.py를 직접 호출한다.
 """
 
 import argparse
@@ -48,49 +48,49 @@ from time import gmtime, strftime
 # scripts/ 하위에서 실행해도 저장소 루트 모듈을 import할 수 있게 한다
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import config.config as config  # noqa: E402
-import app.section_basis as section_basis  # noqa: E402
-from app.log_setup import setup_logging  # noqa: E402
+from app.system import settings  # noqa: E402
+import app.section_input.basis as section_basis  # noqa: E402
+from app.system.log_setup import setup_logging  # noqa: E402
 from app.viewmodels.data import ContentItem  # noqa: E402
 from app.network import NetworkManager  # noqa: E402
 from fractions import Fraction  # noqa: E402
 
-from core.api.mp4 import Mp4Error  # noqa: E402
-from core.models.fmp4_index import Fmp4Head  # noqa: E402
-from core.models.mp4_index import Mp4Head  # noqa: E402
-from core.models.ts_index import TsHead  # noqa: E402
+from core.media.mp4 import Mp4Error  # noqa: E402
+from core.media.fmp4_index import Fmp4Head  # noqa: E402
+from core.media.mp4_index import Mp4Head  # noqa: E402
+from core.media.ts_index import TsHead  # noqa: E402
 from core.models.events import ProgressEvent  # noqa: E402
 from core.models.plan import TimeRange  # noqa: E402
-from core.services import metadata_service  # noqa: E402
+from core.chzzk import metadata_service  # noqa: E402
 from core.services.download_service import DownloadService  # noqa: E402
-from core.services.metadata_service import MetadataError  # noqa: E402
-from core.utils.fmp4_sections import (  # noqa: E402
+from core.chzzk.metadata_service import MetadataError  # noqa: E402
+from core.sections.fmp4_sections import (  # noqa: E402
     FPS_DECLARED,
     FPS_STANDARD,
     plan_fmp4_sections,
 )
-from core.utils.mp4_ranges import selection_byte_ranges  # noqa: E402
+from core.sections.mp4_ranges import selection_byte_ranges  # noqa: E402
 from core.utils.paths import (  # noqa: E402
     build_output_path,
     build_section_output_paths,
     choose_temp_dir,
     release_output_paths,
 )
-from core.utils.selections import SelectionError, validate_selections  # noqa: E402
-from core.utils.ts_sections import plan_ts_sections  # noqa: E402
-from core.utils.timecode import (  # noqa: E402
+from core.sections.selections import SelectionError, validate_selections  # noqa: E402
+from core.sections.ts_sections import plan_ts_sections  # noqa: E402
+from core.sections.timecode import (  # noqa: E402
     TIMECODE_INVALID_FORMAT,
     TimecodeError,
     format_milliseconds,
     parse_timecode,
 )
 from core.models.download_data import DownloadData  # noqa: E402
-from app.download_logger import DownloadLogger  # noqa: E402
-from app.download_resolvers import (  # noqa: E402
+from app.download.logger import DownloadLogger  # noqa: E402
+from app.download.resolvers import (  # noqa: E402
     resolve_aes_key,
     resolve_m3u8_base_url,
 )
-from app.download_task import DownloadTask  # noqa: E402
+from app.download.task import DownloadTask  # noqa: E402
 
 logger = logging.getLogger("headless")
 
@@ -99,15 +99,11 @@ TIMEOUT_MAX = 7200
 
 
 def _load_cookies() -> dict:
-    """앱과 동일하게 config.json에서 쿠키를 읽는다 (공개 컨텐츠는 빈 값이어도 무방)."""
-    data = config.load_config().get("cookies", {})
-    return {
-        "NID_AUT": data.get("NID_AUT", ""),
-        "NID_SES": data.get("NID_SES", ""),
-    }
+    """앱과 같은 설정 저장소에서 쿠키를 읽는다 (공개 컨텐츠는 빈 값이어도 무방)."""
+    return settings.load_cookies()
 
 
-def _fetch(vod_url: str, cookies: dict, download_path: str):
+def _fetch(vod_url: str, cookies: dict, download_path: str) -> tuple[tuple, str] | None:
     """core 메타데이터 서비스를 직접 호출해 (result, content_type)을 반환한다.
 
     에러 메시지 형식은 구 ContentWorker 경유("<url> | <메시지>")와 동일하다 —
@@ -126,7 +122,7 @@ def _fetch(vod_url: str, cookies: dict, download_path: str):
         return None
 
 
-def _select_resolution(unique_reps: list, resolution: int | None):
+def _select_resolution(unique_reps: list, resolution: int | None) -> list | None:
     """unique_reps에서 원하는 해상도의 항목을 고른다.
 
     resolution이 None이면 최고 화질(목록의 마지막)을 쓴다. 해상도가 같은 항목이 둘이면
@@ -219,7 +215,7 @@ def _resolve_sections(
         (구간 목록, 받은 moov). 형식·검증 오류나 moov를 읽지 못한 경우 None
     """
     try:
-        # 조회 순서는 app/section_basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다
+        # 조회 순서는 app/section_input/basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다
         head = section_basis.probe_mp4(item.base_url, index=True).head
         index = head.index
         pairs = _parse_sections(texts, index.fps)
@@ -293,7 +289,7 @@ def _resolve_fmp4_sections(
         (구간 목록, 받은 것). 형식·검증 오류나 읽지 못한 경우 None
     """
     try:
-        # 조회 순서는 app/section_basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다. 고른
+        # 조회 순서는 app/section_input/basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다. 고른
         # 변형(#318)에서 읽고, 정한 프레임률을 받은 것에 싣는다(엔진이 같은 값으로 검증한다)
         probe = section_basis.probe_fmp4(item, segment_dir)
         head, segment_at = probe.head, probe.segment_at
@@ -369,7 +365,7 @@ def _resolve_ts_sections(
         (구간 목록, 받은 것). 형식·검증 오류나 읽지 못한 경우 None
     """
     try:
-        # 조회 순서는 app/section_basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다. 키는 그
+        # 조회 순서는 app/section_input/basis.py 한 곳에 있다 — 구간 편집 창과 같은 함수다. 키는 그
         # 안에서 한 번 받아 쓰고, 정한 프레임률을 받은 것에 싣는다(엔진이 같은 값으로 계획한다).
         # probe는 키를 품고 있다(segment_at) — 이 함수 밖으로 내보내지 않는다
         probe = section_basis.probe_ts(item, segment_dir, declared)

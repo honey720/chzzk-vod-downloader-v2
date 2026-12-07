@@ -1,42 +1,63 @@
-"""목록의 카드 위젯(ContentItemWidget)과 그 부속 위젯을 정의한다."""
+"""목록의 카드 위젯(ContentItemWidget)과 그 부속 함수를 정의한다."""
 
+import logging
+import math
 import os
+import platform
 import re
 import threading
-from PySide6.QtWidgets import QWidget, QPushButton, QMessageBox, QFileDialog, QHBoxLayout, QSizePolicy
-from PySide6.QtGui import QPainter, QPainterPath, QPixmap, QDesktopServices, QRegion
-from PySide6.QtCore import Qt, Signal, QUrl, QDir, QProcess, QRectF
-from app.viewmodels.data import (
-    SECTION_CHECK_PENDING,
-    SECTION_CHECK_UNVERIFIED,
-    ContentItem,
+import time
+
+import requests
+from PySide6.QtCore import (
+    QCoreApplication,
+    QDir,
+    QEasingCurve,
+    QEvent,
+    QProcess,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
 )
-from app.viewmodels.section_edit_viewmodel import format_fps
-from app.network import REQUEST_TIMEOUT
-from app.section_basis import SECTION_CONTENT_TYPES
-from core.api.session import get_thread_session
-from app.widgets.pill import CARET_GAP, CARET_WIDTH, ResolutionPill
-from core.models.download_state import DownloadState
-from app.viewmodels.item_state import ItemState
-from app.widgets.contentItemWidget import Ui_ContentItemWidget
+from PySide6.QtGui import (
+    QDesktopServices,
+    QEnterEvent,
+    QFocusEvent,
+    QFontMetricsF,
+    QHideEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
+)
+from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
+
 import app.theme as theme
-from time import strftime, gmtime
-import platform
-import logging
+from app.network import REQUEST_TIMEOUT
+from app.section_input.basis import SECTION_CONTENT_TYPES
+from app.system.thread_handoff import MainCall
+from app.viewmodels import card_display, card_text
+from app.viewmodels.card_text import short_time  # noqa: F401 — 바깥(footer_bar · 테스트)이 이 자리에서 import한다
+from app.viewmodels.data import ContentItem
+from app.viewmodels.name_template import card_file_name
+from app.widgets.contentItemWidget import HoverShade, Ui_ContentItemWidget
+from app.widgets.focus_ring import HANDOVER
+from app.widgets.narrow_steps import step_level
+from app.widgets.tip_bubble import install_tips
+from core.engine.session import get_thread_session
+from core.media.representations import pick_preferred
+from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)
 
-# 3행 슬롯 텍스트의 상태 접두(완료/실패 표시). 텍스트 안에 들어가는 글자라
-# 폰트 문자를 쓴다 — 둘 다 기본 문장부호 블록(Dingbats)의 흔한 글리프다.
-# 색은 파이썬이 아니라 전역 QSS `#statusLabel[state=...]`가 theme.py
-# 토큰으로 정한다.
-# 1행 우측의 조작·삭제 아이콘은 문자가 아니라 app/widgets/icons.py가 그리는
-# 도형이다(#245 — ‖(U+2016)은 문장부호라 일시정지로 안 읽히고, 글리프
-# 모양은 macOS·Linux 실기 없이는 확인할 길이 없었다).
-STATE_ICON = {
-    "finished": "✓",  # 체크 — 완료 (U+2713)
-    "failed": "✕",    # 엑스 — 실패 (U+2715)
-}
+# Qt의 QWIDGETSIZE_MAX(PySide6가 노출하지 않음) — 최대폭 제한을 푸는 값.
+_NO_MAX_WIDTH = (1 << 24) - 1
 
 # 전역 설정의 다운로드 경로 — 카드는 자기 경로가 이 값과 **다를 때만**
 # 3행에 경로를 표시한다(#245 — 같은 값을 카드마다 반복 표시하는 것이
@@ -44,13 +65,6 @@ STATE_ICON = {
 # app/views/mainWindow.py가 시작 시·경로 변경 시 밀어 넣는다.
 # 모듈 전역을 호출 시점에 조회하므로 테스트에서 monkeypatch 가능하다.
 _global_download_path = ""
-
-# Qt의 QWIDGETSIZE_MAX(PySide6가 노출하지 않음) — 최대폭 제한을 푸는 값.
-_NO_MAX_WIDTH = (1 << 24) - 1
-
-# 구간 길이의 합이 합친 범위의 길이보다 이만큼(초) 넘게 길어야 겹침으로 본다 — 1ms.
-# 가장 짧은 프레임(120fps ≈ 8.3ms)보다 훨씬 짧고, 소수 초 덧셈의 오차보다는 훨씬 길다
-_OVERLAP_SLACK = 0.001
 
 
 def set_global_download_path(path: str) -> None:
@@ -66,13 +80,17 @@ def _split_path(path: str, home: str | None = None) -> tuple[str, list[str], boo
     경로 플래그로 구분). 구분자는 표시용으로 `/`로 통일한다(OS 무관 렌더).
     """
     norm = os.path.normpath(path).replace("\\", "/")
-    home_norm = os.path.normpath(home if home is not None else os.path.expanduser("~")).replace("\\", "/")
+    home_norm = os.path.normpath(home if home is not None else os.path.expanduser("~")).replace(
+        "\\", "/"
+    )
+
     def _same(a: str, b: str) -> bool:
         return os.path.normcase(a) == os.path.normcase(b)
+
     if _same(norm, home_norm):
         return "~", [], True
     if _same(norm[: len(home_norm) + 1], home_norm + "/"):
-        root, rest = "~", norm[len(home_norm) + 1:]
+        root, rest = "~", norm[len(home_norm) + 1 :]
     else:
         # 드라이브 판정은 os.path.splitdrive가 아니라 직접 한다 — POSIX 파이썬은
         # "D:"를 드라이브로 보지 않아(splitdrive가 빈 문자열 반환) 같은 경로
@@ -80,7 +98,7 @@ def _split_path(path: str, home: str | None = None) -> tuple[str, list[str], boo
         # 전용이고 "OS 무관 렌더"가 계약이므로 판정도 OS 무관이어야 한다.
         drive_match = re.match(r"[A-Za-z]:(?=/|$)", norm)
         if drive_match:
-            root, rest = drive_match.group(0), norm[drive_match.end():].lstrip("/")
+            root, rest = drive_match.group(0), norm[drive_match.end() :].lstrip("/")
         elif norm.startswith("/"):
             root, rest = "", norm.lstrip("/")
         else:
@@ -134,87 +152,286 @@ def _resolution_key(resolution) -> int:
         return 0
 
 
+# 3줄 상태 원 아이콘(card_text.SlotTexts.icon) → 메뉴 버블의 상태 그림 — 같은 그림 · 같은 상태 색(#550)
+_STATUS_BUBBLE = {"down": "running", "pause": "paused", "ok": "done", "err": "all_failed"}
+
+
+def status_icon_name(icon: str) -> str:
+    """3줄 상태 원 아이콘의 접근성 이름 — 상태 이름 그대로(화면에서는 글을 빼고 아이콘만 둔다, inbox 177)."""
+    names = {
+        "down": QCoreApplication.translate("ContentItemWidget", "Downloading"),
+        "pause": QCoreApplication.translate("ContentItemWidget", "Paused"),
+        "ok": QCoreApplication.translate("ContentItemWidget", "Completed"),
+        "err": QCoreApplication.translate("ContentItemWidget", "Failed"),
+    }
+    return names.get(icon, "")
+
+
+# 카드 버튼 전부 — 왼쪽부터의 자리 차례(contentItemWidget.py가 이 차례로 놓는다)
+CARD_BUTTON_NAMES = (
+    "editButton",
+    "sectionButton",
+    "pauseButton",
+    "openDirectoryButton",
+    "retryButton",
+    "deleteButton",
+)
+
+# 상태마다 보이는 카드 버튼(설계 §12.1 카드 배치, #550). 자르는 중 · 합치는 중은 받는 중(RUNNING)이다.
+# 표에 없는 상태(조회 중 LOADING)는 ✕만이다. 구간 편집(✂)은 대기 카드 가운데 구간을 받을 수 있는 종류만이다
+# (`SECTION_CONTENT_TYPES` — 클립은 빠진다, #599)
+CARD_BUTTONS = {
+    DownloadState.WAITING: ("editButton", "sectionButton", "deleteButton"),
+    DownloadState.RUNNING: ("pauseButton", "deleteButton"),
+    DownloadState.PAUSED: ("pauseButton", "deleteButton"),
+    DownloadState.FINISHED: ("openDirectoryButton", "deleteButton"),
+    DownloadState.FAILED: ("retryButton", "deleteButton"),
+}
+
+# 툴팁이 달릴 수 있는 카드 글 위젯 — 잘린 제목(제목 전체) · 잘린 채널명 · 상태 글(실패 사유 전문) · 저장
+# 위치(글 · 아이콘). 제목은 잘렸을 때만 툴팁이 있다(오너 2026-11-15, #610). 정보 글은 툴팁이 없다 — 카드 정보는
+# 툴팁에 숨기지 않고 카드 편집 창 · 구간 창에서 본다(#599)
+TIP_LABEL_NAMES = (
+    "titleLabel",
+    "channelNameLabel",
+    "statusLabel",
+    "directoryLabel",
+    "pathIcon",
+)
+
+STOP_MOTION_MS = 300  # 중지 모션 — 막대가 왼쪽 끝까지 줄어드는 시간(ms, 설계 §12.1)
+# 완료 모션 — 막대가 끝까지 차며 완료 색이 되고 카드 색조가 나타나는 시간(ms, 프로토 FILL_FINISH_MS, #571)
+FINISH_MOTION_MS = 400
+# 실패 모션 — 막대가 제자리에서 실패 색이 되며 사라지고 카드 색조가 나타나는 시간(ms, 프로토
+# FILL_FAIL_MS). 프로토와 달리 끝까지 채우지 않는다 — 실패인데 다 받은 것처럼 보이지 않게(#571)
+FAIL_MOTION_MS = 400
+# 완료 모션 뒤 끝까지 찬 막대가 흐려지며 사라지는 시간(ms) — 프로토에 없는 단계(#571, 150 ~ 200에서 정함)
+BAR_FADE_MS = 200
+TINT_CLEAR_MS = 200  # 실패 → 대기(다시 시도) — 색조를 걷는 시간(ms, 프로토 FILL_CLEAR_MS, #571)
+TINT_STATES = (DownloadState.FINISHED, DownloadState.FAILED)  # 카드 전체 색조 · 막대 없음(#571)
+# 완료 · 실패 모션을 도는 앞 상태 — 그 밖(처음 뜬 카드 · 되살린 카드)은 모션 없이 바로 마지막 모양(#571)
+TINT_MOTION_FROM = (DownloadState.WAITING, DownloadState.RUNNING, DownloadState.PAUSED)
+_MOTION_EASING = QEasingCurve(
+    QEasingCurve.Type.InOutQuad
+)  # 완료 · 실패 · 색조 걷기 곡선(프로토와 같음)
+# 막대가 통지 사이를 이어 움직이는 시간(ms) — 엔진의 진행 통지 간격(`PROGRESS_SECONDS`)에서
+# 센다(card_display.PROGRESS_INTERVAL_MS, #557). 짧으면 움직이고 서기를 되풀이한다(오너 실기 2026-11-10).
+# 다음 통지가 먼저 오면 그려진 값에서 잇는다
+TICK_MOTION_MS = card_display.PROGRESS_INTERVAL_MS
+PROGRESS_SCALE = 10000  # 진행 막대 범위(0.01% 단위) — 넓은 카드에서도 한 단계가 1px보다 작다
+# 애니메이션 끔일 때 받는 중 막대가 새 값으로 바뀌는 간격(ms) — 진행 통지가 이보다 잦아도 이 간격에 한 번
+# 마지막 값으로 바꾼다(오너 2026-11-10)
+STILL_STEP_MS = 1000
+STATUS_KEEP_CHARS = (
+    3  # 상태 글을 끝까지 줄여도 남기는 앞 글자 수 — 프로토 가 「✕ 사유를…」의 「사유를」
+)
+
+# ✕를 누르면 「멈추고 지우기」를 묻는 상태 — 엔진이 그 카드를 쥐고 있다(#550)
+BUSY_STATES = (DownloadState.RUNNING, DownloadState.PAUSED)
+
+# 키보드 초점으로 보지 않는 까닭 — 카드는 마우스로 초점을 받지 않지만(TabFocus) 혹시 오면 focus ring을 안 그린다
+_POINTER_REASONS = (Qt.FocusReason.MouseFocusReason,)
+
+
+def _label_text_width(label: QLabel, text: str) -> int:
+    """`QLabel`이 그 글에 바라는 폭 — 소수 글 폭을 올림한다(`QLabel.sizeHint`와 같은 몫).
+
+    정수 `horizontalAdvance`는 반올림이라 글자 폭이 소수인 글꼴(리눅스 CI)에서 라벨이 실제로 받는
+    폭보다 1px 좁을 수 있다. 그 차이만큼 옆 채널명 라벨이 줄었다(#554, `header_controls.text_width`와
+    같은 셈 — 그 모듈이 이 모듈을 import해 여기 둔다).
+    """
+    return math.ceil(QFontMetricsF(label.font()).horizontalAdvance(text))
+
+
+def _now_ms() -> float:
+    """단조 시계(ms) — 테스트가 이 이름을 바꿔 시간을 정한다."""
+    return time.monotonic() * 1000
+
+
+def _snapped(fraction: float, width: int) -> float:
+    """진행 비율을 폭 `width`px의 1px 단위로 묶는다 — 비율이 늘면 줄지 않는다(반올림은 단조)."""
+    if width <= 0:
+        return fraction
+    return round(fraction * width) / width
+
+
+def last_folder_name(path: str) -> str:
+    """경로의 마지막 폴더 이름 — 카드 3줄 저장 위치 글(#550). 운영체제와 무관하게 자른다."""
+    if not path:
+        return ""
+    root, segments, _ = _split_path(path)
+    return segments[-1] if segments else (root or path)
+
+
+def _fetch_rep_size(card: MainCall, index: int, base_url: str) -> None:
+    """해상도 하나의 파일 크기를 조회해 카드에 넘긴다 — 워커 스레드 (#168 · #564).
+
+    네트워크만 담당한다 — 위젯 · 아이템 반영은 카드의 `_onRepSizeFetched`(메인 스레드)가 한다.
+    카드는 `MainCall`로만 가리킨다. 조회 실패는 조용히 "Checking..."으로 남긴다(기존 동작).
+    세그먼트 방식(m3u8 · hls_aes)은 크기를 미리 알 수 없어 부르지 않는다(#731).
+    """
+    try:
+        resp = get_thread_session().head(base_url, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+        size = int(resp.headers.get("content-length", 0))
+        if size == 0:
+            resp = get_thread_session().get(base_url, stream=True, timeout=REQUEST_TIMEOUT)
+            resp.raise_for_status()
+            size = int(resp.headers.get("content-length", 0))
+            resp.close()
+        size_text = card_text.size_text(size)
+    except Exception:
+        return
+    card("_repSizeFetched", index, size_text)
+
+
+# 이미지 받기의 일시 실패 뒤 다시 받기 전에 쉬는 시간(초) — DNS 조회가 잠깐 실패한 경우를
+# 넘기는 정도로 짧게 둔다(#704). 모듈 전역을 호출 시점에 조회하므로 테스트에서 monkeypatch 가능하다
+IMAGE_RETRY_DELAY = 1.0
+
+# 한 번 다시 받는 일시 실패 — DNS 조회 · 연결 실패(ConnectionError)와 시간 초과(Timeout)(#704).
+# HTTP 상태 오류(4xx · 5xx)는 HTTPError라 여기에 들지 않는다
+_TRANSIENT_IMAGE_ERRORS = (requests.ConnectionError, requests.Timeout)
+
+# 받는 중인 이미지 주소 → 결과를 기다리는 (카드, 종류, 높이) 목록(#704). 같은 주소를 동시에 부르는
+# 카드(같은 채널의 채널 이미지 등)는 요청 하나의 결과를 나눠 받는다. 받기가 끝나면 주소를 뺀다
+_image_waiters: dict[str, list[tuple[MainCall, str, int]]] = {}
+_image_waiters_lock = threading.Lock()  # _image_waiters를 메인 · 워커 스레드가 함께 고친다
+
+
+def _get_image_bytes(url: str) -> bytes:
+    """이미지 바이트를 받는다. 일시 실패면 `IMAGE_RETRY_DELAY`초 쉬고 한 번만 다시 받는다 (#704).
+
+    Raises:
+        Exception: 다시 받아도 실패했거나 일시 실패가 아닌 실패(4xx 등). 호출자가 로그를 남긴다
+    """
+    try:
+        return _get_image_once(url)
+    except _TRANSIENT_IMAGE_ERRORS as e:
+        logger.debug(f"Retrying image load from {url} once: {e}")
+    time.sleep(IMAGE_RETRY_DELAY)
+    return _get_image_once(url)
+
+
+def _get_image_once(url: str) -> bytes:
+    """이미지 요청을 한 번 보내 본문을 돌려준다. 4xx · 5xx면 HTTPError를 던진다."""
+    response = get_thread_session().get(url, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    return response.content
+
+
+def _fetch_image(url: str) -> None:
+    """이미지 바이트를 받아 그 주소를 기다리는 카드 모두에 넘긴다 — 워커 스레드 (#168 · #564 · #704).
+
+    QPixmap 생성 · 스케일 · setPixmap은 GUI 스레드 전용이라 여기서 하지 않는다. 디코드 이후는
+    카드의 `_onImageFetched`(메인 스레드)가 한다. 카드는 `MainCall`로만 가리킨다. 실패하면 카드에
+    아무것도 넘기지 않아 라벨이 기본 이미지로 남고, 로그는 주소마다 한 줄이다.
+    """
+    data: bytes | None = None
+    try:
+        data = _get_image_bytes(url)
+    except Exception as e:
+        logger.error(f"Error loading image from {url}: {e}")
+    with _image_waiters_lock:
+        waiters = _image_waiters.pop(url, [])
+    if data is None:
+        return
+    for card, kind, max_height in waiters:
+        card("_imageFetched", kind, data, url, max_height)
+
+
+def _request_image(card: MainCall, kind: str, url: str, max_height: int) -> None:
+    """카드가 주소의 이미지를 기다리게 하고, 그 주소를 받는 중이 아니면 받기를 시작한다 (#704).
+
+    같은 주소를 받는 중이면 요청을 더 보내지 않는다 — 결과는 받는 중인 요청이 함께 넘긴다.
+    """
+    with _image_waiters_lock:
+        waiting = _image_waiters.get(url)
+        if waiting is not None:
+            waiting.append((card, kind, max_height))
+            return
+        _image_waiters[url] = [(card, kind, max_height)]
+    try:
+        threading.Thread(target=_fetch_image, args=(url,), daemon=True).start()
+    except RuntimeError:
+        # 스레드를 못 띄우면 그 주소를 뺀다 — 남기면 뒤에 같은 주소를 부르는 카드가 기다리기만 한다
+        with _image_waiters_lock:
+            _image_waiters.pop(url, None)
+        raise
+
 
 class ContentItemWidget(QWidget, Ui_ContentItemWidget):
-    """컨텐츠 정보를 표시하는 커스텀 위젯"""
+    """목록의 카드 한 장 — 세 줄(채널 · 날짜 / 제목 / 상태 · 정보)과 카드 버튼 (#244 · #245 · #550).
 
-    textChanged = Signal(str)
-    deleteRequest = Signal()
-    pauseRequest = Signal()   # 진행 카드의 ⏸ (#245 상태별 조작)
-    retryRequest = Signal()   # 실패 카드의 ↻ (#245 상태별 조작)
-    sectionEditRequest = Signal()  # 대기 카드의 구간 요약(재생 시간 자리) 클릭 (#309)
-    # 구간이 있는 카드의 해상도가 바뀌었다 (#309) — 뷰모델이 구간을 새 해상도에 다시 맞춘다
-    sectionRefitRequest = Signal()
-    expandedChanged = Signal(bool)  # 해상도 펼침/접힘 — 목록이 "한 번에 하나"를 맞춘다
+    카드는 보이기만 한다 — 제목 · 저장 위치 · 해상도 · 구간 바꾸기는 카드 편집 창(✎ · 더블 클릭)이
+    한다(#545 · #550, 설계 §12.1). 카드 버튼은 평소 숨고 호버 · 키보드 초점 때 그 상태의 버튼을
+    보인다. 키보드 초점은 카드 하나가 Tab 한 번이다 — 버튼은 Tab 차례에 없고 Enter가 더블 클릭과
+    같은 일을 한다.
+    """
 
-    # 워커 스레드 → 메인 스레드 중계 (#168). 위젯·아이템 조작은 반드시 메인
-    # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계
-    # 규칙을 content 경로에도 적용한다
-    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트 — 세그먼트 기반이면 "")
-    _imageFetched = Signal(object, object, str, int, str)  # (label, bytes, url, maxHeight, type)
+    deleteRequest = Signal()  # ✕ — 받는 중 카드의 「멈추고 지우기」 확인은 목록이 한다
+    pauseRequest = Signal()  # ‖ · ▶ — 전역 일시정지 · 이어 받기와 같다(#245)
+    retryRequest = Signal()  # 실패 카드의 다시 시도 — 실패한 구간만 다시 받는다(#309)
+    editRequest = Signal()  # 대기 카드의 ✎ · 더블 클릭 · Enter — 카드 편집 창 (#545)
+    # 대기 카드의 ✂ — 구간 창을 바로 연다. 카드 편집 창을 거치지 않는다(오너 2026-11-15, #599)
+    sectionEditRequest = Signal()
+    # 해상도 크기 조회 결과가 아이템에 들어갔다 (#545) — (해상도 목록 번호, 크기 글). 열린 카드
+    # 편집 창이 해상도 목록의 크기를 고친다. 창이 닫혀 지워진 뒤에 와도 연결이 함께 끊긴다
+    repSizeChanged = Signal(int, str)
+    hoverChanged = Signal(bool)  # 호버가 켜지고 꺼졌다 — 목록이 포인터 밑 카드를 기억한다(#550)
 
-    def __init__(self, item: ContentItem, index=0, parent=None):
+    # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
+    # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
+    # 경로에도 적용한다. 워커는 카드를 잡지 않고 `MainCall`로 이 시그널을 메인 스레드에서 낸다(#564)
+    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트)
+    _imageFetched = Signal(str, object, str, int)  # (종류, bytes, url, maxHeight)
+
+    def __init__(self, item: ContentItem, index: int = 0, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.item = item  # ContentItem 저장
         self.index = index  # 인덱스 저장
-        self.isEditing = False
-        # 해상도 pill 모드(#244 3행 정리) — setupUi 전에 있어야 applyStateStyle이 읽는다.
-        # 모드는 _layoutRowThree가 폭을 보고 정한다: "all"(전부, 들어갈 때) /
-        # "collapsed"(선택 하나 [▾], 안 들어갈 때) / "expanded"(접힌 것을 유저가 펼침) /
-        # "hidden"(대기 아님). _expanded는 유저 조작 기억이고 모드는 폭이 정한다.
-        self._expanded = False
-        self._pillMode = "all"
-        self._layingOutRowThree = False
-        self._userPicked = False  # 유저가 pill을 직접 고른 적이 있는가 — 늦게 온 크기 조회가 이를 덮지 않는다
-        self._selectedButton: ResolutionPill | None = None
-        self._pillRows: list[QHBoxLayout] = []  # 펼쳐서 넘친 pill을 받는 추가 행(0개가 기본)
-        self._pillRowOf: dict[int, int] = {}    # id(pill) → 지금 놓인 행 번호(0 = 3행)
-        self._rowStrut: QWidget | None = None       # 펼친 동안 3행 세로 정책을 지키는 0폭 버팀목
-        self._thumbnailSource: QPixmap | None = None  # 표시 전에 받은 썸네일 원본 — 첫 표시에서 다시 그리고 놓는다 (#288)
-        self.buttons: list[ResolutionPill] = []
+        # 사용자가 해상도를 고른 적이 있는가(편집 창) — 늦게 온 크기 조회가 이를 덮지 않는다
+        self._userPicked = False
+        self._pickedIndex = 0  # 고른 해상도의 목록 번호(내림차순 정렬 뒤)
+        self._hovered = False
+        self._keyFocus = False
+        # 창이 비활성이 되어 초점을 잃을 때의 초점 종류(키보드면 True) — 창이 다시 활성이 되어
+        # 초점이 돌아오면 이 값을 쓴다. 그 밖의 까닭으로 잃었으면 None (#561)
+        self._focusBeforeLeaving: bool | None = None
+        self._picking = (
+            False  # 목록이 선택 모드다 — 카드 버튼을 숨기고 누름 · 더블 클릭이 고르기다(#561)
+        )
+        # 고르기를 한 Space를 누르고 있는지 — 그동안 오는 키 반복 · 마우스 누름은 고르지 않는다(#561 · #611)
+        self._spaceHeld = False
+        # 왼쪽 버튼을 누른 채인지 — 그동안 Space는 무시한다(먼저 시작한 누름만 따른다, #561 · #611)
+        self._mouseHeld = False
+        self._tipsInstalled = False  # 말풍선 필터를 걸었는지 — 처음 호버할 때 건다
+        self._levelTexts: list[card_text.SlotTexts] = []  # 접는 단계마다의 3줄 글(#554)
+        self._needs: list[int] | None = None  # 단계마다 3줄 필요 폭 — 글이 바뀌면 다시 센다
+        self._level = 0  # 지금 3줄 접는 단계
+        self._appliedLevel = -1  # 라벨에 놓은 단계 — 다르면 글을 다시 놓는다
+        self._showYear = True  # 날짜에 연도를 적는지 — 목록이 정한다
+        self._shown = 0.0  # 막대가 지금 보이는 진행 비율(0 ~ 1)
+        self._motion: QVariantAnimation | None = None  # 도는 진행 모션 — 없으면 None
+        # 도는 모션이 완료 · 실패 · 색조 걷기면 그 모션이 가는 상태 — 아니면 None(#571)
+        self._motionGoal: DownloadState | None = None
+        self._stillAt = -float("inf")  # 애니메이션 끔에서 막대를 마지막으로 바꾼 때(ms, `_now_ms`)
+        self._stillPending = False  # 애니메이션 끔에서 미룬 막대 바꾸기가 걸려 있는지
+        self._previousState: object = None  # 직전 applyStateStyle의 상태 — 중지를 알아본다
+        self._imageLabels: dict[str, QLabel] = {}  # 이미지 종류 → 받은 그림을 놓을 라벨(#564)
+        # 받은 썸네일을 큰 칸(110×62)에 맞춰 줄인 그림 — 썸네일 줄이기를 바꾸면 이것으로 다시 그린다(#645).
+        # 원본을 들지 않는다 — 1000장이면 원본 크기만큼 메모리가 늘어난다
+        self._thumbSource: QPixmap | None = None
         self.setupUi(self)
-        self._sizeThumbnail()  # 컨텐츠 열 높이가 정해진 뒤, 이미지 로드 전에
+        # 카드 하나가 Tab 한 번이다. 마우스로는 초점을 받지 않는다 — focus ring은 키보드 초점만
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self._setupThreadRelays()  # setupDynamicUi가 스레드를 띄우기 전에 연결돼야 한다 (#168)
         self.setupDynamicUi()
         self.setupSignals()  # 시그널 연결
 
-    def _setupThreadRelays(self):
+    def _setupThreadRelays(self) -> None:
         self._repSizeFetched.connect(self._onRepSizeFetched)
         self._imageFetched.connect(self._onImageFetched)
-
-    def _sizeThumbnail(self) -> None:
-        """썸네일을 우측 컨텐츠 열의 실제 높이에 맞춰 16:9로 고정한다.
-
-        "원하는 카드 높이에서 16:9로 폭이 나온다"(#244 확정 설계) — 카드
-        높이는 우측 3행(글자 크기·행 간격 토큰)이 정하고, 썸네일은 그
-        높이를 가득 채우도록 따라간다. theme.py 토큰을 바꾸면 썸네일도
-        자동으로 맞춰진다.
-
-        `ensurePolished()`가 먼저다 — 전역 QSS의 위계 폰트(@fontSizeTitle
-        등)는 polish 시점에 위젯 폰트로 병합되는데, 그 전에 sizeHint를
-        읽으면 기본 폰트 기준의 틀린 높이가 나온다(실측 확인).
-
-        2행은 제목 입력칸의 높이로 잡는다(#288) — 라벨과 입력칸은 같은 자리를 번갈아
-        쓰므로, 낮은 라벨에 맞추면 편집으로 들어갈 때 행이 자라 카드가 길어지고 3행이
-        밀린다. 숨은 입력칸의 힌트는 레이아웃 캐시에 남았다 지워졌다 하므로 그것에 기대지
-        않고 라벨의 최소 높이로 박는다.
-
-        칸 크기가 바뀌었고 받아 둔 그림이 있으면 새 크기로 다시 그린다 — 그림은 도착한
-        때의 칸 크기로 그려지므로, 표시 전에 도착하면 표시 뒤(showEvent)의 크기와 어긋난다.
-        """
-        if self._expanded:
-            # 펼쳐서 늘어난 높이는 잠깐이다 — 썸네일은 접힌 높이를 유지한다
-            return
-        for label in (self.channelNameLabel, self.titleLabel, self.statusLabel,
-                      self.fileSizeLabel, self.directoryLabel, self.titleEdit):
-            label.ensurePolished()
-        self.titleLabel.setMinimumHeight(self.titleEdit.sizeHint().height())
-        height = self.contentLayout.sizeHint().height()
-        previous = self.thumbnailLabel.size()
-        self.thumbnailLabel.setFixedSize(round(height * 16 / 9), height)
-        if self._thumbnailSource is not None and self.thumbnailLabel.size() != previous:
-            box = self.thumbnailLabel.size()
-            self.thumbnailLabel.setPixmap(self._composeThumbnail(self._thumbnailSource, box))
 
     def _placeProgressBar(self) -> None:
         """하단 진행바를 카드 바닥에 오버레이로 배치한다 (#245).
@@ -225,51 +442,344 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """
         bar_h = theme.METRICS["barHeight"]
         frame = self.contentFrame
-        bar_y = frame.height() - bar_h - 1
-        self.progressBar.setGeometry(1, bar_y, frame.width() - 2, bar_h)
-        # 카드 곡률로 잘라낸다 — 바 자체의 QSS border-radius는 높이(4px)에
-        # 눌려 카드 반지름(12px)을 못 따라가고, 그 결과 막대 양끝이 카드의
-        # 둥근 모서리 바깥으로 튀어나온다(실기 렌더 실측 — 바닥 모서리에
-        # 트랙·진행색 조각이 카드 몸통 밖에 남는다). 프레임 테두리 안쪽의
-        # 둥근 사각형을 바 좌표계로 옮겨 마스크로 건다. 값(QRegion)이라
-        # 카드에 상주하는 파이썬 객체가 아니다.
-        radius = theme.METRICS["cardRadius"] - 1
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 1 - bar_y, frame.width() - 2, frame.height() - 2), radius, radius)
-        self.progressBar.setMask(QRegion(path.toFillPolygon().toPolygon(), Qt.FillRule.WindingFill))
+        # 행 아래끝에 놓는다 — 아래 끝이 구분선 자리와 겹치고, 트랙은 그리지 않는다(구분선이 트랙, 설계 §13 ·
+        # #611). 행 좌우 끝까지다(모서리 0이라 잘라 낼 것이 없다)
+        self.progressBar.setGeometry(0, frame.height() - bar_h, frame.width(), bar_h)
         self.progressBar.raise_()
 
-    def resizeEvent(self, event):
+    def _placeCardButtons(self) -> None:
+        """카드 버튼 상자를 1줄 오른쪽 끝에, 덮개를 그 밑에 놓는다 (#550).
+
+        상자 세로 가운데를 1줄 세로 가운데에 맞춘다 — 상자(24)가 1줄(16)보다 커서 위아래로 4씩 넘치고,
+        위끝을 썸네일 위끝에 두면 오버레이가 2줄 제목 글자를 가린다(176j). 오버레이는 버튼 상자 왼쪽
+        ``SOLID + FADE``부터 1줄 오른쪽 끝까지 덮는다 — 버튼 밑의 채널명 · 날짜 글이 버튼과 겹쳐 보이지 않게.
+        """
+        box = self.hoverBox
+        # 숨은 동안 버튼 수가 바뀌었으면 레이아웃 힌트가 옛 값이다 — 먼저 다시 계산시킨다
+        box.layout().invalidate()
+        box.layout().activate()
+        box.adjustSize()
+        row = self.topRow.geometry()
+        right = row.right() + 1
+        top = row.top() + (row.height() - box.height()) // 2
+        box.move(right - box.width(), top)
+        shade_left = max(row.left(), box.x() - HoverShade.SOLID - HoverShade.FADE)
+        self.hoverShade.setGeometry(shade_left, top, right - shade_left, box.height())
+        self.hoverShade.raise_()
+        box.raise_()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._placeProgressBar()
-        self._layoutRowThree()  # 폭이 바뀌면 pill 모드·줄바꿈·경로 모양이 바뀐다
+        if self.hoverBox.isVisibleTo(self):
+            self._placeCardButtons()
+        self._fitRow3()
 
-    def showEvent(self, event):
-        """첫 표시 직후 3행 판정을 한 번 더 돌린다 (#245).
+    def showEvent(self, event: QShowEvent) -> None:
+        """첫 표시 직후 3줄 폭 맞추기를 한 번 더 돌린다 (#245).
 
-        첫 표시에서 resizeEvent는 자식 contentFrame의 레이아웃이 활성화되기
-        **전에** 도착한다 — Qt의 show_helper가 대기 중이던 Resize를 자식 표시
-        전에 보내고, showEvent는 자식 표시 **후에** 보낸다. 그때 3행 폭이 0이라
-        _layoutRowThree가 "배치 전"으로 끝나면, 이후 크기가 안 바뀌는 한 판정이
-        영영 안 돈다(보이는 목록에 카드를 추가하는 실제 경로에서 좁은 창인데
-        경로가 아이콘으로 접히지 않고, 창을 흔들어야 고쳐지는 결함 — 실기·
-        offscreen 둘 다 재현). showEvent 시점엔 자식 레이아웃이 잡혀 있다.
+        첫 표시에서 resizeEvent는 자식 contentFrame의 레이아웃이 활성화되기 **전에** 도착한다 —
+        Qt의 show_helper가 대기 중이던 Resize를 자식 표시 전에 보내고, showEvent는 자식 표시
+        **후에** 보낸다. 그때 3줄 폭이 0이라 맞추기가 "배치 전"으로 끝나면, 이후 크기가 안 바뀌는
+        한 다시 돌지 않는다. showEvent 시점엔 자식 레이아웃이 잡혀 있다.
         """
         super().showEvent(event)
-        # 생성 중에 잰 행 높이 힌트는 표시 전이라 작을 수 있다(1행 16 → 20px 실측) — 표시 뒤의
-        # 힌트로 썸네일을 다시 맞춘다. 숨은 제목 입력칸의 힌트가 이 차이를 가려 왔다 (#288)
-        self._sizeThumbnail()
-        self._thumbnailSource = None  # 다시 그렸으니 원본을 놓는다 — 카드마다 원본을 들고 있지 않는다
-        self._layoutRowThree()
+        self._fitRow3()
+        # 누른 채 숨었다가(지우기 · 필터) 다시 보이는 카드는 Space를 떼지 않은 것으로 남지 않게 한다(#561)
+        self._spaceHeld = False
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """숨는 카드(필터 · 지우기)는 완료 · 실패 · 색조 걷기 모션을 멈추고 마지막 모양으로 간다 (#571)."""
+        super().hideEvent(event)
+        self._finishStepMotion()
+        # 누른 채 숨으면(Ctrl+누름 뒤 Delete 등) Qt가 누름 대상을 풀어 뗌이 오지 않는다 — 되살린 카드의 Space가
+        # 막히지 않게 지운다(#611)
+        self._mouseHeld = False
+
+    # ---- 호버 · 키보드 초점 — 카드 버튼을 보이는 때 (#550) ----
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        super().enterEvent(event)
+        self.setHovered(True)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+        self.setHovered(False)
+
+    def isHovered(self) -> bool:
+        """포인터가 이 카드 위에 있다고 보는지."""
+        return self._hovered
+
+    def setHovered(self, hovered: bool) -> None:
+        """호버를 켜고 끈다 — 카드 바탕 호버 면(`cardHoverBg`, 고른 카드는 선택 면 그대로)와 카드 버튼 (#550).
+
+        포인터의 들어감 · 나감과 목록의 다시 맞추기(`ContentListView._rehover` — 목록이 바뀐 뒤
+        포인터 밑의 카드가 달라졌을 때)가 부른다. 같은 값이면 아무것도 하지 않는다.
+        """
+        if hovered == self._hovered:
+            return
+        if hovered:
+            self._installTips()
+        self._hovered = hovered
+        self.contentFrame.setProperty("hover", hovered)
+        theme.repolish(self.contentFrame)
+        self._syncCardButtons()
+        self.hoverChanged.emit(hovered)
+
+    def _installTips(self) -> None:
+        """툴팁이 달릴 수 있는 위젯에 말풍선 필터를 건다 — 카드마다 처음 호버할 때 한 번 (#550).
+
+        툴팁은 모두 말풍선으로 뜬다(설계 §12.1 「툴팁」). 카드 버튼 툴팁은 바로(`BUTTON_TIP_DELAY_MS` 0),
+        카드 글 툴팁(잘린 제목 · 잘린 채널명 · 실패 사유 · 다른 저장 위치)은 `TEXT_TIP_DELAY_MS`(600) 머문 뒤에
+        페이드로 뜬다(오너 2026-11-15, #599 · #610). 필터(#536)는 카드 버튼과 글 위젯에만
+        건다 — 카드 전체 · 모든 자식에 걸면 그 위젯들의 모든 이벤트를 파이썬 필터로 끌어온다. 잘렸을
+        때만 툴팁이 달리는 글도 미리 걸고, 툴팁이 비면 띄우지 않는다(`TipFilter._allowed`).
+
+        만들 때가 아니라 처음 호버할 때 건다 — 카드 1000장의 목록에서 카드마다 필터를 걸면 삽입과
+        필터 칩 전환(카드를 숨기고 보일 때마다 숨김 이벤트가 필터를 지난다)이 눈에 띄게 늘었다(inbox
+        128 실측). 포인터는 카드에 먼저 들어가고 그 안의 위젯에 들어가므로 — Qt는 들어감을 바깥에서
+        안쪽 차례로 보낸다 — 위젯이 들어감을 받기 전에 필터가 걸려 있다.
+        """
+        if self._tipsInstalled:
+            return
+        self._tipsInstalled = True
+        for name in CARD_BUTTON_NAMES:
+            install_tips(getattr(self, name), delayed=True)
+        for name in TIP_LABEL_NAMES:
+            install_tips(getattr(self, name), delayed=True, text=True)
+
+    def hasKeyFocus(self) -> bool:
+        """키보드 초점이 이 카드에 있는지 — focus ring · 카드 버튼을 보이는 때."""
+        return self._keyFocus
+
+    def heldKeyFocus(self) -> bool:
+        """이 카드가 쥔 초점이 키보드 초점인지 — 창이 비활성이면 비활성이 되기 전의 종류다 (#658)."""
+        return self._keyFocus or bool(self._focusBeforeLeaving)
+
+    def takeFocus(self, keyboard: bool) -> None:
+        """지워지는 카드의 초점을 그 종류 그대로 넘겨받는다 (#658).
+
+        창이 활성이면 바로 초점 이벤트가 온다. 확인 대화상자가 떠 있어 창이 비활성이면 창의 초점 위젯만
+        바뀌고, 창이 다시 활성이 될 때 창 활성 까닭으로 초점이 온다 — 그때도 같은 종류가 되게 창을 떠나기 전
+        종류로 적어 둔다.
+        """
+        self._focusBeforeLeaving = keyboard
+        reason = Qt.FocusReason.OtherFocusReason if keyboard else Qt.FocusReason.MouseFocusReason
+        self.setFocus(reason)
+
+    def _setKeyFocus(self, on: bool) -> None:
+        """키보드 초점을 켜고 끈다 — 카드 버튼을 맞추고 목록에 알린다 (#550 · #561).
+
+        초점 표시는 카드가 그리지 않는다 — 목록이 카드 바깥에 focus ring 하나를 그린다
+        (`ContentListView.cardKeyFocusChanged`). 프레임의 `keyFocus` 속성은 남긴다(바깥이 읽는다) —
+        이 속성을 보는 QSS 규칙이 없어 스타일은 다시 계산하지 않는다.
+        """
+        if on == self._keyFocus:
+            return
+        self._keyFocus = on
+        self.contentFrame.setProperty("keyFocus", on)
+        self._syncCardButtons()
+        owner = self._listOwner()
+        if owner is not None:
+            owner.cardKeyFocusChanged(self, on)
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        """초점이 들어왔다 — 목록 밖에서 Tab으로 들어오면 목록이 보이는 차례의 첫(끝) 카드로 옮긴다.
+
+        키보드 초점인지는 초점 이벤트의 사유로 정한다. 창이 다시 활성이 되어 돌아온 초점
+        (`ActiveWindowFocusReason`)은 창을 떠나기 전의 종류를 따른다 — 마우스로 받은 초점이
+        창을 오갔다고 키보드 초점(focus ring)이 되지 않는다(#561). 다른 위젯이 꺼지거나 숨어서 Qt가 넘겨준
+        초점은 넘겨준 쪽의 종류를 따른다 — 마우스로 누른 ■이 꺼져 넘어온 초점에는 고리가 없다(#611 176n).
+        """
+        super().focusInEvent(event)
+        returning = event.reason() == Qt.FocusReason.ActiveWindowFocusReason
+        inherited = HANDOVER.arrived(self, event.reason())
+        if returning and self._focusBeforeLeaving is not None:
+            key = self._focusBeforeLeaving
+        elif inherited is not None:
+            key = inherited
+        else:
+            key = event.reason() not in _POINTER_REASONS
+        self._focusBeforeLeaving = None
+        self._setKeyFocus(key)
+        owner = self._listOwner()
+        if owner is not None:
+            owner.cardFocusEntered(self, event.reason())
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        """초점이 나갔다 — 창이 비활성이 되어 나갔으면 그때의 초점 종류를 기억한다(#561).
+
+        Space를 누른 채 초점이 나가면(↑↓ · Tab · 다른 곳 클릭 · 창 비활성) 그 누름은 고르지 않고 끝낸다.
+        """
+        super().focusOutEvent(event)
+        self._spaceHeld = False  # 뗌은 이 카드로 오지 않는다
+        HANDOVER.left(self, self._keyFocus, event.reason())
+        leaving = event.reason() == Qt.FocusReason.ActiveWindowFocusReason
+        self._focusBeforeLeaving = self._keyFocus if leaving else None
+        self._setKeyFocus(False)
+
+    def focusNextPrevChild(self, next: bool) -> bool:
+        """Tab · Shift+Tab은 보이는 차례(정렬 · 필터 뒤)로 다음 카드에 간다 — 목록이 정한다."""
+        owner = self._listOwner()
+        if owner is not None and owner.stepCardFocus(self, next):
+            return True
+        return super().focusNextPrevChild(next)
+
+    def _listOwner(self) -> QWidget | None:
+        """이 카드를 든 목록(`ContentListView`) — 없으면(카드만 띄운 테스트 · 견본 카드) None.
+
+        목록 모듈은 이 모듈을 import하므로 이름으로 찾지 않고 목록의 메서드로 찾는다.
+        """
+        parent = self.parentWidget()
+        while parent is not None:
+            if hasattr(parent, "stepCardFocus"):
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """카드 키 — Enter · ↑↓ · 선택 모드의 Space (#550 · #561).
+
+        Enter는 더블 클릭과 같은 일(대기 = 편집 창, 완료 = 폴더 열기)이고, 실패 카드에서는 다시 시도다(버튼이
+        Tab 차례 밖이라 키보드로 다시 시도할 길이 이것뿐이다). 선택 모드에서는 Enter가 아무것도 열지 않는다.
+        ↑↓는 보이는 차례로 앞 · 뒤 카드에 초점을 옮긴다 — 끝에서는 그대로다. Delete는 목록의 단축키가 받는다.
+        선택 모드의 Space는 이 카드를 클릭한 것과 같다(Shift+Space = Shift+클릭) — 마우스와 같이 누르는
+        순간 목록의 `cardPicked`로 가고 눌린 바탕은 없다(#611 오너 재실기). 누르고 있어 오는 키 반복은
+        고르지 않는다 — 처음 누름 한 번만. 선택 모드 밖의 Space는 받지 않는다 — Shift가 붙어도 선택 모드로
+        들어가지 않는다.
+        """
+        key = event.key()
+        if key == Qt.Key.Key_Space and self._picking:
+            owner = self._listOwner()
+            if owner is not None:
+                event.accept()
+                # 누르고 있을 때 오는 키 반복은 넘긴다. 마우스로 누른 채면 먼저 시작한 마우스만 따른다(이미 골랐다)
+                if not event.isAutoRepeat() and not self._spaceHeld and not self._mouseHeld:
+                    self._spaceHeld = True
+                    owner.cardPicked(self, event.modifiers())
+                return
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            if self._picking:
+                return
+            if self.item.downloadState == DownloadState.FAILED:
+                self.retryRequest.emit()
+            else:
+                self.activate()
+            return
+        # macOS는 방향키에 키패드 수정자를 단다(Qt 문서) — 그것만 빼고 다른 수정자가 없을 때
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not modifiers:
+            event.accept()
+            owner = self._listOwner()
+            if owner is not None:
+                owner.moveCardFocus(self, key == Qt.Key.Key_Down)
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        """고르기를 한 Space를 떼면 누르고 있음만 끝낸다 — 고르기는 누를 때 끝났다 (#561 · #611)."""
+        if event.key() == Qt.Key.Key_Space and self._spaceHeld:
+            event.accept()
+            if not event.isAutoRepeat():  # 키 반복의 뗌은 아직 누르고 있는 것이다
+                self._spaceHeld = False
+            return
+        super().keyReleaseEvent(event)
+
+    # ---- 선택 모드 (#561) ----
+
+    def isPicking(self) -> bool:
+        """목록이 선택 모드인지 — 카드 버튼이 숨고 누름이 고르기다."""
+        return self._picking
+
+    def setPicking(self, on: bool) -> None:
+        """선택 모드를 켜고 끈다 — 목록이 부른다."""
+        if on != self._picking:
+            self._picking = on
+            self._finishStepMotion()  # 완료 · 실패 모션 도중이면 마지막 모양으로 바로(#571)
+            self._syncCardButtons()
+            self._syncPickMark()
+
+    def _syncPickMark(self) -> None:
+        """썸네일의 체크 원을 선택 모드 · 고름에 맞춘다 — 선택 모드에서만 그린다."""
+        self.thumbnailLabel.setPickMark(self._picking, self.contentFrame.isSelected())
+
+    def isSelected(self) -> bool:
+        """고른 카드인지(강조색 테두리 · 채운 체크 원)."""
+        return self.contentFrame.isSelected()
+
+    def setSelected(self, on: bool, animate: bool = False) -> None:
+        """고른 카드 모양을 켜고 끈다 — 목록이 부른다.
+
+        왼쪽 강조색 띠는 카드 면과 progress bar가 함께 그린다 — 면 위에 놓인 progress bar가 면의 아래끝을
+        가리므로 그 자리의 띠는 progress bar가 덧그린다(`CardProgress`). `animate`면 띠가 자라고 줄어든다
+        (`CardFace.setSelected`, #611).
+        """
+        self.contentFrame.setSelected(on, animate)
+        self.progressBar.setPicked(on)
+        self._syncPickMark()
+
+    # ---- 고르기 — 마우스 · Space 모두 누를 때 (#561 · #611) ----
+    # 마우스 왼쪽 버튼과 Space는 누르는 순간 고르거나 푼다(Windows 탐색기 등 표준 동작, 오너 실기 2026-11-16) —
+    # 눌린 바탕은 없다(#611 176i). 둘 중 먼저 누른 것만 따르고, 누르고 있는 동안 다른 쪽 누름은 고르지 않는다.
+    # 드래그로 순서 바꾸기(2.13.0)가 들어오면 이미 고른 카드를 누를 때만 고르기를 뗄 때로 미룬다 — 누름이
+    # 끌기의 시작일 수 있어서다. 고르지 않은 카드는 그때도 누를 때 고른다
+
+    def _pressPick(self, event: QMouseEvent) -> None:
+        """왼쪽 버튼 누름을 목록에 알리고, 고르기를 시작하는 누름이면 바로 고른다(#611).
+
+        목록이 「고르기를 시작하는 누름」이라고 답하면(선택 모드, 또는 Ctrl/⌘ · Shift와 함께) 그 자리에서
+        `cardPicked`를 부른다. Space를 누른 채면 먼저 시작한 Space만 따른다(두 번 고르지 않는다).
+        """
+        owner = self._listOwner()
+        if owner is None or self._spaceHeld:
+            return
+        modifiers = event.modifiers()
+        if owner.cardPressed(self, modifiers):
+            owner.cardPicked(self, modifiers)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """카드 바탕 · 글 · 썸네일을 누르면 목록에 알린다 — 고르기는 누를 때 한다(#611).
+
+        카드 버튼은 누름을 스스로 받아 여기 오지 않는다. 목록이 없으면(카드만 띄운 테스트) 기본 처리다.
+        """
+        if event.button() == Qt.MouseButton.LeftButton and self._listOwner() is not None:
+            event.accept()
+            self._mouseHeld = True
+            self._pressPick(event)
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        """왼쪽 버튼 뗌은 받기만 한다 — 고르기는 누를 때 끝났다(#611)."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._mouseHeld = False
+            if self._listOwner() is not None:
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def _syncCardButtons(self) -> None:
+        """카드 버튼 상자 · 덮개를 호버 · 키보드 초점에 맞춰 보이고 숨긴다 — 선택 모드에서는 늘 숨긴다."""
+        shown = (self._hovered or self._keyFocus) and not self._picking
+        if shown:
+            self._placeCardButtons()
+        self.hoverBox.setVisible(shown)
+        self.hoverShade.setVisible(shown)
+        if shown:
+            self.hoverShade.update()
+
+    def visibleCardButtons(self) -> list[str]:
+        """지금 상태에서 상자에 놓인 카드 버튼 이름 — 왼쪽부터(호버 · 초점이 아니면 상자가 숨는다)."""
+        return [name for name in CARD_BUTTON_NAMES if not getattr(self, name).isHidden()]
 
     def _clampChannelMinWidth(self) -> None:
         """채널명 최소폭을 "자연 폭과 64px 중 작은 쪽"으로 맞춘다.
 
         고정 최소폭 64는 좁은 창에서 채널명이 "..." 하나로 붕괴하는 것을
         막는 장치(#239 흡수)인데, "LCK"처럼 자연 폭이 64보다 좁은 이름에는
-        쓰지도 않는 폭을 예약해 이름과 종류("· video") 사이가 벌어진다
-        (1600px 실기 렌더에서 확인). 이름이 정해진 뒤 최소폭을 자연 폭
-        이하로 눌러 짧은 이름은 딱 붙고, 긴 이름은 64px 바닥을 유지한다.
+        쓰지도 않는 폭을 예약해 이름과 날짜 사이가 벌어진다. 이름이 정해진 뒤
+        최소폭을 자연 폭 이하로 눌러 짧은 이름은 딱 붙고, 긴 이름은 64px 바닥을 유지한다.
         """
         natural = self.channelNameLabel.sizeHint().width()
         self.channelNameLabel.setMinimumWidth(min(64, natural))
@@ -277,84 +787,103 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     def setIndex(self, index: int) -> None:
         """카드의 정렬 순번을 갱신한다 (#235 → #244 재설계로 표시는 제거).
 
-        "#0" 번호 라벨은 #244 카드 재설계에서 없어졌다(오너 확정 — 유저에게
-        의미 있는 정보가 아니었다). 순번 자체는 삭제 후 재번호매김(#235,
-        `app/widgets/view.py::_renumberAll`)이 이 메서드로 계속 유지한다 —
-        표시가 없어도 위젯·모델 행의 대응이 어긋나지 않게 하는 값이다.
+        순번 자체는 삭제 후 재번호매김(#235, `app/widgets/view.py::_renumberAll`)이 이
+        메서드로 계속 유지한다 — 표시가 없어도 위젯·모델 행의 대응이 어긋나지 않게 하는 값이다.
         """
         self.index = index
 
-    def setupDynamicUi(self):
-        icon = theme.METRICS["iconSize"]
+    def setupDynamicUi(self) -> None:
+        icon = theme.METRICS["cardStatusIcon"]
         self.loadImageFromUrl(self.channelImageLabel, self.item.channel_image_url, icon, "channel")
-        self.loadImageFromUrl(self.thumbnailLabel, self.item.thumbnail_url, self.thumbnailLabel.height(), "thumbnail")
-        self.channelNameLabel.setText(self.item.channel_name) # 채널 이름 업데이트
-        self._clampChannelMinWidth()
-        # 조작 도형(app/widgets/icons.py) — 평소 muted, 호버에서 강조. 삭제는
-        # 호버에서만 실패색(빨강)이 된다(항상 빨간 ❌는 카드에서 삭제만 튀는
-        # 위계 역전이었다 #244). pauseButton의 도형(pause↔resume)은 상태에
-        # 따라 applyStateStyle이 바꾼다.
+        self.loadImageFromUrl(
+            self.thumbnailLabel, self.item.thumbnail_url, self.thumbnailLabel.height(), "thumbnail"
+        )
+        # 조작 도형(app/widgets/icons.py) — 평소 muted, 호버에서 강조. 삭제는 호버에서만
+        # 실패색(빨강)이 된다(#244). pauseButton의 도형(pause↔resume)은 applyStateStyle이 바꾼다
         self.deleteButton.setIconName("delete")
         self.deleteButton.setHoverToken("stateFailed")
         self.pauseButton.setIconName("pause")
         self.retryButton.setIconName("retry")
         self.openDirectoryButton.setIconName("folder")
-        # 대기 카드의 두 조작 (#309) — 저장 위치 버튼의 도형은 _updatePathVisibility가 정한다
-        self.sectionEditButton.setIconName("scissors")
-        self.sectionEditButton.setToolTip(self.tr("Edit sections"))
-        self.setIndex(self.index)  # 인덱스 업데이트
-        self.titleLabel.setText(self.item.title) # 제목 업데이트
-        self.titleEdit.setText(self.item.title) # 제목 업데이트
-        self.titleEdit.setVisible(False) # 제목 수정용 QLineEdit 숨김
-        self._refreshPathLabel()
+        self.editButton.setIconName("edit")  # 카드 편집 창 (#545)
+        self.sectionButton.setIconName("scissors")  # 구간 창 (#599)
+        self.pathIcon.setIconName("folder_outline")
+        self._applyHeader()
         self.applyStateStyle()  # setData 전에도 카드가 무스타일로 보이지 않게 (#227)
 
-    def _refreshPathLabel(self) -> None:
-        """경로 라벨 — 표시는 축약형(폭이 모자라면 PathLabel이 단계별로 더 줄임), 전문은 툴팁 (#245)."""
-        self.directoryLabel.setPathParts(*path_display_parts(self.item.download_path))
-        self.directoryLabel.setToolTip(self.item.download_path)
-        # 저장 위치 버튼 — 무엇을 하는 버튼인지가 먼저, 지금의 경로가 그 아래
-        change_text = self.tr("Change save location")
-        self.pathButton.setToolTip(f"{change_text}\n{self.item.download_path}")
+    def _applyHeader(self) -> None:
+        """1 · 2줄(채널명 · 날짜 · 저장될 파일 이름)과 3줄 저장 위치를 아이템에 맞춘다.
 
-    def setupSignals(self):
+        2줄은 영상 제목이 아니라 저장될 파일 이름이다(#703). 상태가 바뀔 때마다(`setData`) 다시
+        쓴다 — 받기를 시작하면 정해진 산출물 이름으로 바뀐다.
+        """
+        self.channelNameLabel.setText(self.item.channel_name)
+        self._clampChannelMinWidth()
+        self.dateLabel.setText(card_text.upload_date_text(self.item, self._showYear))
+        self._refreshFileName()
+        self._refreshPathLabel()
+
+    def _refreshFileName(self) -> None:
+        """2줄 저장될 파일 이름을 아이템의 파일 이름 · 상태로 다시 쓴다 (#703).
+
+        해상도를 고를 때(`_pick`)도 부른다 — 카드를 만들 때는 `setData` 뒤에 기본 해상도를 고르고, 고르기가
+        이름 안의 해상도 글을 바꾼다(#648).
+        """
+        shown, whole = card_file_name(self.item)
+        self.titleLabel.setText(shown)
+        self.titleLabel.setElidedTip(whole)
+
+    def _pathShown(self) -> bool:
+        """저장 위치를 3줄에 보이는지 — 기본 위치와 다를 때만이다(#245 · #550).
+
+        같은 값을 카드마다 되풀이하는 것은 정보가 아니다 — 다르다는 것 자체가 정보다.
+        """
+        path = self.item.download_path
+        return bool(path) and path != _global_download_path
+
+    def _refreshPathLabel(self) -> None:
+        """저장 위치 — 회색 폴더 윤곽 + 마지막 폴더 이름. 누를 수 없고 툴팁에 전체 경로 (#550)."""
+        shown = self._pathShown()
+        self._needs = None  # 저장 위치가 바뀌면 필요 폭이 바뀐다
+        self._appliedLevel = -1
+        self.pathIcon.setVisible(shown)
+        self.directoryLabel.setVisible(shown)
+        if not shown:
+            return
+        path = self.item.download_path
+        self.directoryLabel.setText(last_folder_name(path))
+        self.directoryLabel.setToolTip(path)
+        self.pathIcon.setToolTip(path)
+
+    def setupSignals(self) -> None:
         self.deleteButton.clicked.connect(self.requestDelete)
-        self.titleLabel.mousePressEvent = self.startTitleEditing
-        self.titleEdit.editingFinished.connect(self.finishTitleEditing)
-        self.directoryLabel.mousePressEvent = self.choosePath
-        self.fileSizeLabel.mousePressEvent = self.requestSectionEdit  # 구간 편집 창 (#309)
-        # 위 줄의 두 버튼 (#309) — 글자를 눌렀을 때와 같은 함수를 부른다. clicked가 싣는
-        # checked(bool)가 event 자리로 가지 않게 람다로 받는다
-        self.pathButton.clicked.connect(lambda: self.choosePath())
-        self.sectionEditButton.clicked.connect(lambda: self.requestSectionEdit())
+        self.editButton.clicked.connect(self.requestEdit)
+        self.sectionButton.clicked.connect(self.requestSectionEdit)
         self.openDirectoryButton.clicked.connect(self.requestOpenDir)
         self.pauseButton.clicked.connect(self.pauseRequest.emit)
         self.retryButton.clicked.connect(self.retryRequest.emit)
 
-    def addRepresentationButtons(self):
-        """
-        해상도 목록(Representation)을 정렬 후, 버튼을 생성해 Resolution 영역에 배치한다.
-        """
+    # ---- 해상도 — 카드는 고른 것을 보이기만 한다. 고르기는 편집 창 (#550) ----
 
-        self.buttons = []
-        self._userPicked = False  # pill을 새로 만들면 선택 기억도 새로 시작한다
+    def loadRepresentations(self) -> None:
+        """해상도 목록을 내림차순으로 정렬하고 크기를 조회하며 기본 해상도를 고른다.
+
+        기본은 아이템의 `preferred_resolution`(등록한 때의 설정 — 없으면 그보다 낮은 것 중 가장 높은 것,
+        None이면 가장 높은 것, #646)이다.
+
+        카드에는 해상도 버튼이 없다(#550 — 고르기는 카드 편집 창). 정렬 · 크기 조회 · 기본
+        선택은 그대로 카드가 한다 — 편집 창의 해상도 목록이 이 정렬과 크기를 읽는다.
+        """
+        self._userPicked = False
+        self._pickedIndex = 0
         # LOADING 자리표시 아이템은 해상도 목록이 아직 없다 (#124)
         if not self.item.unique_reps:
             return
-        # 표시 순서는 **내림차순**(높은 해상도가 왼쓸) — #245 오너 확정.
-        # ①기본 선택이 최고 해상도라, 오름차순이면 선택 pill이 맨 오른쪽에
-        # 놓여 해상도 개수가 다른 카드(VOD 3개/클립 2개) 사이에서 선택
-        # 표시의 x가 지그재그로 흩어진다. 내림차순이면 항상 맨 앞 한 줄이다.
-        # ②pill은 어떤 폭에서도 전부 보인다(접지 않는다 — #245 확정). 3행에서
-        # 줄어드는 것은 다운로드 경로 하나뿐이다(_layoutRowThree) — 단 pill 전부가
-        # 크기와 함께 안 들어가는 폭에서는 pill이 선택 하나로 접힌다.
-        # core/api·app/network의 내부 정렬(오름차순, 마지막이 자동 선택)은
-        # 건드리지 않고 표시 계층에서만 뒤집는다.
-        # ⚠️ 순서는 고정이다 — 클릭해도 pill을 앞으로 옮기지 않는다(옮기면
-        # 연속으로 눌러볼 수 없다). 선택만 바뀐다.
-        # 해상도가 같은 두 항목은 원본이 앞이다 — 기본 선택(첫 pill)이 원본이 된다 (#318)
-        # 해상도와 원본 여부가 같은 두 항목은 대역폭이 높은 쪽이 앞이다 (#336). 조회 목록은 그런
-        # 항목을 대역폭 오름차순으로 둔다(core/api/dash.py · playback_tracks.list_streams) —
+        # 순서는 **내림차순**(높은 해상도가 앞) — #245 오너 확정. 기본 선택이 첫 항목이다.
+        # core/media·core/chzzk·app/network의 내부 정렬(오름차순)은 건드리지 않고 표시
+        # 계층에서만 뒤집는다. 해상도가 같은 두 항목은 원본이 앞이다 (#318). 해상도와 원본
+        # 여부가 같은 두 항목은 대역폭이 높은 쪽이 앞이다 (#336). 조회 목록은 그런 항목을
+        # 대역폭 오름차순으로 둔다(core/media/dash.py · playback_tracks.list_streams) —
         # DASH 항목은 대역폭 값을 들지 않으므로 조회 목록의 자리로 정한다
         listed_at = {id(rep): number for number, rep in enumerate(self.item.unique_reps)}
         self.item.unique_reps.sort(
@@ -365,509 +894,157 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             ),
             reverse=True,
         )
+        # 크기 조회가 끝나기 전 표시 — "Unknown"은 실패로 읽혀 "확인 중"으로 표기 (#124).
+        # 세그먼트 방식은 크기를 알 수 없어 조회하지 않고 크기 자리를 비운다 — 카드 3줄과 같다(#731)
+        segment_based = self.item.is_segment_based
+        size_placeholder = "" if segment_based else self.tr("Checking...")
         for unique_rep in self.item.unique_reps:
-            # 크기 조회가 끝나기 전 표시 — "Unknown"은 실패로 읽혀 "확인 중"으로 표기 (#124)
-            unique_rep.append(self.tr("Checking..."))  # 초기 값 설정
+            unique_rep.append(size_placeholder)
+        if not segment_based:
+            for index, (_resolution, base_url, _size) in enumerate(self.item.unique_reps):
+                self._fetchRepSize(index, base_url)
+        resolutions = [_resolution_key(rep[0]) for rep in self.item.unique_reps]
+        self._pick(pick_preferred(resolutions, self.item.preferred_resolution))
 
-        for index, (resolution, base_url, _) in enumerate(self.item.unique_reps):
-            self.addRepresentationButton(resolution, base_url, index)
+    def pickedIndex(self) -> int:
+        """고른 해상도의 목록 번호(내림차순 정렬 뒤)."""
+        return self._pickedIndex
 
-        # 기본 선택 = 최고 해상도 = 내림차순의 첫 pill. 버튼을 넘겨 선택
-        # 표시(비활성=채움)까지 바로 건다 — 크기 조회가 끝나기 전에도 무엇이
-        # 골라져 있는지 보여야 하고, 그래야 카드마다 선택 x가 한 줄로 선다.
-        self.setresolutionUrlSize(self.item.unique_reps[0][0], self.item.unique_reps[0][1], 0, self.buttons[0])
+    def _fetchRepSize(self, index: int, base_url: str) -> None:
+        """해상도 하나의 파일 크기를 워커 스레드에서 조회한다 — 결과는 `_onRepSizeFetched`로.
 
-        # pill(높이 pillHeight)이 3행에 꽂히면 컨텐츠 열이 몇 px 자랄 수
-        # 있다 — 썸네일이 그 높이를 계속 가득 채우도록 다시 맞춘다(#244).
-        self._sizeThumbnail()
-        self._layoutRowThree()
-
-    def _reserveFileSizeWidth(self) -> None:
-        """3행 우측 군집(파일 크기 또는 재생 시간)의 폭을 **먼저** 확보한다 (#245).
-
-        파일 크기·재생 시간은 어떤 폭에서도 말줄임하지 않는다 — 3행에서
-        줄어드는 것은 경로 하나뿐이다. 확보 폭은 **가장 긴 경우** 기준이다:
-        크기 조회 전에는 그 자리에 재생 시간("HH:MM:SS")이 들어오고 그것이
-        크기보다 길 수 있다(실기에서 잘리던 원인 중 하나). 대기 이후에는
-        확정 해상도 접두("1080p · ")가 붙으므로 그 틀도 후보에 넣는다.
-        ElidingLabel의 minimumSizeHint는 작게 고정돼 있어 setMinimumWidth로
-        바닥을 올려야 레이아웃이 이 라벨을 쥐어짜지 않는다.
+        워커에는 값과 `MainCall`만 넘긴다 — 카드를 잡으면 카드가 워커 스레드에서 지워질 수
+        있다(#564). 카드가 결과보다 먼저 지워지면 결과는 버려진다.
         """
-        label = self.fileSizeLabel
-        metrics = label.fontMetrics()
-        item = self.item
-        candidates = [label.text(), strftime("%H:%M:%S", gmtime(item.duration or 0)), "0000.00 MB"]
-        if item.downloadState != DownloadState.WAITING and item.resolution:
-            candidates.append(f"{self._resolutionText()} · 0000.00 MB")
-        label.setMinimumWidth(max(metrics.horizontalAdvance(text) for text in candidates) + 4)
+        threading.Thread(
+            target=_fetch_rep_size,
+            args=(MainCall(self), index, base_url),
+            daemon=True,
+        ).start()
 
-    def _pathMinTextWidth(self) -> int:
-        """경로 텍스트가 의미 있게 남는 최소 폭 — 뿌리 + `…` + 마지막 폴더 여섯 자쯤."""
-        return self.directoryLabel.fontMetrics().horizontalAdvance("~/…/abcdef")
+    def _onRepSizeFetched(self, index: int, size_text: str) -> None:
+        """해상도 크기 조회 결과를 아이템에 반영한다 — 메인 스레드 (#168).
 
-    def _sizeShown(self) -> bool:
-        """파일 크기(또는 재생 시간)가 3행에 보이는 상태인가 — 실패만 사유가 그 자리를 쓴다."""
-        return self.item.downloadState != DownloadState.FAILED
-
-    def _pillsFit(self, row_width: int, spacing: int) -> bool:
-        """pill 전부가 크기와 함께 3행 한 줄에 들어가는가 — 접힘 여부의 유일한 판정.
-
-        절대 px가 아니라 지금 pill들의 자연 폭(naturalWidth — ▾ 몫 제외)으로 묻는다.
-        손익분기는 OS 폰트·유저 폰트 크기·DPI·pill 개수마다 다르다(실측 Win 408 /
-        macOS 416 / Ubuntu 413, 4자리 세트면 +14 — 경로 아이콘이 있던 때의 값이다). 경로는
-        자리를 요구하지 않는다 — #245의 우선순위대로 텍스트는 접힘보다 먼저 양보한다.
+        고른 해상도의 크기면 정보 글을 고친다. 사용자가 편집 창에서 고른 것을 늦게 온 조회가
+        기본 선택으로 되돌리지 않는다(#244 P-4) — 고른 번호의 결과만 반영한다.
         """
-        need = sum(b.naturalWidth() for b in self.buttons) + (len(self.buttons) - 1) * spacing
-        if self._sizeShown():
-            need += spacing + max(self.fileSizeLabel.minimumWidth(), self.fileSizeLabel.sizeHint().width())
-        return need <= row_width
-
-    def pillMode(self) -> str:
-        """지금 3행의 pill 모드 — "all" / "collapsed" / "expanded" / "hidden" (테스트·상태 확인용)."""
-        return self._pillMode
-
-    def _layoutRowThree(self) -> None:
-        """3행이 폭을 보고 모양을 정하는 **유일한 지점** (#245 경로 → #244 3행 정리 pill).
-
-        무엇이 먼저 양보하나 — 폭이 줄수록 이 순서로만 바뀐다(오너 확정, 역방향 없음):
-        ① 경로 ElideMiddle(PathLabel 단계) → ② 경로 숨김 → ③ 해상도 접힘([1080p ▾]).
-        ③ 뒤에 자리가 남아도 ①·②로 돌아가지 않는다. 파일 크기·재생 시간은 어떤 폭에서도
-        접지 않는다(확보 폭 고정).
-        - pill: 전부 + 크기가 들어가면 **전부**(클릭 한 번에 고른다).
-          안 들어가면 접힘 — 누르면 그 자리에서 펼쳐지고 그동안 경로·크기는 숨는다
-          (펼침 = 유저 조작, 폭이 넓어져 전부 들어가면 풀린다)
-        - 경로: 남는 폭 전부(ElideMiddle). 최소치(_pathMinTextWidth) 아래거나 pill이
-          접혔으면 텍스트를 숨긴다 — 폴더 선택의 진입점은 1행의 저장 위치 버튼에 늘 있다
-
-        판정은 라벨·pill 자신의 현재 폭이 아니라 "행 폭 − 자연 폭들"로만 하므로 표시
-        모드가 바뀌어도 되먹임이 없다. 배치 전(행 폭 0)이면 전부 보이는 모습으로 두고
-        resizeEvent/showEvent에서 다시 온다. 경로가 먼저 양보하도록 라벨 최대폭을
-        "행 폭 − 다른 항목"으로 씌운다(안 씌우면 Qt가 같은 Preferred 정책의 슬롯 텍스트와
-        경로를 나눠 줄여 상태 슬롯이 잘린다 — 560px 실기).
-        """
-        if self._layingOutRowThree:
-            return
-        self._layingOutRowThree = True
-        try:
-            layout = self.resolutionLayout
-            spacing = layout.spacing()
-            row_width = layout.geometry().width()
-            known = row_width > 0
-            # ⓪ 구간 요약 뒤의 알림 — 가장 먼저 양보한다 (#309)
-            if known:
-                self._fitSectionNotice(row_width, spacing)
-                self._fitSizeTotal(row_width, spacing)
-            # ② pill 모드
-            if not self._slotShowsPills():
-                mode = "hidden"
-            elif not known or self._pillsFit(row_width, spacing):
-                mode = "all"
-            elif self._expanded:
-                mode = "expanded"
-            else:
-                mode = "collapsed"
-            if mode != "expanded" and self._expanded:
-                self._expanded = False  # 전부 들어가거나 대기가 아니면 펼침은 의미가 없다
-                self.expandedChanged.emit(False)
-            self._pillMode = mode
-            for button in self.buttons:
-                button.setCaret(mode == "collapsed")
-                button.setVisible(
-                    mode in ("all", "expanded") or (mode == "collapsed" and button is self._selectedButton)
-                )
-            self.fileSizeLabel.setVisible(self._sizeShown() and mode != "expanded")
-            self._packPills()
-            # ③ 경로
-            if not getattr(self, "_pathShown", False) or mode == "expanded":
-                self.directoryLabel.setVisible(False)
-                return
-            if not known:
-                self.directoryLabel.setVisible(True)
-                return
-            used = 0
-            for button in self.buttons:
-                if button.isVisibleTo(self):
-                    used += button.sizeHint().width() + spacing
-            if self.statusLabel.isVisibleTo(self):
-                used += self.statusLabel.sizeHint().width() + spacing
-            if self.fileSizeLabel.isVisibleTo(self):
-                used += max(self.fileSizeLabel.minimumWidth(), self.fileSizeLabel.sizeHint().width()) + spacing
-            available = row_width - used
-            # 접힘(③)이면 자리가 남아도 경로는 숨은 채(②)다 — 순서는 한 방향이다:
-            # ① 경로 ElideMiddle → ② 경로 숨김 → ③ 해상도 접힘. pill을 접어 생긴 자리로
-            # 경로를 다시 펴면 "폭이 모자라면 해상도를 펴야 하나 접은 채 두나"가 정해지지
-            # 않아 카드마다 우선순위가 반대로 보였다(실기: 5-pill 카드는 접힘+텍스트,
-            # 3-pill 카드는 전부+아이콘 — 경로 아이콘이 있던 때다). 단조 판정이어야 같은
-            # 폭에서 같은 모양이다.
-            hidden = mode == "collapsed" or available < self._pathMinTextWidth()
-            self.directoryLabel.setMaximumWidth(max(available, 0) if not hidden else _NO_MAX_WIDTH)
-            self.directoryLabel.setVisible(not hidden)
-        finally:
-            self._layingOutRowThree = False
-
-    def _fitSectionNotice(self, row_width: int, spacing: int) -> None:
-        """구간 요약 뒤의 알림("30fps에 맞춤")을 폭이 될 때만 붙인다 (#309).
-
-        이 자리의 글은 말줄임하지 않고 폭을 먼저 확보하므로(``_reserveFileSizeWidth``), 알림까지
-        붙인 글이 접힌 pill과 함께 한 줄에 안 들어가면 pill이 눌려 잘린다. 그
-        폭에서는 알림을 떼고 요약만 적는다 — 알림의 전문은 툴팁에 남는다. 3행에서 가장 먼저
-        양보하는 것이 이 알림이다.
-
-        판정은 지금 표시 중인 글의 폭이 아니라 "행 폭 − 접힌 pill"로만 한다 —
-        글을 바꿔도 되먹임이 없다.
-        """
-        if not self._sectionCount() or self.item.downloadState != DownloadState.WAITING:
-            return
-        if not self._sectionNotice() and not self._sectionSizeNote():
-            return
-        label = self.fileSizeLabel
-        others = 0
-        selected = self._selectedButton or (self.buttons[0] if self.buttons else None)
-        if selected is not None:
-            others += selected.naturalWidth() + CARET_WIDTH + CARET_GAP + spacing
-        # 긴 것부터 대 본다 — 전부, 유저가 봐야 하는 것만, 알림 없이, 크기도 없이
-        candidates = [
-            self._sectionSummary(),
-            self._sectionSummary(warnings_only=True),
-            self._sectionSummary(with_notice=False),
-            self._sectionSummary(with_notice=False, with_size=False),
-        ]
-        metrics = label.fontMetrics()
-        text = next(
-            (c for c in candidates if metrics.horizontalAdvance(c) + 4 + others <= row_width),
-            candidates[-1],
-        )
-        if label.text() != text:
-            label.setText(text)
-            self._applySectionHint()
-            self._reserveFileSizeWidth()
-
-    def _fitSizeTotal(self, row_width: int, spacing: int) -> None:
-        """받는 중 · 일시정지 카드의 "받은 크기 / 받을 크기"를 폭이 될 때만 다 적는다 (#309).
-
-        이 자리의 글은 말줄임하지 않고 폭을 먼저 확보한다(``_reserveFileSizeWidth``). 둘 다
-        적은 글이 진행 문구 · 경로와 함께 한 줄에 안 들어가면 그것들이 밀려 잘린다 — 그
-        폭에서는 받을 크기를 떼고 받은 크기만 적는다(세그먼트 방식의 카드와 같은 모양이 된다.
-        받을 크기는 변하지 않는 값이고 대기 카드에서 이미 보였다). 3행에서 경로보다 먼저
-        양보하는 것이 받을 크기다.
-
-        판정은 지금 표시 중인 글의 폭이 아니라 "행 폭 − 진행 문구 − 경로의 최소 폭"으로만
-        한다 — 글을 바꿔도 되먹임이 없다.
-        """
-        item = self.item
-        if item.downloadState not in (DownloadState.RUNNING, DownloadState.PAUSED):
-            return
-        full = self._withResolution(self._sizeText(item))
-        short = self._withResolution(self._sizeText(item, with_total=False))
-        if full == short:
-            return
-        others = 0
-        if self.statusLabel.isVisibleTo(self):
-            others += self.statusLabel.sizeHint().width() + spacing
-        if getattr(self, "_pathShown", False):
-            others += self._pathMinTextWidth() + spacing
-        label = self.fileSizeLabel
-        fits = label.fontMetrics().horizontalAdvance(full) + 4 + others <= row_width
-        text = full if fits else short
-        if label.text() != text:
-            label.setText(text)
-            self._reserveFileSizeWidth()
-
-    def _repLabel(self, rep) -> str:
-        """해상도 버튼의 본 글자 — "1080p", 원본이면 "1080p(원본)" (#318).
-
-        치지직 재생기의 화질 메뉴와 같은 모양이다. 프레임률은 본 글자에 넣지 않는다 —
-        _repSecondary가 보조 글자로 준다.
-        """
-        label = f"{rep[0]}p"
-        if ContentItem.rep_is_original(rep):
-            label += self.tr("(source)")
-        return label
-
-    @staticmethod
-    def _repSecondary(rep) -> str:
-        """해상도 버튼의 보조 글자 — 50fps 이상이면 "60fps", 아니면 빈 문자열 (#318)."""
-        frame_rate = ContentItem.rep_frame_rate(rep)
-        return f"{frame_rate}fps" if frame_rate is not None else ""
-
-    def _resolutionText(self) -> str:
-        """확정된 해상도의 표시 — "720p", 짧은 변이 같은 항목이 둘이고 원본을 골랐으면 "720p(원본)" (#318).
-
-        원본 표시를 붙이는 조건은 파일명과 같다(ContentItem.resolution_tag). pill이 사라진
-        뒤에는 고른 것이 둘 중 어느 쪽인지 알 표면이 이 글자뿐이다. 해상도마다 항목이
-        하나인 영상은 숫자만으로 정해지므로 붙이지 않는다.
-        """
-        mark = self.tr("(source)") if self.item.resolution_tag else ""
-        return f"{self.item.resolution}p{mark}"
-
-    def addRepresentationButton(self, resolution, base_url, index):
-        """
-        해상도 버튼을 추가하고, 비동기로 파일 사이즈를 헤더에서 가져와 버튼 텍스트를 업데이트한다.
-        """
-        # pill 모양·선택 표시는 전역 QSS의 [role="resolution"] 규칙이 그린다 (#227).
-        # QSS는 `.className` 선택자를 지원하지 않아 조용히 무시하므로, 동적
-        # 속성(role·selected·caret — app/widgets/pill.py가 심는다)을 속성 선택자로 잡는다
-        button = ResolutionPill(self._repLabel(self.item.unique_reps[index]), self)
-        button.setSecondaryText(self._repSecondary(self.item.unique_reps[index]))
-        # 접혀 있으면 누르는 것은 "펼치기", 펼쳐져 있으면 "고르고 접기"(#244 3행 정리)
-        button.clicked.connect(lambda: self._onPillClicked(index))
-        # 3행 왼쪽부터 순서대로 꽂는다 — 이미 붙은 버튼 수가 곧 다음 자리다
-        # (그 뒤로 [가운데 스트레치, 파일 크기 라벨]이 이어진다). 스트레치
-        # 뒤에 addWidget하면 버튼이 오른쪽으로 밀리고, 스트레치가 없으면
-        # 넓은 창에서 버튼 사이가 균등 분배로 벌어진다(오너 실기 확인,
-        # 1600px에서 간격 335px 실측 — tests/unit/test_card_layout.py 게이트).
-        self.resolutionLayout.insertWidget(len(self.buttons), button)
-        # 소형 pill — 높이만 토큰으로 고정하고 폭은 텍스트에 맞긴다(가로
-        # 여백은 전역 QSS [role="resolution"]의 padding이 준다).
-        button.setFixedHeight(theme.METRICS["pillHeight"])
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # 가시성은 _layoutRowThree가 정한다(대기에서만, 안 들어가면 선택 pill만) —
-        # 생성 직후엔 숨겨 두고 addRepresentationButtons 끝에서 한 번에 맞춘다
-        button.setVisible(False)
-        self.buttons.append(button)
-        self._pillRowOf[id(button)] = 0
-
-        def update_button_text():
-            # 네트워크만 담당한다 — 위젯·아이템 반영은 _onRepSizeFetched(메인 스레드)로 (#168)
-            size_text = ""
-            if not self.item.is_segment_based:
-                try:
-                    resp = get_thread_session().head(base_url, timeout=REQUEST_TIMEOUT)
-                    resp.raise_for_status()
-                    size = int(resp.headers.get('content-length', 0))
-                    if size == 0:
-                        resp = get_thread_session().get(base_url, stream=True, timeout=REQUEST_TIMEOUT)
-                        resp.raise_for_status()
-                        size = int(resp.headers.get('content-length', 0))
-                        resp.close()
-                    size_text = self.setSize(size)
-                except Exception:
-                    # 기존 동작 유지: 조회 실패는 조용히 "Checking..."으로 남는다
-                    return
-            try:
-                self._repSizeFetched.emit(index, size_text)
-            except RuntimeError:
-                pass  # 위젯이 이미 파괴된 뒤의 늦은 완료
-
-        thread = threading.Thread(target=update_button_text, daemon=True)
-        thread.start()
-
-    def _onRepSizeFetched(self, index, size_text):
-        """해상도 크기 조회 결과를 위젯·아이템에 반영한다 — 메인 스레드 (#168)."""
-        if index >= len(self.buttons) or index >= len(self.item.unique_reps):
+        if index >= len(self.item.unique_reps):
             return  # setData로 아이템이 교체된 뒤의 늦은 완료
         if size_text:
             self.item.unique_reps[index][-1] = size_text
-            self.buttons[index].setToolTip(size_text)
-        resolution, base_url = self.item.unique_reps[index][0], self.item.unique_reps[index][1]
-        if self._userPicked:
-            # 유저가 이미 골랐다 — 자동 선택은 건너뛴다(#244 3행 정리 P-4). 늦게 온
-            # 조회가 선택을 1080p로 되돌리던 결함: 접힘 모드에선 pill이 하나만 보여
-            # 뒤집혀도 알아챌 표면이 없다. 고른 해상도의 크기가 도착한 것이면 그
-            # 값으로 크기 표시만 채운다(선택은 그대로).
-            if self.buttons[index] is self._selectedButton:
-                self.setresolutionUrlSize(resolution, base_url, index, self.buttons[index])
+            self.repSizeChanged.emit(index, size_text)  # 열린 편집 창의 해상도 목록 (#545)
+        if index == self._pickedIndex:
+            self._pick(index)
+
+    def _pick(self, index: int) -> None:
+        """해상도 목록의 `index`번을 아이템의 해상도로 고른다 — 대기 카드에서만."""
+        if self.item.downloadState != DownloadState.WAITING:
             return
-        if index == 0:
-            # 기본 선택(최고 해상도 = 내림차순 첫 항목)의 크기가 도착하면 그 값으로
-            # 파일 크기 표시를 채운다 — 아무것도 안 골랐을 때 최고화질이 잡히는 것은 의도다
-            self.setresolutionUrlSize(resolution, base_url, index, self.buttons[index])
+        rep = self.item.unique_reps[index]
+        self._pickedIndex = index
+        # 해상도 · 주소 · 스트림을 함께 고른다 — 해상도가 같은 항목이 둘일 수 있다 (#318). 해상도를 먼저 쓰지
+        # 않는다 — 고르기가 바꾸기 전 해상도로 자동 이름인지 본다(#648)
+        self.item.select_rep(rep)
+        # 세그먼트 기반(m3u8·hls_aes)은 total_size를 미리 알 수 없어 처리하지 않음
+        if not self.item.is_segment_based:
+            self.item.total_size = rep[-1]
+        self._refreshFileName()  # 이름의 {resolution}이 바뀐다
+        self._applyTexts()
 
-    def setresolutionUrlSize(self, resolution, base_url, index=None, button:QPushButton = None):
-        if self.item.downloadState == DownloadState.WAITING:
-            if button is not None:
-                # 선택 = 채움 표시(app/widgets/pill.py) — 버튼은 전부 활성으로 둔다.
-                # 접힌 pill을 눌러 펼쳐야 하므로 선택 pill도 눌려야 한다.
-                for btn in self.buttons:
-                    btn.setSelected(btn is button)
-                if button is not self._selectedButton:
-                    self._selectedButton = button
-                    self._layoutRowThree()  # 접힘이면 보이는 pill이 바뀐다
-            picked_before = (self.item.resolution, self.item.base_url, self.item.stream)
-            self.item.resolution = resolution
-            self.item.base_url = base_url
-            if index is not None:
-                # 해상도가 같은 항목이 둘일 수 있다 — 고른 항목의 스트림까지 기억한다 (#318)
-                self.item.select_rep(self.item.unique_reps[index])
-            picked_now = (self.item.resolution, self.item.base_url, self.item.stream)
-            if self._userPicked and picked_now != picked_before and self._sectionCount():
-                # 유저가 구간이 있는 카드의 해상도를 바꿨다 (#309) — 구간을 새 해상도의 프레임 ·
-                # 길이에 다시 맞추는 것은 뷰모델이 한다(곧바로 선언값으로, 조회가 끝나면
-                # 조회값으로). 카드가 스스로 고른 것(만들어질 때의 기본 선택 · 크기 조회가 늦게
-                # 도착한 자동 선택)과 같은 항목을 다시 고른 것은 알리지 않는다
-                self.sectionRefitRequest.emit()
-            # 세그먼트 기반(m3u8·hls_aes)은 total_size를 미리 알 수 없어 처리하지 않음
-            if not self.item.is_segment_based and index is not None:
-                self.item.total_size = self.item.unique_reps[index][-1]
-            if self._sectionCount():
-                # 구간이 있는 카드는 이 자리에 구간 요약을 적는다 (#309) — 크기로 덮지 않는다.
-                # 다시 맞춘 알림이 붙으면 글이 길어지므로 확보 폭과 3행 배치를 다시 잡는다
-                self.fileSizeLabel.setText(self._sectionSummary())
-                self._applySectionHint()
-                self._reserveFileSizeWidth()
-                self._layoutRowThree()
-            elif not self.item.is_segment_based and index is not None:
-                # 앞 공백 없이 — 이 라벨의 다른 쓰기(setData)와 같은 형태다. v2.5.0의 일괄
-                # 패딩 관례가 #245에서 걷힐 때 이 한 줄만 남아, 글꼴에 따라 확보 폭
-                # (_reserveFileSizeWidth 후보에 없는 형태)을 넘어 아이콘을 밀었다 (#280).
-                self.fileSizeLabel.setText(f"{self.item.unique_reps[index][-1]}")
-                self._applySectionHint()
+    def syncPickedResolution(self) -> None:
+        """아이템의 해상도에 맞춰 고른 번호를 다시 잡는다 — 편집 창에서 바꾼 뒤 (#545).
 
-    def _sectionNotice(self, warnings_only: bool = False) -> str:
-        """구간 요약 뒤에 붙이는 알림 — 해상도를 바꿔 구간에 일어난 일을 짧게 적는다 (#309).
+        고른 것이 이미 같으면 아무것도 하지 않는다. 바꿨으면 사용자가 고른 것이므로, 늦게 온
+        크기 조회가 기본 선택으로 되돌리지 않게 한다.
 
-        재료는 뷰모델이 아이템에 적어 둔 값이다(``section_refit_fps`` · ``section_end_pulled`` ·
-        ``section_end_extended`` · ``section_unfit`` · ``section_check``). 알릴 것이 없으면 빈 문자열이다.
-
-        알림은 두 무게다. **한 일을 알리는 것**(프레임에 맞춤 · 끝을 옮김)과 **유저가 봐야 하는
-        것**(길이를 벗어난 구간 · 길이 미확인)이다. 폭이 모자라면 앞의 것부터 뗀다
-        (``_fitSectionNotice``).
-
-        Args:
-            warnings_only: 유저가 봐야 하는 것만 적을지
+        항목은 해상도 · 주소 · 스트림으로 찾는다 — 세그먼트 목록(m3u8)은 항목마다 주소가 비어
+        있어, 해상도 · 주소만 보면 같은 해상도의 다른 스트림(원본 · 60fps)을 가르지 못한다(#550).
         """
         item = self.item
-        parts = []
-        refit_fps = getattr(item, "section_refit_fps", None)
-        if refit_fps is not None and not warnings_only:
-            parts.append(self.tr("refit to {0}fps").format(format_fps(refit_fps)))
-        if getattr(item, "section_end_pulled", False) and not warnings_only:
-            parts.append(self.tr("end pulled to the video length"))
-        if getattr(item, "section_end_extended", False) and not warnings_only:
-            parts.append(self.tr("end extended to the video length"))
-        unfit = len(getattr(item, "section_unfit", ()))
-        if unfit:
-            parts.append(self.tr("{0} outside the video").format(unfit))
-        check = getattr(item, "section_check", "")
-        if check == SECTION_CHECK_PENDING:
-            parts.append(self.tr("checking length"))
-        elif check == SECTION_CHECK_UNVERIFIED:
-            parts.append(self.tr("length not checked"))
-        return " · ".join(parts)
+        if item.downloadState != DownloadState.WAITING:
+            return
+        picked = (item.resolution, item.base_url, getattr(item, "stream", None))
+        for index, rep in enumerate(item.unique_reps):
+            if (rep[0], rep[1], getattr(rep, "stream", None)) == picked:
+                break
+        else:
+            return
+        if index == self._pickedIndex:
+            return
+        self._userPicked = True
+        self._pickedIndex = index
 
-    def _sectionNoticeDetail(self) -> list[str]:
-        """알림의 전문 — 툴팁에 한 줄씩 적는다. 좁은 폭에서 알림을 떼도 여기에는 남는다."""
-        item = self.item
-        lines = []
-        if getattr(item, "section_refit_fps", None) is not None:
-            lines.append(self.tr("Sections were moved to the frames of the new frame rate."))
-        if getattr(item, "section_end_pulled", False):
-            lines.append(
-                self.tr("This resolution is shorter. Sections now end at the end of the video.")
-            )
-        if getattr(item, "section_end_extended", False):
-            lines.append(
-                self.tr("This resolution is longer. Sections that reached the end now reach it.")
-            )
-        if getattr(item, "section_unfit", ()):
-            lines.append(
-                self.tr(
-                    "Some sections start after the end of this resolution. "
-                    "They will be skipped. Edit the sections to fix them."
-                )
-            )
-        check = getattr(item, "section_check", "")
-        if check == SECTION_CHECK_PENDING:
-            lines.append(self.tr("Checking the length of this resolution..."))
-        elif check == SECTION_CHECK_UNVERIFIED:
-            lines.append(
-                self.tr(
-                    "Could not check the length of this resolution. "
-                    "Open the section editor to check again."
-                )
-            )
-        return lines
+    # ---- 이미지 ----
 
-    def loadImageFromUrl(self, label, url, maxHeight, type):
-        """
-        주어진 URL에서 이미지를 다운로드해 QLabel에 띄운다.
-        세로 높이를 고정하고 가로 크기를 비율에 맞게 조정한다.
-        """
+    def loadImageFromUrl(self, label: QLabel, url: str, maxHeight: int, type: str) -> None:
+        """주어진 URL에서 이미지를 받아 라벨에 띄운다 — 받기는 워커 스레드, 표시는 메인 스레드."""
         if not url:
             label.clear()
             return
-        
-        # 이미지 로딩 스레드 시작
-        thread = threading.Thread(target=self.fetchImage, args=(label, url, maxHeight, type), daemon=True)
-        thread.start()
+        # 결과가 오면 종류로 라벨을 찾는다 — 워커에 라벨(카드의 자식)을 넘기지 않는다 (#564)
+        self._imageLabels[type] = label
+        _request_image(MainCall(self), type, url, maxHeight)
 
-    def fetchImage(self, label, url, maxHeight, type):
-        """이미지 바이트를 받아 메인 스레드로 중계한다 — 워커 스레드 (#168).
-
-        QPixmap 생성·스케일·setPixmap은 GUI 스레드 전용이라 여기서 하지
-        않는다. 디코드 이후는 _onImageFetched(메인 스레드)가 담당한다.
-        """
-        try:
-            response = get_thread_session().get(url, timeout=REQUEST_TIMEOUT)
-            response.raise_for_status()
-            self._imageFetched.emit(label, response.content, url, maxHeight, type)
-        except RuntimeError:
-            pass  # 위젯이 이미 파괴된 뒤의 늦은 완료
-        except Exception as e:
-            logger.error(f"Error loading image from {url}: {e}")
-
-    def _onImageFetched(self, label, data, url, maxHeight, type):
+    def _onImageFetched(self, type: str, data: bytes, url: str, maxHeight: int) -> None:
         """이미지 디코드·스케일·표시 — 메인 스레드 (#168)."""
+        label = self._imageLabels[type]
         try:
             image = QPixmap()
             image.loadFromData(data)
-
-            # 원본 이미지의 비율 계산
+            if type == "thumbnail":
+                # 썸네일 칸은 110×62 고정이다(#550) — 도착한 때의 칸 크기로 한 번 그린다
+                label.setPixmap(self._composeThumbnail(image, label.size()))
+                big = QSize(theme.METRICS["cardThumbWidth"], theme.METRICS["cardThumbHeight"])
+                self._thumbSource = image.scaled(
+                    big,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                return
             original_width = image.width()
             original_height = image.height()
-
-            if type == "thumbnail":
-                # 도착 시점의 라벨 실제 크기(16:9 상자)에 맞춰 합성한다 —
-                # 라벨 크기는 pill 추가 등으로 요청 이후에도 재계산되므로
-                # (_sizeThumbnail) 요청 시점 값(maxHeight)을 쓰지 않는다.
-                # 표시 전에 왔으면 원본을 남겨 둔다 — 첫 표시(showEvent)에서 칸 크기가 바뀌면
-                # _sizeThumbnail이 다시 그리고 놓는다. 표시 뒤에 온 그림은 지금 칸에 맞다 (#288)
-                if not self.isVisible():
-                    self._thumbnailSource = image
-                label.setPixmap(self._composeThumbnail(image, label.size()))
-                return
-            if type == "channel" and original_height > original_width:
-                # 가로 높이를 고정하고 세로 크기를 비율에 맞게 계산
-                aspect_ratio = original_height / original_width
+            if original_height > original_width:
                 new_width = maxHeight
-                new_height = int(maxHeight * aspect_ratio)
+                new_height = int(maxHeight * original_height / original_width)
             else:
-                # 세로 높이를 고정하고 가로 크기를 비율에 맞게 계산
-                aspect_ratio = original_width / original_height
                 new_height = maxHeight
-                new_width = int(new_height * aspect_ratio)
-
+                new_width = int(new_height * original_width / original_height)
             scaled_image = image.scaled(
-                new_width, new_height, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                new_width,
+                new_height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
             )
-            if type == "channel":
-                # 채널 이미지는 원형으로 자른다(#244 재설계 — 1행의 ⬤ 아바타).
-                # QSS border-radius는 배경만 둥글게 하고 pixmap은 못 자르므로
-                # 로드 시점에 한 번 마스킹한다 — 카드에 상주하는 파이썬
-                # 객체가 아니라 일회성 변환이라 O(1) 삽입과 무관하다.
-                scaled_image = self._circled(scaled_image)
-            label.setPixmap(scaled_image)
+            # 채널 이미지는 원형으로 자른다(#244 재설계 — 1줄의 ⬤ 아바타). QSS border-radius는
+            # 배경만 둥글게 하고 pixmap은 못 자르므로 로드 시점에 한 번 마스킹한다
+            label.setPixmap(self._circled(scaled_image))
         except Exception as e:
             logger.error(f"Error loading image from {url}: {e}")
 
     @staticmethod
-    def _composeThumbnail(pixmap: QPixmap, box) -> QPixmap:
+    def _composeThumbnail(pixmap: QPixmap, box: QSize) -> QPixmap:
         """16:9 고정 상자에 맞춘 썸네일 합성본을 돌려준다 (#245).
 
         - 원본 비율 유지로 상자 안에 맞추고, 남는 letterbox 여백은 **이미지
           평균색**으로 채운다(1x1 스케일다운 한 번) — 검정은 도드라지고 카드
           배경색은 붕 떠서, 평균색이어야 이미지와 이어져 보인다(오너 확정).
-          가로 16:9 원본은 상자를 정확히 채워 여백 자체가 안 생기고, 세로
-          썸네일(클립)에서만 좌우 여백이 나타난다.
-        - 모서리는 thumbRadius(카드보다 작게)로 합성 시점에 잘라낸다 — QSS
-          border-radius는 pixmap을 못 자른다.
-        - 로드 시점 일회성 변환이다 — 카드에 상주하는 파이썬 객체가 아니라
-          O(1) 삽입과 무관하다.
+          세로 썸네일(클립)에서만 좌우 여백이 나타난다.
+        - 모서리는 thumbRadius로 합성 시점에 잘라낸다 — QSS border-radius는 pixmap을 못 자른다.
+        - 로드 시점 일회성 변환이다 — 카드에 상주하는 파이썬 객체가 아니다.
         """
-        average = pixmap.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-                                Qt.TransformationMode.SmoothTransformation).toImage().pixelColor(0, 0)
-        fitted = pixmap.scaled(box, Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
+        average = (
+            pixmap.scaled(
+                1,
+                1,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            .toImage()
+            .pixelColor(0, 0)
+        )
+        fitted = pixmap.scaled(
+            box, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
         result = QPixmap(box)
         result.fill(Qt.GlobalColor.transparent)
         painter = QPainter(result)
@@ -877,8 +1054,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         path.addRoundedRect(0, 0, box.width(), box.height(), radius, radius)
         painter.setClipPath(path)
         painter.fillRect(0, 0, box.width(), box.height(), average)
-        painter.drawPixmap((box.width() - fitted.width()) // 2,
-                           (box.height() - fitted.height()) // 2, fitted)
+        painter.drawPixmap(
+            (box.width() - fitted.width()) // 2, (box.height() - fitted.height()) // 2, fitted
+        )
         painter.end()
         return result
 
@@ -897,812 +1075,628 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         painter.end()
         return result
 
-    def _sectionCount(self) -> int:
-        """이 카드가 받을 구간 수 — 전체 다운로드면 0."""
-        return len(getattr(self.item, "selections", ()) or ())
+    # ---- 3줄 글 ----
 
-    def _sectionTally(self) -> str:
-        """상태 문구에 붙이는 완료 구간 수 — " · 2/3". 붙이지 않을 때는 빈 문자열이다.
-
-        구간이 둘보다 적으면 붙이지 않는다 — 구간이 하나인 카드와 전체 다운로드 카드의
-        문구는 구간 표시가 없던 때와 같다. 전송 중(진행 · 일시정지)에도 붙이지 않는다 —
-        구간은 전송이 모두 끝난 뒤 컷 단계에서 하나씩 끝나므로 그 전에는 늘 0이다. 컷
-        단계 · 완료 · 실패에서 붙인다.
-        """
-        total = self._sectionCount()
-        if total < 2:
-            return ""
-        transferring = self.item.downloadState in (DownloadState.RUNNING, DownloadState.PAUSED)
-        if transferring and not self.item.post_process:
-            return ""
-        return f" · {self.item.sections_done}/{total}"
-
-    def _sectionSummary(
-        self, with_notice: bool = True, warnings_only: bool = False, with_size: bool = True
-    ) -> str:
-        """대기 카드의 재생 시간 자리에 적는 구간 요약 (#309).
-
-        - 세그먼트 방식(fMP4 · TS): 구간 수와 길이 — "구간 2개 · 20:00". 받을 크기를 미리 알 수
-          없어 길이로 양을 알린다. 길이는 남은 시간과 같은 짧은 표기("3:12" · "1:02:03")다
-        - 인코딩 완료 VOD(mp4): 구간 수와 크기 — "구간 2개 · 200.00 MB". 길이는 적지 않는다 —
-          툴팁(``_applySectionHint``)과 편집 창의 합계에 있다
-
-        구간을 다시 맞춘 알림이 있으면 그 뒤에 붙인다 — 좁은 폭에서는 ``_fitSectionNotice``가
-        알림과 크기를 뗀다.
-        """
-        selections = self.item.selections
-        marker = self.tr("overlap") if self._sectionsOverlap() else ""
-        if self.item.is_segment_based:
-            # 길이는 받을 양이다 — 겹치는 자리는 한 번만 받으므로 합친 범위의 길이를 적는다.
-            # 겹침이 없으면 구간 길이의 합과 같다
-            clock = self._clock(self._sectionSpan())
-            if marker:
-                clock = f"{marker} · {clock}"  # f-string 안의 tr은 lupdate가 줍지 못한다
-            summary = self.tr("Sections {0} · {1}").format(len(selections), clock)
-        else:
-            summary = self.tr("Sections {0}").format(len(selections))
-            if marker:
-                summary = f"{summary} · {marker}"
-        size = self._sectionSizeNote() if with_size else ""
-        if size:
-            summary = f"{summary} · {size}"
-        notice = self._sectionNotice(warnings_only) if with_notice else ""
-        return f"{summary} · {notice}" if notice else summary
-
-    def _sectionTotal(self) -> float:
-        """구간 길이의 합(초) — 겹치는 자리를 구간마다 센다."""
-        return sum(max(s.end - s.start, 0.0) for s in self.item.selections)
-
-    def _sectionSpan(self) -> float:
-        """구간들을 합친 범위의 길이(초) — 겹치는 자리를 한 번만 센다. 받을 양이다."""
-        length = 0.0
-        reached = None  # 지금까지 센 범위의 끝
-        for selection in sorted(self.item.selections, key=lambda s: (s.start, s.end)):
-            start = selection.start if reached is None else max(selection.start, reached)
-            if selection.end > start:
-                length += selection.end - start
-                reached = selection.end
-        return length
-
-    def _sectionsOverlap(self) -> bool:
-        """구간끼리 겹치는 자리가 있는지 — 길이의 합이 합친 범위의 길이보다 길다 (#309).
-
-        맞닿기만 한 구간(앞의 끝 = 뒤의 시작)은 겹침이 아니다. 판정은 프레임 하나보다 훨씬 짧은
-        여유를 둔다 — 소수 초의 덧셈 오차를 겹침으로 읽지 않는다.
-        """
-        return self._sectionTotal() - self._sectionSpan() > _OVERLAP_SLACK
-
-    def _clock(self, seconds: float) -> str:
-        """초를 짧은 시간 표기("3:12" · "1:02:03")로 적는다 — 하루를 넘어도 시간을 그대로 센다."""
-        whole = int(max(seconds, 0))
-        return self._shortRemain(f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}")
-
-    def _sectionOverlapDetail(self) -> list[str]:
-        """겹침이 있는 구간 카드의 툴팁에 더하는 줄 — 받을 양(길이) · 구간 길이의 합 · 한 번만 받는다.
-
-        받을 양은 길이로만 적는다. 카드의 크기는 구간 파일 크기의 합(겹치는 자리를 구간마다
-        센다)이라 받을 양의 크기가 아니다.
-        """
-        if not self._sectionsOverlap():
-            return []
-        return [
-            self.tr("To receive: {0}").format(self._clock(self._sectionSpan())),
-            self.tr("Sections add up to {0}").format(self._clock(self._sectionTotal())),
-            self.tr("Overlapping parts are received once"),
-        ]
-
-    def _sectionSizeNote(self) -> str:
-        """대기 카드의 구간 요약에 적는 크기 자리의 글 — 받을 크기, 세는 중이면 "확인 중...".
-
-        받을 크기는 구간을 확인한 뒤 백그라운드에서 센다(``section_sizing``). 그동안 자리를
-        비워 두지 않고 카드의 크기 조회가 쓰는 문구를 그대로 쓴다. 세지 못했으면 빈 글이다 —
-        받기 시작 때 엔진이 정한 값이 들어온다.
-        """
-        size = self._sectionSizeText()
-        if size or not getattr(self.item, "section_sizing", False):
-            return size
-        return self.tr("Checking...")
-
-    def _sectionSizeText(self) -> str:
-        """구간 카드의 크기 — 저장소에 생길 구간 파일 크기의 합(추정). 모르면 빈 글이다 (#309).
-
-        인코딩 완료 VOD에서 그 값을 알 때만 적는다. 겹치는 자리는 구간마다 센 값이다 — 구간마다
-        파일이 하나씩 생긴다. 대기 · 준비 중 · 받는 중 · 일시정지 · 자르기에서 같은 값을 적는다.
-        완료하면 실제 값으로 바뀐다(``_finishedSizeText``). 진행률은 이 값이 아니라 엔진이 세는
-        전송량으로 계산한다(``download_viewmodel``).
-
-        세그먼트 방식(fMP4 · TS)은 받기 전에 크기를 모른다. 영상 전체 크기를 대신 적지 않는다.
-        """
-        size = getattr(self.item, "section_bytes", None)
-        if self.item.is_segment_based or not size:
-            return ""
-        return self.setSize(size)
-
-    def _finishedSizeText(self, item: ContentItem) -> str:
-        """완료 카드의 크기 — 저장된 파일의 크기다. 구간 다운로드는 구간 파일 크기의 합 (#309).
-
-        엔진이 완료하며 실제 파일에서 읽어 준 값(``output_bytes``)을 적는다 — 받은 양이 아니다.
-        세그먼트를 다시 포장하거나 구간으로 자른 파일은 받은 양과 크기가 다르다. 그 값이
-        없으면(앱을 다시 띄운 카드 등) 마지막으로 통지받은 받은 양이다.
-        """
-        made = getattr(item, "output_bytes", None)
-        if made:
-            return self.setSize(made)
-        return self.setSize(item.download_size)
-
-    def _pathEditable(self) -> bool:
-        """이 카드의 저장 위치를 바꿀 수 있는 상태인지 — 대기 상태만이다 (#245).
-
-        받기 시작한 뒤에는 이미 그 경로에 쓰고 있다. 경로 글자의 호버 · 손가락 커서, 위 줄의
-        저장 위치 버튼, 폴더 선택(``choosePath``)이 모두 이 판정을 쓴다.
-        """
-        return self.item.downloadState == DownloadState.WAITING
-
-    def _sectionsEditable(self) -> bool:
-        """구간 편집 창을 열 수 있는 카드인지 — 대기 상태이고 구간 기능이 있는 타입이다 (#309)."""
-        return (
-            self.item.downloadState == DownloadState.WAITING
-            and self.item.content_type in SECTION_CONTENT_TYPES
-        )
-
-    def _applySectionHint(self) -> None:
-        """구간 요약 자리(재생 시간 · 파일 크기)가 눌리는지를 모양으로 알린다 (#309).
-
-        누를 수 있을 때만 호버 강조(`editable` 동적 속성 — QSS `#fileSizeLabel[editable="true"]:hover`)
-        와 손가락 커서, "눌러서 편집" 툴팁을 준다. 대기가 아닌 카드는 눌러도 아무 일이 없으므로
-        셋 다 주지 않는다 — 제목 · 경로(`_applyEditability`)와 같은 규칙이다.
-
-        ElidingLabel은 setText 때 툴팁을 글 그대로로 되돌린다 — 글을 바꾼 뒤에 부른다.
-        """
-        label = self.fileSizeLabel
-        editable = self._sectionsEditable()
-        if label.property("editable") != editable:
-            label.setProperty("editable", editable)
-            theme.repolish(label)
-        label.setCursor(
-            Qt.CursorShape.PointingHandCursor if editable else Qt.CursorShape.ArrowCursor
-        )
-        if editable:
-            lines = [label.text()]
-            if self._sectionCount():
-                detail = self._sectionOverlapDetail()
-                if not detail and not self.item.is_segment_based:
-                    # mp4 구간 카드는 요약에 길이를 적지 않는다 — 여기서 알린다. 겹침이 있으면
-                    # 겹침의 설명이 같은 줄을 이미 담고 있다
-                    detail = [
-                        self.tr("Sections add up to {0}").format(self._clock(self._sectionTotal()))
-                    ]
-                lines.extend(detail)
-                lines.extend(self._sectionNoticeDetail())
-            lines.append(self.tr("Click to edit sections"))
-            label.setToolTip("\n".join(lines))
-
-    def requestSectionEdit(self, event=None) -> None:
-        """구간 요약 자리를 누르면 구간 편집 창을 청한다 — 대기 상태 카드에서만 (#309)."""
-        if event is not None and event.button() != Qt.MouseButton.LeftButton:
-            return
-        if not self._sectionsEditable():
-            return
-        self.sectionEditRequest.emit()
-
-    def _shortRemain(self, remain: str) -> str:
-        """"HH:MM:SS" 시간을 짧은 표시("3:12")로 줄인다 — 표시 정책.
-
-        진행 중의 남은 시간과 완료의 소요 시간이 같은 포맷을 쓴다(#245).
-
-        계산 자체는 viewmodel(app/viewmodels/download_viewmodel.py)이 ProgressEvent 값으로
-        이미 해 둔 것을 받는다(core 무관) — 여기서는 표기만 줄인다.
-        형식이 예상 밖이면("N/A" 등) 받은 그대로 보여준다.
-        """
-        parts = remain.split(":")
-        if len(parts) != 3 or not all(p.isdigit() for p in parts):
-            return remain
-        hours, minutes, seconds = (int(p) for p in parts)
-        if hours:
-            return f"{hours}:{minutes:02d}:{seconds:02d}"
-        return f"{minutes}:{seconds:02d}"
-
-    def setData(self, item: ContentItem, index: int):
-        """✅ 모델 데이터를 위젯에 반영 — 3행 슬롯 텍스트는 상태별로 다르다 (#245).
-
-        유저가 알고 싶은 것은 상태마다 다르다 — 대기 "어느 화질로?"(pill),
-        진행 "얼마나?"(%·속도·남은시간), 일시정지 "어디까지 받고 멈췄나?"
-        (%·일시정지됨), 완료 "어디에?"(✓ 완료 + 폴더 버튼), 실패 "왜?"(✕ 사유).
-        합집합을 늘 보여주던 정보 과다를 슬롯 교체로 줄인다. 슬롯·조작의
-        가시성은 applyStateStyle이 맞춘다.
-
-        3행 우측(파일 크기)에는 pill이 사라진 뒤(대기 이후)부터 **확정된
-        해상도**를 함께 적는다 — "1080p · 595.34 MB". 같은 자리에 붙이므로
-        행이 늘지 않는다.
-        """
+    def setData(self, item: ContentItem, index: int) -> None:
+        """모델 데이터를 위젯에 반영한다 — 3줄 글은 상태마다 `card_text`가 정한다 (#245 · #550)."""
         self.item = item
         self.setIndex(index)
-        self.channelNameLabel.setText(item.channel_name)
-        self._clampChannelMinWidth()
-        self.titleLabel.setText(item.title)
-        self._refreshPathLabel()
-
-        if self.item.downloadState == ItemState.LOADING:
-            self.statusLabel.setText(self.tr("Loading information..."))
-            self.fileSizeLabel.setText("")
-
-        elif self.item.downloadState == DownloadState.WAITING:
-            # 슬롯은 해상도 pill이 차지한다 — statusLabel은 숨겨지지만
-            # 값은 유지한다(테스트·툴팁 등 텍스트 조회 경로 보존)
-            self.statusLabel.setText(self.tr("Download waiting"))
-            if self._sectionCount():
-                # 구간 다운로드는 재생 시간 자리에 구간 요약을 적는다 (#309)
-                self.fileSizeLabel.setText(self._sectionSummary())
-            elif self.item.is_segment_based:
-                self.fileSizeLabel.setText(strftime('%H:%M:%S', gmtime(item.duration)))
-            else:
-                self.fileSizeLabel.setText(f"{item.total_size}")
-
-        elif self.item.downloadState == DownloadState.RUNNING:
-            if self._isPreparing():
-                # 엔진이 받을 것을 정하는 중 (#309) — 진행률 · 속도가 아직 없다. 막대는 값 없이 움직인다
-                self.statusLabel.setText(self.tr("Preparing"))
-            elif self._sectionCount() and self.item.post_process:
-                # 구간을 자르는 단계 (#309) — 속도 · 남은 시간은 뜻이 없어 적지 않고 단계
-                # 문구를 적는다. 막대는 전송과 컷을 합친 하나다
-                # 자르기 전에 받은 세그먼트의 프레임 정보를 읽는 동안은 준비 중임을 적는다 —
-                # 세그먼트가 많으면 그 시간이 길다
-                if getattr(self.item, "cut_preparing", False):
-                    cutting_text = self.tr("Preparing to cut")
-                else:
-                    cutting_text = self.tr("Cutting")
-                self.statusLabel.setText(
-                    f"{item.download_progress}% · {cutting_text}{self._sectionTally()}"
-                )
-            elif self.item.is_segment_based and self.item.post_process:
-                # "13% · 후처리 중" — 후처리 진행률(download_progress는 후처리에서
-                # 0부터 다시 차오른다)을 **앞에** 둔다. 전송 "42% · …"·일시정지
-                # "13% · 일시정지됨"과 자리를 맞춰 상태가 바뀌어도 퍼센트 위치가
-                # 흔들리지 않게(#245). tr()은 f-string 밖(lupdate가 못 읽음).
-                postprocess_text = self.tr("Post-processing")
-                self.statusLabel.setText(f"{item.download_progress}% · {postprocess_text}")
-            else:
-                remain = self._shortRemain(item.download_remain_time)
-                self.statusLabel.setText(
-                    f"{item.download_progress}% · {item.download_speed} · "
-                    + self.tr("{0} left").format(remain)
-                    + self._sectionTally()
-                )
-            self.fileSizeLabel.setText(self._withResolution(self._sizeText(item)))
-
-        elif self.item.downloadState == DownloadState.PAUSED:
-            # 진행분이 먼저, 상태가 뒤 — "54% · 일시정지됨". 진행 슬롯과 같은
-            # 자리에서 숫자가 그대로 이어지고, 뒤 문구만 바뀐다.
-            # ⚠️ tr()은 f-string 밖에 둔다 — pyside6-lupdate는 f-string 중괄호
-            # 안의 tr()을 못 읽어 -no-obsolete 재생성에서 항목이 지워진다(실측).
-            paused_text = self.tr("Paused")
-            if getattr(item, "prepare_pending", False):
-                # 준비 중에 일시정지했다 (#309) — 아직 받은 것이 없어 진행률을 적지 않는다.
-                # 준비가 끝나면 받기를 띄우지 않고 일시정지 상태로 서고, 그때부터 "0% · …"다
-                self.statusLabel.setText(paused_text)
-            else:
-                self.statusLabel.setText(
-                    f"{item.download_progress}% · {paused_text}{self._sectionTally()}"
-                )
-            self.fileSizeLabel.setText(self._withResolution(self._sizeText(item)))
-
-        elif self.item.downloadState == DownloadState.FINISHED:
-            # "✓ 완료 · 2:12" — 소요 시간은 진행 중의 남은 시간과 같은 짧은
-            # 포맷(#245). 값은 viewmodel(app/viewmodels/download_viewmodel.py)이 엔진의
-            # start_time~end_time으로 만든 "HH:MM:SS"이고, end_time은 후처리가
-            # 끝난 뒤 찍히므로 유저가 체감하는 전체(로그의 "Download completed")다.
-            # 값이 없으면(앱 재시작 복원 등) 시간 없이 "✓ 완료"만.
-            completed = f"{STATE_ICON['finished']} " + self.tr("Completed") + self._sectionTally()
-            elapsed = self._shortRemain(item.download_time) if item.download_time else ""
-            self.statusLabel.setText(f"{completed} · {elapsed}" if elapsed else completed)
-            self.fileSizeLabel.setText(self._withResolution(self._finishedSizeText(item)))
-
-        elif self.item.downloadState == DownloadState.FAILED:
-            # 사유(stateMessage)는 키 기반 매핑을 거친 번역 문자열만 온다.
-            # 매핑 밖 예외는 사유가 없다(SPEC §5 — str(e) 폴백을 안 둔 것이
-            # 의도) — 그때는 "실패"만 표시하고 억지로 채우지 않는다(#245).
-            # 매핑 밖 예외는 사유가 비어 온다. SPEC §5의 "str(e) 폴백 없음"은
-            # 내부 정보(원시 HTTP 오류·경로) 노출을 막기 위한 것이지 침묵이
-            # 아니다 — 틀린 문구도 없는 문구도 진단을 막는다(#183 교훈). 틀리지
-            # 않으면서 다음 행동(로그 폴더 열기 #181)을 주는 안내를 띄운다(#245).
-            reason = getattr(item, "stateMessage", "")
-            text = reason if reason else self.tr("Unknown error - check the log")
-            # 사유 문구는 **첫 줄이 핵심 한 줄**(무엇을 해야 하는지 포함), 둘째
-            # 줄부터는 상세다 — 번역 문자열이 줄바꿈으로 나눈다. 3행에는 첫 줄만
-            # 올리고 전문은 툴팁으로(#245). 실패 사유는 마우스를 올려야 보이면 안
-            # 된다 — 640px에서 잘리던 두 문구를 이렇게 갈랐다(ko 실측).
-            headline = text.splitlines()[0] if text else text
-            failed_sections = getattr(item, "sections_failed", 0)
-            if self._sectionCount() >= 2 and failed_sections:
-                # 일부 구간만 자르지 못했다 (#309) — 실패한 구간 수와 완료 구간 수를 사유 앞에 적는다
-                tally = self.tr("{0} failed").format(failed_sections) + self._sectionTally()
-                headline = f"{tally} · {headline}"
-            self.statusLabel.setText(f"{STATE_ICON['failed']} {headline}")
-            self.statusLabel.setToolTip(text)
-
+        self._applyHeader()
         self.applyStateStyle()
+        self.syncPickedResolution()  # 편집 창이 바꾼 해상도 (#545)
 
-    def _sizeText(self, item: ContentItem, with_total: bool = True) -> str:
-        """진행·일시정지 카드의 크기 표기 — "받은 크기 / 받을 크기".
+    def _applyTexts(self) -> None:
+        """3줄의 상태 아이콘과 단계마다의 상태 글 · 정보 글을 만들어 두고 폭에 맞는 단계를 고른다 (#554).
 
-        - 세그먼트 기반(fMP4 · TS): 받은 크기만 — 받을 크기를 미리 알 수 없다
-        - 인코딩 완료 VOD 전체: 받은 크기 / 파일 크기
-        - 인코딩 완료 VOD 구간 (#309): 진행률 × 크기 / 크기. 크기는 대기 카드가 적던 값
-          그대로다(구간 파일 크기의 합의 추정 — ``_sectionSizeText``). 왼쪽은 받은 바이트가
-          아니라 그 크기에 전송의 진행(받은 바이트 ÷ 엔진이 받을 바이트)을 곱한 값이다 —
-          0에서 시작해 전송이 끝나면 두 숫자가 같아진다. 엔진이 받을 바이트를 아직 모르면
-          (준비 중) 0이다. 자르는 동안에는 왼쪽도 그 크기다 — 전송은 끝났다
-        받을 크기를 모르면 받은 크기만 적는다.
-
-        Args:
-            with_total: False면 받을 크기를 알아도 받은 크기만 적는다 — 좁은 폭의 짧은 표기
-                (``_fitSizeTotal``)
+        글은 데이터가 바뀔 때 한 번 단계 수만큼 만든다 — 창 크기가 바뀔 때는 만들어 둔 글의 필요 폭으로
+        단계만 고른다(`_fitRow3`).
         """
-        received = self.setSize(item.download_size)
-        if item.is_segment_based:
-            return received
-        if self._sectionCount():
-            total = self._sectionSizeText()
-            if total and item.post_process:
-                received = total
-            elif total:
-                shown = item.section_bytes * self._transferFraction(item)
-                received = self.setSize(shown) if shown > 0 else self.setSize("")
-        else:
-            total = self._wholeSizeText(item)
-        if not with_total:
-            return received
-        return f"{received} / {total}" if total else received
+        item = self.item
+        self._levelTexts = [
+            card_text.slot_texts(item, level) for level in range(card_text.LEVEL_MAX + 1)
+        ]
+        self._needs = None
+        texts = self._levelTexts[0]
+        self.statusIcon.setState(_STATUS_BUBBLE.get(texts.icon, ""))
+        self.statusIcon.setAccessibleName(status_icon_name(texts.icon))
+        self.statusLabel.setDetailTip(texts.status_tip or "")
+        self._appliedLevel = -1
+        self._fitRow3()
 
-    @staticmethod
-    def _transferFraction(item: ContentItem) -> float:
-        """전송의 진행(0~1) — 받은 바이트 ÷ 엔진이 받을 바이트. 아직 모르면 0이다."""
-        total = getattr(item, "transfer_bytes", None)
-        try:
-            received = float(item.download_size)
-        except (ValueError, TypeError):
-            return 0.0
-        if not total or total <= 0:
-            return 0.0
-        return min(max(received / total, 0.0), 1.0)
+    def _levelNeeds(self) -> list[int]:
+        """단계마다 3줄이 바라는 폭(px) — 지금 보이는 모양과 무관하게 글로 센다(설계 §2 좁은 폭).
 
-    def _wholeSizeText(self, item: ContentItem) -> str:
-        """인코딩 완료 VOD 전체의 크기 글 — 모르면 빈 글이다.
-
-        카드의 크기 조회가 끝났으면 그 값(``total_size``)이다. 끝나지 않았거나 실패했으면 그
-        자리에 "확인 중..." 같은 안내 글이 들어 있다 — 크기로 쓰지 않고, 받기 시작 때 엔진이
-        정한 크기(``transfer_bytes``)가 있으면 그것을 쓴다.
+        줄의 차례: 상태 원 · 상태 글 ··· 폴더 아이콘 · 폴더 이름 · 정보 글. 숨은 항목과 늘어나는 빈칸은
+        간격을 받지 않는다(QBoxLayout). 라벨 하나는 글 폭 + 4(`ElidingLabel.sizeHint`)를 바란다.
         """
-        known = f"{item.total_size}" if item.total_size else ""
-        if known[:1].isdigit():
-            return known
-        transfer = getattr(item, "transfer_bytes", None)
-        return self.setSize(transfer) if transfer else ""
+        if self._needs is not None:
+            return self._needs
+        spacing = self.resolutionLayout.spacing()
+        status_metrics = self.statusLabel.fontMetrics()
+        info_metrics = self.fileSizeLabel.fontMetrics()
+        path_shown = self._pathShown()
+        folder = last_folder_name(self.item.download_path) if path_shown else ""
+        folder_width = self.directoryLabel.fontMetrics().horizontalAdvance(folder) + 4
+        needs = []
+        for level, texts in enumerate(self._levelTexts):
+            widths = []
+            if texts.icon:
+                widths.append(self.statusIcon.width())
+            widths.append(status_metrics.horizontalAdvance(texts.status) + 4)
+            if path_shown and level < card_text.LEVEL_PATH_GONE:
+                widths.append(self.pathIcon.width())
+                if level < card_text.LEVEL_PATH_ICON:
+                    widths.append(folder_width)
+            if texts.size:
+                widths.append(info_metrics.horizontalAdvance(texts.size) + 4)
+            needs.append(sum(widths) + spacing * (len(widths) - 1))
+        self._needs = needs
+        return needs
 
-    def _isPreparing(self) -> bool:
-        """카드가 "준비 중"을 보일 때인지 — 받는 중이고 뷰모델이 준비가 길다고 알렸다 (#309)."""
-        return self.item.downloadState == DownloadState.RUNNING and bool(
-            getattr(self.item, "preparing", False)
+    def _fitRow3(self) -> None:
+        """3줄의 접는 단계를 폭에 맞춰 고르고 그 단계의 글을 놓는다 (#554, 설계 §3 「3행 상태 보호」).
+
+        판정은 셸 좁은 폭과 같다(`narrow_steps.step_level` — 모자라면 올리고, 되돌아갈 때는 +8). 진행률 ·
+        상태 단어 · 실패 사유 앞은 어느 단계에서도 빠지지 않는다. 마지막 단계에서도 모자라면(창 최소폭보다
+        좁은 카드 — 단독으로 띄운 테스트 카드 등) 상태 글 → 정보 글 차례로 말줄임한다 — 가로 넘침은 없다.
+
+        라벨에 최소폭을 걸지 않는다 — 최소폭은 카드 최소폭이 되어 카드가 목록보다 넓게 굳는다(줄 폭이 카드
+        폭에서 나오므로 되먹임, #550). 표시 전(줄 폭 0)이면 넓은 모양으로 두고 showEvent에서 다시 온다.
+        """
+        if not self._levelTexts:
+            return
+        row_width = self._rowWidth()
+        level = self._level
+        if row_width > 0:
+            level = step_level(self._levelNeeds(), row_width, self._level)
+        self._level = level
+        texts = self._levelTexts[level]
+        if level != self._appliedLevel:
+            self._appliedLevel = level
+            self.statusLabel.setText(texts.status)
+            info = self.fileSizeLabel
+            info.setText(texts.size or "")
+            info.setVisible(bool(texts.size))
+            path_shown = self._pathShown()
+            self.pathIcon.setVisible(path_shown and level < card_text.LEVEL_PATH_GONE)
+            self.directoryLabel.setVisible(path_shown and level < card_text.LEVEL_PATH_ICON)
+        self._capRow3(row_width, texts)
+
+    def _capRow3(self, row_width: int, texts: card_text.SlotTexts) -> None:
+        """마지막 수단 — 고른 단계에서도 모자라면 상태 글 → 정보 글 차례로 줄게 최대폭을 씌운다.
+
+        고른 단계가 들어가면(대개) 최대폭을 푼다. 실패 사유 앞의 말줄임도 여기서 일어난다(마지막 단계).
+        """
+        status, info = self.statusLabel, self.fileSizeLabel
+        if row_width <= 0 or self._levelNeeds()[self._level] <= row_width:
+            status.setMaximumWidth(_NO_MAX_WIDTH)
+            info.setMaximumWidth(_NO_MAX_WIDTH)
+            return
+        spacing = self.resolutionLayout.spacing()
+        icon = self.statusIcon.width() + spacing if texts.icon else 0
+        info_width = (
+            info.fontMetrics().horizontalAdvance(texts.size) + 4 + spacing if texts.size else 0
         )
+        floor = self._statusFloor(texts.status)
+        status.setMaximumWidth(max(row_width - icon - info_width, floor))
+        info.setMaximumWidth(max(row_width - icon - floor - spacing, 0))
 
-    def _withResolution(self, size_text: str) -> str:
-        """확정 해상도를 크기 앞에 붙인다 — "1080p · 595.34 MB" (#245).
+    def _statusFloor(self, status: str) -> int:
+        """상태 글을 말줄임할 때 남기는 폭 — 앞 `STATUS_KEEP_CHARS`글자 + 「…」(프로토 가 「✕ 사유를…」).
 
-        대기에서는 pill이 선택을 보여주므로 붙이지 않는다(중복). 해상도가
-        아직 없으면(조회 중 자리표시 등) 크기만 돌려준다.
+        실패 사유 앞은 끝까지 줄여도 무엇이 실패했는지 몇 글자가 남는다. 글이 그보다 짧으면 글 전체다.
         """
-        resolution = self.item.resolution
-        if not resolution or self.item.downloadState == DownloadState.WAITING:
-            return size_text
-        shown_resolution = self._resolutionText()
-        return f"{shown_resolution} · {size_text}" if size_text else shown_resolution
+        metrics = self.statusLabel.fontMetrics()
+        if len(status) <= STATUS_KEEP_CHARS:
+            return metrics.horizontalAdvance(status) + 4
+        return metrics.horizontalAdvance(status[:STATUS_KEEP_CHARS] + "…") + 4
 
-    def _slotShowsPills(self) -> bool:
-        """3행 슬롯에 해상도 pill이 보이는 상태인가 — 대기(선택의 시간)만이다."""
-        return self.item.downloadState == DownloadState.WAITING
+    def _rowWidth(self) -> int:
+        """3줄의 폭 — 카드 폭에서 테두리 · 안쪽 여백(· 썸네일 · 썸네일 ↔ 글 간격)을 뺀 값.
 
-    def _hasProgress(self) -> bool:
-        """진행분이 있는 상태인가 — 진행·일시정지. 진행바는 이때만 보인다.
-
-        "진행 중일 때만"이 아니다(#245 정정) — 일시정지는 멈췄을 뿐 받은
-        양이 있고, 그 양을 바가 계속 보여줘야 한다(색만 muted로 바꿔
-        "돌고 있지 않다"를 알린다). 완료(100%)·실패는 바가 정보를 더하지
-        않으므로 숨긴다.
+        썸네일 줄이기면 3줄은 썸네일 밑까지 넓어진다(#554). 줄 위젯의 지금 폭이 아니라 카드 폭으로
+        센다 — 카드의 resizeEvent 때는 안쪽 레이아웃이 아직 옛 자리라 줄 폭이 낡아 있다. 아직 표시
+        전이면 0(배치 전)이다.
         """
-        return self.item.downloadState in (DownloadState.RUNNING, DownloadState.PAUSED)
+        if not self.isVisible():
+            return 0
+        inset = self._frameInset()
+        if not self.compactThumbnail:
+            inset += self._thumbColumn()
+        return max(self.width() - inset, 0)
 
-    def applyStateStyle(self):
-        """상태에 따라 슬롯·조작·색·진행바를 맞춘다 (#227→#245 상태별 슬롯).
+    def setCompactThumbnail(self, compact: bool) -> None:
+        """썸네일 줄이기를 바꾼다 — 썸네일 크기 · 격자 자리 · 3줄 폭을 새 모양으로 맞춘다 (#645).
 
-        색은 theme.py 한 곳에서만 정의된다. 슬롯 텍스트·진행바는 위젯별
-        `setStyleSheet` 없이 동적 속성(`state`)만 바꾸고, 색은 전역 QSS의
-        `[state="..."]` 규칙이 고른다 — 속성만 바꾸면 이미 계산된 스타일이
-        갱신되지 않으므로 theme.repolish()가 항상 함께 필요하다.
+        설정 창에서 저장하면 목록이 모든 카드에 부른다(`ContentListView.applyDisplay`). 카드 높이는 바뀌지
+        않는다(세 줄 높이가 정한다). 받아 둔 썸네일은 줄여 둔 그림(`_thumbSource`)으로 새 칸에 다시 그린다.
+        """
+        if compact == self.compactThumbnail:
+            return
+        self.compactThumbnail = compact
+        self._arrangeThumbnail()
+        if self._thumbSource is not None:
+            self.thumbnailLabel.setPixmap(
+                self._composeThumbnail(self._thumbSource, self.thumbnailLabel.size())
+            )
+        self.thumbnailLabel.update()
+        self._fitRow3()
+        if self.hoverBox.isVisibleTo(self):
+            self.contentFrame.layout().activate()
+            self._placeCardButtons()
 
-        가시성 매트릭스(#245 확정 — 상태는 다섯, 행 수·행 높이·카드 높이는
-        상태와 무관하게 불변, 목록이 들썩이면 안 된다):
+    def _frameInset(self) -> int:
+        """카드 폭 − 안쪽 폭 — 좌우 테두리(띠 행은 0) + 안쪽 좌우 여백."""
+        margins = self.bodyLayout.contentsMargins()
+        frame = self.contentFrame
+        borders = frame.width() - frame.contentsRect().width()
+        return borders + margins.left() + margins.right()
 
-        | 상태     | 3행 슬롯              | 조작        | 진행바        |
-        |----------|-----------------------|-------------|---------------|
-        | 대기     | 해상도 pill           | —           | 없음          |
-        | 진행     | % · 속도 · 남은 시간  | 일시정지    | 있음          |
-        | 일시정지 | % · 일시정지됨        | 재개        | 있음(muted)   |
-        | 완료     | ✓ 완료                | 폴더 열기   | 없음          |
-        | 실패     | ✕ 사유                | 재시도      | 없음          |
+    def _thumbColumn(self) -> int:
+        """썸네일 열 — 썸네일 폭 + 썸네일 ↔ 글 간격."""
+        return self.thumbnailLabel.width() + self.bodyLayout.horizontalSpacing()
 
-        - 삭제는 항상 / 파일 크기(+확정 해상도)는 실패에서만 숨김(사유가 그
-          자리를 쓴다) / 경로는 전역 설정 경로와 다를 때만 표시
-        - 일시정지의 조작은 **재개**다 — 멈춰 있는데 일시정지를 또 권하면
-          이미 한 일을 다시 시키는 것이다. 버튼 하나(pauseButton)가 도형·
-          툴팁만 pause↔resume으로 바꾼다(시그널 경로는 같은 토글).
+    # ---- 날짜 연도 — 목록 전체가 함께 정한다 (#554) ----
+
+    def showsYear(self) -> bool:
+        """날짜에 연도를 적고 있는지."""
+        return self._showYear
+
+    def setShowYear(self, show: bool) -> None:
+        """날짜의 연도를 적거나 뺀다 — 목록(`ContentListView`)이 모든 카드에 같은 값을 준다."""
+        if show == self._showYear:
+            return
+        self._showYear = show
+        self.dateLabel.setText(card_text.upload_date_text(self.item, show))
+
+    def row1Need(self, with_year: bool) -> int:
+        """1줄(채널 그림 · 채널명 · 날짜)이 바라는 폭 — 채널명은 다 보이는 폭(최대 150)으로 센다."""
+        spacing = self.topLayout.spacing()
+        name = min(self.channelNameLabel.sizeHint().width(), self.channelNameLabel.maximumWidth())
+        date = card_text.upload_date_text(self.item, with_year)
+        date_width = _label_text_width(self.dateLabel, date)
+        return self.channelImageLabel.width() + spacing + name + spacing + spacing + date_width
+
+    def row1Room(self) -> int:
+        """1줄의 폭 — 카드 폭 − 테두리 · 안쪽 여백 − 썸네일 열."""
+        return max(self.width() - self._frameInset() - self._thumbColumn(), 0)
+
+    # ---- 가장 나쁜 카드 폭 — 창 최소폭 (#554) ----
+
+    def foldedMinimumWidth(self) -> int:
+        """이 카드를 다 접었을 때 들어가는 카드 폭 — 연도 없는 날짜 · 채널명 최소폭 · 3줄 마지막 단계.
+
+        실패 카드의 사유 앞은 마지막 단계에서도 말줄임할 수 있어 상태 글을 최소폭으로 센다. 제목은
+        말줄임한다(최소폭 작음).
+        """
+        spacing = self.topLayout.spacing()
+        date = card_text.upload_date_text(self.item, False)
+        row1 = (
+            self.channelImageLabel.width()
+            + spacing
+            + self.channelNameLabel.minimumWidth()
+            + spacing
+            + spacing
+            + _label_text_width(self.dateLabel, date)
+        )
+        row3 = self._levelNeeds()[-1]
+        if self.item.downloadState == DownloadState.FAILED:
+            texts = self._levelTexts[-1]
+            spacing3 = self.resolutionLayout.spacing()
+            icon = self.statusIcon.width() + spacing3 if texts.icon else 0
+            info = (
+                self.fileSizeLabel.fontMetrics().horizontalAdvance(texts.size) + 4 + spacing3
+                if texts.size
+                else 0
+            )
+            row3 = icon + self._statusFloor(texts.status) + info
+        inset = self._frameInset()
+        if self.compactThumbnail:
+            return max(inset + self._thumbColumn() + row1, inset + row3)
+        return inset + self._thumbColumn() + max(row1, row3)
+
+    # ---- 진행 막대 · 색조 · 중지 모션 (#554) ----
+
+    def _target(self) -> tuple[float, str, bool]:
+        """(보일 진행 비율, 상태 어휘, 값 없이 움직이는 막대인지) — 지금 아이템으로 정한다.
+
+        완료 · 실패는 0이다 — 막대가 없고 카드 전체 색조가 상태를 알린다(#571).
+        """
+        item = self.item
+        raw = item.downloadState
+        state = self._cardState()
+        busy = card_text.is_preparing(item) or (
+            raw == DownloadState.RUNNING
+            and bool(card_text.section_count(item))
+            and bool(item.post_process)
+            and bool(getattr(item, "cut_preparing", False))
+        )
+        if raw in (DownloadState.RUNNING, DownloadState.PAUSED):
+            return card_text.progress_value(item) / 100, state, busy
+        return 0.0, state, False
+
+    def _showProgress(self, fraction: float, state: str, busy: bool, snap: bool = False) -> None:
+        """카드 아래끝 막대에 진행을 그린다 — 준비 중 · 자르기 준비 중은 값 없이 움직이는 막대다.
+
+        `snap`이면(모션 프레임) 그리는 값을 그 폭의 1px 단위로 묶는다 — 화소가 바뀌지 않는 프레임은
+        값이 같아 다시 그리지 않는다(오너 2026-11-10, 0.01% 단위의 프레임마다 다시 그리기를 막음).
+        폭은 그릴 때마다 지금 폭으로 센다. 멈춘 값(틱 · 모션 끝)은 묶지 않는다.
+        """
+        self._shown = fraction
+        bar = self.progressBar
+        maximum = 0 if busy else PROGRESS_SCALE
+        if bar.maximum() != maximum:
+            bar.setRange(0, maximum)
+        drawn = _snapped(fraction, bar.width()) if snap else fraction
+        bar.setValue(round(drawn * PROGRESS_SCALE))
+        visible = busy or fraction > 0 or state in ("running", "paused")
+        bar.setVisible(visible)
+        if bar.property("state") != state:
+            bar.setProperty("state", state)
+            theme.repolish(bar)
+
+    def motion(self) -> QVariantAnimation | None:
+        """지금 도는 진행 모션(중지 · 틱 사이 이어 움직임 · 완료 · 실패 · 색조 걷기) — 없으면 None.
+
+        테스트가 시간을 정한다(`setCurrentTime`).
+        """
+        return self._motion
+
+    def _stopMotion(self) -> None:
+        """도는 모션을 멈추고 지운다 — 완료 · 실패 모션이 칠하던 색조 · 덧칠도 걷는다(#571)."""
+        if self._motion is not None:
+            self._motion.stop()
+            self._motion.deleteLater()
+            self._motion = None
+        self._motionGoal = None
+        self.contentFrame.setWash("", 0.0)
+        self.progressBar.setLook("", 0.0, 1.0)
+
+    def _setTint(self, tint: str) -> None:
+        """카드 면의 QSS 색조(`tint` 속성 — "finished" · "failed" · "")를 건다.
+
+        완료 · 실패 색조를 끈 설정이면 늘 빈 색조다(#645).
+        """
+        if not card_display.current().state_tint:
+            tint = ""
+        frame = self.contentFrame
+        if frame.property("tint") != tint:
+            frame.setProperty("tint", tint)
+            theme.repolish(frame)
+            # 상태 글의 「색조 위」 색은 카드 면의 속성을 보는 규칙이다 — 조상 속성이 바뀌어도 자식은 다시
+            # 계산되지 않는다(Qt 스타일시트). 빠뜨리면 새 카드만 옛 색으로 남고 테마 전환 뒤에야 맞는다
+            theme.repolish(self.statusLabel)
+            self.hoverShade.update()
+
+    def refreshTint(self) -> None:
+        """완료 · 실패 색조 설정을 지금 카드에 다시 건다 — 설정 창에서 색조를 바꾸면 목록이 부른다 (#645).
+
+        완료 · 실패 모션 도중이면 모션을 끝내고 마지막 모양으로 간다(그 끝이 새 설정으로 색조를 건다).
+        """
+        if self._motionGoal is not None:
+            self._finishStepMotion()
+            return
+        raw = self.item.downloadState
+        self._setTint(self._cardState() if raw in TINT_STATES else "")
+
+    def _startStepMotion(self, goal: DownloadState, duration: int, step) -> None:
+        """시간(ms)을 0 → `duration`으로 흘리며 `step(ms)`를 부르는 모션을 돈다 — 끝나면 마지막 모양.
+
+        완료 · 실패 · 색조 걷기가 쓴다(#571). 곡선은 `step`이 단계마다 정한다 — 모션 자체는 일정 속도다.
+        """
+        motion = QVariantAnimation(self)
+        motion.setStartValue(0.0)
+        motion.setEndValue(float(duration))
+        motion.setDuration(duration)
+        motion.valueChanged.connect(lambda value: step(float(value)))
+        motion.finished.connect(self._finishStepMotion)
+        self._motion, self._motionGoal = motion, goal
+        motion.start()
+
+    def _finishStepMotion(self) -> None:
+        """완료 · 실패 · 색조 걷기 모션을 끝낸다 — 모션을 지우고 지금 아이템의 마지막 모양으로 바로 간다.
+
+        모션이 끝났을 때와, 모션 도중 카드가 숨거나 선택 모드를 드나들 때 부른다(#571).
+        """
+        if self._motionGoal is None:
+            return
+        self._stopMotion()
+        raw = self.item.downloadState
+        self._setTint(self._cardState() if raw in TINT_STATES else "")
+        self._showProgress(*self._target())
+
+    def _startTintMotion(self, previous: DownloadState, finished: bool) -> None:
+        """받는 중 · 일시정지 · 대기 → 완료 · 실패 모션을 돈다 (#571).
+
+        완료: 막대가 그려진 값에서 끝까지 차며 앞 상태 색 → 완료 색으로 바뀌고 같은 시간에 카드 색조가
+        0에서 나타난다(`FINISH_MOTION_MS`). 그 뒤 막대가 `BAR_FADE_MS`에 흐려진다.
+
+        실패: 끝까지 채우지 않는다. 막대가 제자리에서 실패 색으로 바뀌며 사라지고, 같은 시간에 카드 색조가
+        나타난다(`FAIL_MOTION_MS`).
+
+        모션 동안 QSS 색조는 걸지 않고 면이 칠한다(`CardFace.setWash`). 끝나면 `_finishStepMotion`이
+        QSS 색조를 걸고 막대를 없앤다.
+        """
+        start = self._shown
+        old_state = "paused" if previous == DownloadState.PAUSED else "running"
+        if previous == DownloadState.WAITING:
+            start, old_state = 0.0, "waiting"
+        name = "Finished" if finished else "Failed"
+        tint, color = f"cardTint{name}", f"state{name}"
+        frame, bar = self.contentFrame, self.progressBar
+        self._setTint("")
+        if bar.maximum() != PROGRESS_SCALE:
+            bar.setRange(0, PROGRESS_SCALE)
+        bar.setValue(round(start * PROGRESS_SCALE))
+        if bar.property("state") != old_state:
+            bar.setProperty("state", old_state)
+            theme.repolish(bar)
+        bar.setVisible(finished or start > 0)
+        main = FINISH_MOTION_MS if finished else FAIL_MOTION_MS
+        fade = BAR_FADE_MS if finished else 0
+        # 색조를 끈 설정이면 막대 모션만 돌고 카드 면은 칠하지 않는다(#645)
+        wash = tint if card_display.current().state_tint else ""
+
+        def step(ms: float) -> None:
+            t = _MOTION_EASING.valueForProgress(min(1.0, ms / main))
+            frame.setWash(wash, t)
+            if finished:
+                bar.setValue(
+                    round(_snapped(start + (1.0 - start) * t, bar.width()) * PROGRESS_SCALE)
+                )
+                gone = _MOTION_EASING.valueForProgress(max(0.0, ms - main) / fade)
+                bar.setLook(color, t, 1.0 - gone)
+            else:
+                bar.setLook(color, t, 1.0 - t)
+
+        self._startStepMotion(self.item.downloadState, main + fade, step)
+
+    def _startClearMotion(self, tint: str) -> None:
+        """실패(완료) → 대기 — 카드 색조를 `TINT_CLEAR_MS`에 걷는다 (#571, 프로토 FILL_CLEAR_MS)."""
+        frame = self.contentFrame
+        token = "cardTintFinished" if tint == "finished" else "cardTintFailed"
+        frame.setWash(token, 1.0)
+
+        def step(ms: float) -> None:
+            frame.setWash(token, 1.0 - _MOTION_EASING.valueForProgress(ms / TINT_CLEAR_MS))
+
+        self._startStepMotion(self.item.downloadState, TINT_CLEAR_MS, step)
+
+    def _animate(self, start: float, end: float, state: str, duration: int, easing) -> None:
+        """진행 비율을 `start` → `end`로 움직인다 — 색(상태)은 그동안 `state` 그대로다."""
+        self._stopMotion()
+        motion = QVariantAnimation(self)
+        motion.setStartValue(float(start))
+        motion.setEndValue(float(end))
+        motion.setDuration(duration)
+        motion.setEasingCurve(easing)
+        motion.valueChanged.connect(
+            lambda value: self._showProgress(float(value), state, False, snap=True)
+        )
+        motion.finished.connect(self._onMotionFinished)
+        self._motion = motion
+        motion.start()
+
+    def _onMotionFinished(self) -> None:
+        """모션이 끝났다 — 지금 아이템의 진행으로 맞춘다(중지 모션이면 대기 — 막대 없음)."""
+        motion, self._motion = self._motion, None
+        if motion is not None:
+            motion.deleteLater()  # 끝난 모션이 카드의 자식으로 쌓이지 않게(이어 움직임은 틱마다 하나)
+        self._showProgress(*self._target())
+
+    def _applyProgress(self, previous: object) -> None:
+        """상태가 바뀐 뒤 막대 · 색조를 맞춘다 — 중지면 줄어드는 모션을 돈다(설계 §12.1 중지 모션).
+
+        중지 확인 뒤 대기로 돌아가는 카드(받는 중 · 일시정지)는 막대가 지금 자리에서 왼쪽 끝까지
+        `STOP_MOTION_MS`에 줄어든다(처음 빠르고 끝에서 느림, 그 카드의 지금 색). 애니메이션을 끄면 바로
+        사라진다. 모션 도중 다시 시작하면 모션을 멈추고 새 진행을 따른다. 받는 중 막대는 틱 사이를
+        `TICK_MOTION_MS`에 이어 움직인다(애니메이션 켬일 때).
+
+        완료 · 실패가 되면 완료 · 실패 모션을 돌고(`_startTintMotion`), 실패 · 완료에서 다른 상태가 되면
+        색조를 걷는 모션을 돈다(`_startClearMotion`) — 애니메이션 켬이고 카드가 보일 때만(#571). 그 밖
+        (처음 뜬 카드 · 되살린 카드 · 애니메이션 끔)은 막대 없이 색조만 바로 건다. 이 모션 도중 상태가
+        또 바뀌면 모션을 멈추고 새 상태의 마지막 모양으로 바로 간다(새 모션을 돌지 않는다).
+        """
+        display = card_display.current()
+        raw = self.item.downloadState
+        fraction, state, busy = self._target()
+        if self._motionGoal is not None:
+            if raw == self._motionGoal:
+                return  # 완료 · 실패 · 색조 걷기 모션 도중의 다시 그리기 — 모션을 둔다. 끝에서 맞춘다
+            # 모션 도중 상태가 또 바뀌었다(실패 직후 다시 시도 등) — 모션을 멈추고 마지막 상태의 모양으로
+            self._stopMotion()
+            self._setTint(state if raw in TINT_STATES else "")
+            self._showProgress(fraction, state, busy)
+            return
+        moving = display.animations and self.isVisible() and previous != raw
+        if moving and raw in TINT_STATES and previous in TINT_MOTION_FROM:
+            self._stopMotion()
+            self._startTintMotion(previous, raw == DownloadState.FINISHED)
+            return
+        if moving and display.state_tint and previous in TINT_STATES and raw not in TINT_STATES:
+            self._stopMotion()
+            self._setTint("")
+            self._showProgress(fraction, state, busy)
+            self._startClearMotion("finished" if previous == DownloadState.FINISHED else "failed")
+            return
+        self._setTint(state if raw in TINT_STATES else "")
+        stopped = previous in BUSY_STATES and raw == DownloadState.WAITING and self._shown > 0
+        if stopped and display.animations:
+            old_state = "paused" if previous == DownloadState.PAUSED else "running"
+            self._animate(self._shown, 0.0, old_state, STOP_MOTION_MS, QEasingCurve.Type.OutCubic)
+            return
+        motion = self._motion
+        if (
+            motion is not None
+            and not busy
+            and previous == raw
+            and float(motion.endValue()) == fraction
+        ):
+            # 상태가 그대로이고 같은 목표로 가는 모션은 그대로 둔다 — 중지 모션 도중 늦게 온 대기 갱신(#554
+            # 리뷰), 틱 안의 다른 갱신이 모션을 끊거나 처음부터 다시 돌리지 않게. 끝에서 `_onMotionFinished`가
+            # 맞춘다. 상태가 바뀌면(일시정지 등) 모션이 쥔 옛 색이 남지 않게 아래 길로 간다
+            return
+        if (
+            display.animations
+            and raw == DownloadState.RUNNING
+            and not busy
+            and previous == DownloadState.RUNNING
+            and fraction > self._shown
+        ):
+            self._animate(self._shown, fraction, state, TICK_MOTION_MS, QEasingCurve.Type.Linear)
+            return
+        if (
+            not display.animations
+            and raw == DownloadState.RUNNING
+            and not busy
+            and previous == DownloadState.RUNNING
+        ):
+            # 애니메이션 끔 — 받는 중 막대는 `STILL_STEP_MS`에 한 번만 바꾼다. 그 사이에 온 값은 미뤄 두고
+            # 간격이 차면 그때의 마지막 값으로 바꾼다
+            wait = STILL_STEP_MS - (_now_ms() - self._stillAt)
+            if wait > 0:
+                if not self._stillPending:
+                    self._stillPending = True
+                    QTimer.singleShot(max(1, math.ceil(wait)), self, self._onStillStep)
+                return
+            self._stillAt = _now_ms()
+        self._stopMotion()
+        self._showProgress(fraction, state, busy)
+
+    def _onStillStep(self) -> None:
+        """애니메이션 끔에서 미룬 막대 바꾸기 — 지금 아이템의 진행으로 맞춘다."""
+        self._stillPending = False
+        self._stillAt = _now_ms()
+        self._showProgress(*self._target())
+
+    def applyStateStyle(self) -> None:
+        """상태에 따라 3줄 글 · 카드 버튼 · 색 · 진행 표시를 맞춘다 (#227 → #245 → #550 → #554).
+
+        색은 theme.py 한 곳에서만 정의된다. 상태 글 · 진행바 · 카드 면은 위젯별 `setStyleSheet` 없이
+        동적 속성(`state` · `tint`)만 바꾸고, 색은 전역 QSS 규칙이 고른다 — 속성만 바꾸면 이미 계산된
+        스타일이 갱신되지 않으므로 theme.repolish()가 함께 필요하다.
+
+        진행 표시(#554 · #611): 막대 하나 — 받는 중 · 일시정지가 진행만큼이다. 완료 · 실패는 막대 없이
+        카드 전체 색조다(#571). 준비 중 ·
+        자르기 준비 중은 값 없이 움직이는 막대다.
+
+        카드 버튼은 `CARD_BUTTONS`가 상태마다 정한다. 줄 자리 · 카드 높이는 상태와 무관하다
+        (목록이 들썩이면 안 된다). 일시정지의 조작은 **이어 받기**다 — 버튼 하나(pauseButton)가
+        도형·툴팁만 pause↔resume으로 바꾼다(시그널 경로는 같은 토글).
         """
         state = self._cardState()
         raw = self.item.downloadState
-        # 준비 중에는 막대를 값 없는(움직이는) 상태로 둔다 — 범위 0~0이 그 상태다
-        busy_maximum = 0 if self._isPreparing() else 100
-        if self.progressBar.maximum() != busy_maximum:
-            self.progressBar.setRange(0, busy_maximum)
-        self.progressBar.setValue(self._progressValue())
-        self.progressBar.setVisible(self._hasProgress())
-        if self.progressBar.property("state") != state:
-            self.progressBar.setProperty("state", state)
-            theme.repolish(self.progressBar)
+        previous, self._previousState = self._previousState, raw
         if self.statusLabel.property("state") != state:
             self.statusLabel.setProperty("state", state)
             theme.repolish(self.statusLabel)
+        self._applyProgress(previous)
 
-        self.statusLabel.setVisible(not self._slotShowsPills())
-        self._applyEditability()
-
-        self.pauseButton.setVisible(raw in (DownloadState.RUNNING, DownloadState.PAUSED))
         if raw == DownloadState.PAUSED:
             self.pauseButton.setIconName("resume")
             self.pauseButton.setToolTip(self.tr("Resume"))
         else:
             self.pauseButton.setIconName("pause")
             self.pauseButton.setToolTip(self.tr("Pause"))
-        self.openDirectoryButton.setVisible(raw == DownloadState.FINISHED)
-        self.retryButton.setVisible(raw == DownloadState.FAILED)
-        # 구간 편집 · 저장 위치 (#309) — 아래 줄의 글자를 눌러 그 일을 할 수 있는 상태에서만
-        # 보인다(같은 판정을 쓴다). 꺼 두지 않고 숨긴다 — 다른 조작 버튼들과 같다
-        self.sectionEditButton.setVisible(self._sectionsEditable())
-        self.pathButton.setVisible(self._pathEditable())
-        self.fileSizeLabel.setVisible(raw != DownloadState.FAILED)
-        self._reserveFileSizeWidth()  # 우측 군집 폭을 먼저 확보 — 크기·시간은 잘리지 않는다
-        self._updatePathVisibility()  # → _layoutRowThree: pill 모드·경로 모양을 한 곳에서
-
-    # ---- 해상도 펼침 (#244 3행 정리) ----
-
-    def isExpanded(self) -> bool:
-        """접힌 pill을 유저가 펼쳐 둔 상태인가(모드 "expanded")."""
-        return self._expanded
-
-    def setExpanded(self, expanded: bool) -> None:
-        """접힌 해상도 pill을 그 자리에서 펼치거나 접는다 — 팝업이 아니다.
-
-        들어갈 때:   1080p  720p  480p  360p  144p ····· 경로 ····· 크기   (클릭 한 번)
-        안 들어갈 때: [1080p ▾] ····· 경로 ····· 크기
-        펼침:        1080p  720p  480p  360p  144p        ← 경로·크기는 잠깐 숨는다
-        고른 뒤:     [720p ▾] ····· 경로 ····· 크기
-
-        펼침은 **접힌 상태에서만** 성립한다 — 전부 보이고 있으면 펼칠 것이 없다.
-        펼치는 동안 3행을 통째로 pill에 내주고, 그래도 안 들어가면 줄을 바꾼다
-        (_packPills). 카드 높이가 잠깐 변하는 것은 허용한다(§3.4의 "높이 고정"은
-        **상태 변화**로 목록이 들썩이지 말라는 뜻이고, 이것은 유저가 눌러서 일으킨
-        예상된 변화다) — 접히면 원래 높이로 정확히 돌아온다. 펼친 채 창을 넓혀
-        전부 들어가게 되면 펼침은 풀리고 전부 보이는 모습이 된다(경로·크기 복귀) —
-        펼침은 기억되지 않는다.
-        """
-        if expanded and self._pillMode != "collapsed":
-            return
-        if expanded == self._expanded:
-            return
-        self._expanded = expanded
-        self._layoutRowThree()
-        if self._expanded == expanded:  # _layoutRowThree가 되돌리지 않았을 때만 알린다
-            self.expandedChanged.emit(expanded)
-
-    def _onPillClicked(self, index: int) -> None:
-        """전부 보이면 그 자리에서 고르고, 접혀 있으면 펼치고, 펼쳐져 있으면 고르고 접는다.
-
-        펼친 상태에서 이미 선택된 pill을 누르면 선택은 그대로 두고 접기만 한다.
-        """
-        if not self._slotShowsPills() or index >= len(self.buttons):
-            return
-        if self._pillMode == "collapsed":
-            self.setExpanded(True)
-            return
-        resolution, base_url = self.item.unique_reps[index][0], self.item.unique_reps[index][1]
-        self._userPicked = True  # 명시적 선택 — 이후 도착하는 크기 조회는 이를 덮지 않는다
-        self.setresolutionUrlSize(resolution, base_url, index, self.buttons[index])
-        if self._pillMode == "expanded":
-            self.setExpanded(False)
-
-    def _packPills(self) -> None:
-        """펼친 pill을 3행에, 넘치면 그 아래 추가 행에 왼쪽부터 채운다 — 줄바꿈.
-
-        줄바꿈이 여전히 필요한 이유: 접힘의 판정은 "pill + 크기"이고
-        펼침은 경로·크기를 숨겨 pill만 두므로, 그 사이 폭(pill만 들어가는 폭 ~
-        전부 들어가는 폭)에서는 펼쳐도 한 줄이지만 **그보다 좁으면**(창 콘텐츠
-        최소폭 근처 — 실측 뷰포트 372~382 vs 5-pill 243+165) 펼친 pill이 한 줄에
-        안 들어간다. 가로 오버플로는 금지라 줄을 바꾸는 것이 유일한 답이다.
-
-        판정은 3행 레이아웃의 실제 폭으로 한다(배치 전이라 0이면 전부 3행에 두고
-        resizeEvent/showEvent에서 다시 온다). 펼침이 아니면 항상 3행 한 줄이고
-        추가 행은 전부 제거된다 — 이것이 "접히면 원래 높이로 정확히 돌아온다"의
-        구현이다(추가 행이 남으면 카드가 늘어난 채 굳는다).
-
-        가로 오버플로는 만들지 않는다(§3.4) — pill 하나가 행보다 넓으면 혼자 한 줄.
-        """
-        visible = [b for b in self.buttons if not b.isHidden()]
-        row_width = self.resolutionLayout.geometry().width()
-        spacing = self.resolutionLayout.spacing()
-        pill_h = theme.METRICS["pillHeight"]
-        # 3행 세로 버팀목 — 경로·크기 라벨(세로 Preferred)이 숨으면 3행에는 고정
-        # 높이 pill만 남아 행의 최대 높이가 pill 높이로 잠기고, 컨텐츠 열의 남는
-        # 세로 공간이 2행에만 가서 3행이 3px 내려앉는다(실측). QBoxLayout은 빈
-        # 항목(스페이서·숨은 위젯)을 최대 높이 계산에서 빼므로 스페이서로는 안
-        # 되고, **보이는 0폭 위젯**(세로 Preferred)이어야 라벨과 같은 세로 정책이
-        # 된다. 펼친 동안만 행 끝에 두고 접히면 뺀다(항목 수 원복). 위젯이라
-        # 앞 항목과의 간격(spacing) 하나를 먹는다 — 줄바꿈 판정에서 뺀다.
-        if self._expanded and self._rowStrut is None:
-            self._rowStrut = QWidget(self.contentFrame)
-            self._rowStrut.setObjectName("pillRowStrut")
-            self._rowStrut.setFixedWidth(0)
-            self._rowStrut.setMinimumHeight(pill_h)
-            self._rowStrut.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-            self.resolutionLayout.addWidget(self._rowStrut)
-            self._rowStrut.show()
-        elif not self._expanded and self._rowStrut is not None:
-            self.resolutionLayout.removeWidget(self._rowStrut)
-            self._rowStrut.hide()
-            self._rowStrut.deleteLater()
-            self._rowStrut = None
-        rows: list[list[ResolutionPill]] = [[]]
-        if self._expanded and row_width > 0:
-            available = row_width - spacing  # 버팀목 앞 간격
-            used = 0
-            for button in visible:
-                width = button.sizeHint().width()
-                if rows[-1] and used + spacing + width > available:
-                    rows.append([button])
-                    used = width
-                else:
-                    used = width if not rows[-1] else used + spacing + width
-                    rows[-1].append(button)
-        else:
-            rows = [visible]
-        target = {id(b): k for k, row in enumerate(rows) for b in row}
-        # 필요한 추가 행을 만든다 — 3행 바로 아래, 같은 간격·왼쪽 정렬(스트레치가 끝에)
-        while len(self._pillRows) < len(rows) - 1:
-            extra = QHBoxLayout()
-            extra.setSpacing(spacing)
-            extra.addStretch(1)
-            anchor = self.contentLayout.indexOf(self.resolutionLayout) + 1 + len(self._pillRows)
-            self.contentLayout.insertLayout(anchor, extra)
-            self._pillRows.append(extra)
-        # 각 pill을 목표 행의 제자리(버튼 순서)로 옮긴다 — 숨은 pill은 3행에 남긴다
-        for position, button in enumerate(self.buttons):
-            row_index = target.get(id(button), 0)
-            dest = self.resolutionLayout if row_index == 0 else self._pillRows[row_index - 1]
-            slot = sum(1 for other in self.buttons[:position] if target.get(id(other), 0) == row_index)
-            current_index = dest.indexOf(button)
-            if self._pillRowOf.get(id(button), 0) != row_index or current_index != slot:
-                if current_index == -1:
-                    source_row = self._pillRowOf.get(id(button), 0)
-                    source = self.resolutionLayout if source_row == 0 else self._pillRows[source_row - 1]
-                    source.removeWidget(button)
-                else:
-                    dest.removeWidget(button)
-                dest.insertWidget(slot, button)
-                self._pillRowOf[id(button)] = row_index
-        # 비게 된 추가 행은 없앤다 — 접힌 카드의 높이가 원래대로 돌아오는 지점
-        while len(self._pillRows) > len(rows) - 1:
-            extra = self._pillRows.pop()
-            self.contentLayout.removeItem(extra)
-            extra.setParent(None)
-            extra.deleteLater()
-        self.updateGeometry()
-
-    def _applyEditability(self) -> None:
-        """카드의 편집 표면(제목·경로)이 "지금 눌러서 되는가"와 일치하게 맞춘다 (#244 P-4·P-5).
-
-        제목 편집(startTitleEditing)과 경로 변경(choosePath)은 **대기에서만** 성립한다 —
-        진행·일시정지는 이미 그 이름·그 경로에 쓰고 있고(부분 파일도 거기 있다), 완료는
-        저장됐고, 실패의 복구 수단은 재시도다(§7.1 시작 전 쓰기 검사가 경로 문제를 걸러
-        실패 카드까지 온 것은 대개 네트워크·서버 쪽 — 예외 없는 규칙이 낫다, 오너 확정).
-        그런데 호버 강조·커서는 상태와 무관해 "누르면 뭔가 된다"고 거짓말을 했다(실기에서
-        하나씩 발견 — 전수 감사 표는 tests/unit/test_card_surfaces.py).
-
-        - 제목: `editable` 동적 속성(QSS `#titleLabel[editable="true"]:hover`) + IBeam↔화살표
-        - 경로 라벨: 손가락↔화살표 커서(호버 강조는 원래 없다)
-        - 위 줄의 저장 위치 · 구간 편집 버튼은 여기가 아니라 applyStateStyle이 보이고 숨긴다
-          (누를 수 없는 상태에서는 아예 없다)
-        """
-        editable = self._pathEditable()  # 제목 편집도 같은 상태(대기)에서만이다
-        if not editable and self.isEditing:
-            # 편집 중에 상태가 바뀌었다 — 입력창을 닫고 기존 값으로 되돌린다(#244 P-5 결함 3).
-            # 시작 순간에 편집값을 확정하는 안은 쓰지 않는다: 파일명은 시작 시점에 이미
-            # 결정됐고(옛 이름으로 저장 중), 엔터를 안 눌렀으니 의도도 확정이 아니다
-            self.cancelTitleEditing()
-        if self.titleLabel.property("editable") != editable:
-            self.titleLabel.setProperty("editable", editable)
-            theme.repolish(self.titleLabel)
-        self.titleLabel.setCursor(
-            Qt.CursorShape.IBeamCursor if editable else Qt.CursorShape.ArrowCursor
-        )
-        self.directoryLabel.setCursor(
-            Qt.CursorShape.PointingHandCursor if editable else Qt.CursorShape.ArrowCursor
-        )
-        # 경로 글자도 누를 수 있을 때만 호버에서 알린다 (#309) — 구간 요약 · 제목과 같은 색이다
-        # (QSS `#directoryLabel[editable="true"]:hover`). 누르면 저장 폴더를 바꾼다(choosePath)
-        if self.directoryLabel.property("editable") != editable:
-            self.directoryLabel.setProperty("editable", editable)
-            theme.repolish(self.directoryLabel)
-        self._applySectionHint()
-
-    def _updatePathVisibility(self) -> None:
-        """경로는 **대기면 항상, 그 외엔 전역 설정 경로와 다를 때만** 보인다 (#245).
-
-        받기 전에는 "어디에 받을지"가 유효한 정보이고 확인·변경하는 시점이
-        바로 대기다 — 여기서 라벨을 숨기면 클릭할 대상이 없어 카드별 경로
-        변경(choosePath) 진입점이 사라진다(첫 "다를 때만" 규칙의 회귀).
-        받기 시작한 뒤에는 같은 값을 카드마다 반복하는 것이 정보 과다라
-        다를 때만 남긴다 — 다르다는 것 자체가 정보다.
-        """
-        path = self.item.download_path
-        differs = bool(path) and path != _global_download_path
-        if self.item.downloadState == DownloadState.WAITING:
-            self._pathShown = bool(path)
-        else:
-            self._pathShown = differs
-        # 위 줄 저장 위치 버튼의 도형 — 전역과 다르면 점 표시 + 밝은 본체색(다르다는 것이 정보)
-        self.pathButton.setIconName("folder_edit_dot" if differs else "folder_edit")
-        self.pathButton.setIdleToken("text" if differs else "textMuted")
-        self.pathButton.setAccentToken("accent" if differs else "")
-        self._layoutRowThree()
+        shown = CARD_BUTTONS.get(raw, ("deleteButton",))
+        if self.item.content_type not in SECTION_CONTENT_TYPES:
+            shown = tuple(name for name in shown if name != "sectionButton")
+        for name in CARD_BUTTON_NAMES:
+            getattr(self, name).setVisible(name in shown)
+        self._applyTexts()
+        if self.hoverBox.isVisibleTo(self):
+            self._placeCardButtons()  # 버튼 수가 바뀌면 상자 폭이 바뀐다
 
     def _cardState(self) -> str:
-        """현재 아이템 상태를 카드 상태 어휘(theme.CARD_STATES)로 옮긴다.
+        """카드 상태 어휘(theme.CARD_STATES) — `card_text.card_state`."""
+        return card_text.card_state(self.item)
 
-        PAUSED는 자기 색("paused" — 진행 파랑의 채도를 뺀 muted)을 가진다 —
-        진행바가 남아 있어야 하는 상태라 "돌고 있지 않다"가 색으로 읽혀야
-        한다(#245). LOADING(조회 중)은 대기 회색이다.
+    # ---- 조작 ----
+
+    def requestEdit(self) -> None:
+        """카드 편집 창을 청한다 — 대기 카드에서만 (#545). ✎ · 더블 클릭 · Enter가 부른다."""
+        if self.item.downloadState != DownloadState.WAITING:
+            return
+        self.editRequest.emit()
+
+    def requestSectionEdit(self) -> None:
+        """구간 창을 청한다 — 구간을 받을 수 있는 대기 카드에서만 (#599). ✂가 부른다.
+
+        구간이 없는 대기 카드도 청한다 — 구간을 처음 넣는 길이다. 창을 여는 쪽(mainWindow)이 같은 검사를
+        한 번 더 한다(`VodDownloader.onCardSectionEdit`).
+        """
+        if self.item.downloadState != DownloadState.WAITING:
+            return
+        if self.item.content_type not in SECTION_CONTENT_TYPES:
+            return
+        self.sectionEditRequest.emit()
+
+    def activate(self) -> None:
+        """더블 클릭 · Enter의 일 — 대기 카드는 편집 창, 완료 카드는 폴더 열기 (#545 · #550).
+
+        그 밖 상태는 아무 일도 없다.
         """
         state = self.item.downloadState
-        if state == DownloadState.RUNNING:
-            return "running"
-        if state == DownloadState.PAUSED:
-            return "paused"
-        if state == DownloadState.FINISHED:
-            return "finished"
-        if state == DownloadState.FAILED:
-            return "failed"
-        return "waiting"
+        if state == DownloadState.WAITING:
+            self.requestEdit()
+        elif state == DownloadState.FINISHED:
+            self.requestOpenDir()
 
-    def _progressValue(self) -> int:
-        """진행바에 넣을 0~100 값. 아직 시작 전(대기·조회 중)이면 0이다."""
-        if self.item.downloadState in (DownloadState.WAITING, ItemState.LOADING):
-            return 0
-        try:
-            return max(0, min(100, int(self.item.download_progress)))
-        except (TypeError, ValueError):
-            return 0
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        """카드를 더블 클릭하면 `activate`한다. 버튼은 더블 클릭을 스스로 받아 여기 오지 않는다.
 
-    def getData(self) -> ContentItem:
-        """✅ 위젯에서 입력된 데이터를 가져와서 ContentItem으로 반환"""
-        return ContentItem(
-            #index=self.item.index,
-            channel_name=self.channelNameLabel.text(),
-            title=self.titleEdit.text(),
-            directory=self.directoryLabel.text(),
-            #status=self.statusLabel.text(),
-            progress=self.item.download_progress,
-            #remaining_time=self.remainingTimeLabel.text(),
-            #size_info=self.sizeInfoLabel.text(),
-        )
-
-    def startTitleEditing(self, event):
-        """✅ QLabel을 더블클릭하면 QLineEdit로 변경"""
-        if self.item.downloadState == DownloadState.WAITING:
-            if not self.isEditing:
-                self.isEditing = True
-                self.titleEdit.setText(self.titleLabel.text())  # ✅ 현재 값 적용
-                self.titleLabel.setVisible(False)
-                self.titleEdit.setVisible(True)
-                self.titleEdit.setFocus()  # ✅ 포커스 이동
-
-    def cancelTitleEditing(self) -> None:
-        """편집을 확정하지 않고 닫는다 — 입력창을 숨기고 라벨(기존 값)로 돌아온다.
-
-        입력창의 editingFinished(포커스 이탈로도 난다)가 finishTitleEditing을 불러 뒤늦게
-        확정하지 않도록 먼저 isEditing을 내리고 값도 라벨로 되돌린다.
+        선택 모드에서는 아무것도 열지 않는다(#561) — 두 번째 누름으로 보고 그 자리에서 고르기를 바꾼다(빠르게 두 번
+        누르면 골랐다가 푼다). Qt는 더블 클릭의 두 번째 누름을 누름이 아니라 더블 클릭으로만 보낸다.
         """
-        if not self.isEditing:
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            owner = self._listOwner()
+            if self._picking and owner is not None:
+                self._mouseHeld = True
+                self._pressPick(event)  # 두 번째 누름 — 누름과 같은 규칙(골랐다가 푼다)
+                return
+            if not self._picking:
+                self.activate()
             return
-        self.isEditing = False
-        self.titleEdit.blockSignals(True)
-        self.titleEdit.setText(self.titleLabel.text())
-        self.titleEdit.setVisible(False)
-        self.titleEdit.blockSignals(False)
-        self.titleLabel.setVisible(True)
+        super().mouseDoubleClickEvent(event)
 
-    def finishTitleEditing(self):
-        """✅ QLineEdit에서 Enter 또는 포커스 해제 시 QLabel로 복귀
-
-        편집 중이 아니면(상태 전이로 이미 취소됐거나 편집이 없었으면) 아무것도 확정하지
-        않는다 — 포커스 이탈로 늦게 오는 editingFinished나 직접 호출이 입력창의 값을 제목으로
-        굳히지 않게(#244 P-5). 대기 밖에서 편집 중인 상태는 _applyEditability의 취소 때문에
-        생기지 않으므로 별도 검사는 두지 않는다.
-        """
-        if not self.isEditing:
-            return
-        self.isEditing = False
-        self.titleEdit.setVisible(False)
-        self.titleLabel.setVisible(True)
-        new_text = self.titleEdit.text().strip()
-        if new_text:
-            self.titleLabel.setText(new_text)  # ✅ UI 업데이트
-            self.item.title = new_text  # ✅ 데이터 업데이트
-            self.textChanged.emit(new_text)  # ✅ 모델에도 반영하도록 시그널 전송
-        else:
-            self.titleLabel.setText(self.item.default_title)
-            
-    def choosePath(self, event=None):
-        """경로를 클릭하면 폴더 선택 대화상자로 이 카드의 저장 경로를 바꾼다 (#245).
-
-        인라인 편집(QLineEdit)의 **교체**다 — 기능(카드별 경로 변경)은 그대로,
-        수단만 상단 [경로 찾기]와 같은 폴더 선택으로 바뀐다. 폴더 선택은
-        존재하는 폴더만 고르므로 존재 검증·거부 안내(#148, #146 이관 ④)가
-        필요 없어졌다 — 그 코드 경로(check_card_edit_path·"Path does not
-        exist." 팝업)는 이 교체로 제거됐다. 대기 상태에서만 동작한다(받기
-        시작한 뒤의 경로 변경은 의미가 없다). 취소(빈 반환)는 무변경.
-
-        경로 글자를 누르거나(event가 온다) 위 줄의 저장 위치 버튼을 누르면(event 없음) 불린다.
-        """
-        if not self._pathEditable():
-            return
-        chosen = QFileDialog.getExistingDirectory(
-            self, self.tr("Select download folder"), self.item.download_path or ""
-        )
-        if not chosen:
-            return
-        if self.item.downloadState != DownloadState.WAITING:
-            # 대화상자가 열린 사이 다운로드가 시작됐다 — 이미 옛 경로에 쓰고 있으므로
-            # 고른 폴더는 버린다(#244 P-5 감사 칸). 시작 시점에 확정된 경로가 정답이다
-            logger.info("카드 저장 경로 변경 무시 — 대화상자 중 상태가 %s로 바뀜", self.item.downloadState)
-            return
-        self.item.download_path = chosen
-        self._refreshPathLabel()
-        self._updatePathVisibility()
-        self.textChanged.emit(chosen)  # 모델에도 반영
-        logger.info("카드 저장 경로 변경: %r", chosen)
-
-    def requestDelete(self):
-        """✅ 삭제 요청"""
-        # print("widget - requestDelete") # Debugging
+    def requestDelete(self) -> None:
+        """✕ — 지우기를 청한다. 받는 중 카드면 목록이 「멈추고 지우기」를 먼저 묻는다(#550)."""
         self.deleteRequest.emit()
 
     def _openTarget(self) -> str:
-        """폴더 열기가 열 경로 — 파일이면 그 파일을 선택한 채 폴더를 열고, 폴더면 폴더를 연다.
+        """폴더 열기가 열 경로 — `card_text.open_target`."""
+        return card_text.open_target(self.item)
 
-        - 대기 카드: 저장 폴더
-        - 전체 다운로드 카드: 산출물 파일(``output_path``)
-        - 구간 다운로드 카드 (#309): 실제로 만들어진 구간 파일 가운데 **번호가 가장 작은 것**.
-          하나도 없으면 저장 폴더. 구간 다운로드는 ``output_path``에 쓰지 않는다 — 그 이름의
-          파일은 없다
+    def _missingOutput(self) -> str:
+        """완료 카드의 받은 파일이 없으면 경고 글, 있으면 빈 글 (#550 — 설계 §5 폴더 열기).
+
+        - 구간 카드: 구간 파일이 **하나도** 없을 때만 경고한다. 일부만 없으면 남은 파일을 연다
+          (`card_text.open_target`이 남은 것 가운데 번호가 가장 작은 것을 고른다)
+        - 그 밖의 완료 카드: 산출물 파일이 있는지 본다
+        완료가 아닌 카드는 늘 빈 글이다(저장 폴더를 연다).
         """
         item = self.item
-        if item.downloadState == DownloadState.WAITING:
-            return item.download_path
-        if self._sectionCount():
-            made = [path for path in getattr(item, "section_paths", ()) if os.path.isfile(path)]
-            return made[0] if made else item.download_path
-        return item.output_path
+        if item.downloadState != DownloadState.FINISHED:
+            return ""
+        if card_text.section_count(item):
+            paths = getattr(item, "section_paths", ())
+            if not any(os.path.isfile(path) for path in paths):
+                return self.tr("The downloaded section files are not there anymore.")
+            return ""
+        if not os.path.isfile(item.output_path or ""):
+            return self.tr("The downloaded file is not there anymore.")
+        return ""
 
-    def requestOpenDir(self):
+    def requestOpenDir(self) -> None:
+        """받은 파일을 고른 채 폴더를 연다 — 파일이 없으면 경고만 한다 (#550 — 설계 §5)."""
+        missing = self._missingOutput()
+        if missing:
+            # 경고 창의 글은 화면 언어로 낸다 (#431)
+            QMessageBox.warning(self, self.tr("Warning"), missing)
+            return
         try:
-            # 라벨 텍스트는 축약형이다 — 실제 경로는 아이템에서 읽는다(#245)
+            # 라벨 텍스트는 줄인 꼴이다 — 실제 경로는 아이템에서 읽는다(#245)
             path = self._openTarget()
             if os.path.isfile(path):
                 nativePath = QDir.toNativeSeparators(path)
@@ -1725,16 +1719,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             # 경고 창의 글은 화면 언어로 낸다 (#431)
             QMessageBox.warning(self, self.tr("Warning"), str(e))
             return
-            
 
-    def setSize(self, size):
-        try:
-            size = float(size)
-        except (ValueError, TypeError):
-            return "0 B"
-        units = ["B", "KB", "MB", "GB", "TB"]
-        unit_index = 0
-        while size >= 1024 and unit_index < len(units) - 1:
-            size /= 1024
-            unit_index += 1 
-        return f'{size:.2f} {units[unit_index]}'
+    def setSize(self, size: int) -> str:
+        """바이트 수를 「595.34 MB」 꼴로 적는다 — `card_text.size_text`."""
+        return card_text.size_text(size)

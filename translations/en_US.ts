@@ -2,7 +2,62 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="en_US">
 <context>
+    <name>CardEditDialog</name>
+    <message>
+        <source>Sections outside the video are skipped.</source>
+        <translation>Sections outside the video are skipped.</translation>
+    </message>
+    <message>
+        <source>Open the section editor to check the length again.</source>
+        <translation>Open the section editor to check the length again.</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>Edit</translation>
+    </message>
+    <message>
+        <source>File name</source>
+        <translation>File name</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>Sections</source>
+        <translation>Sections</translation>
+    </message>
+    <message>
+        <source>Edit sections…</source>
+        <translation>Edit sections…</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>Save location</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>Browse…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>Default location</translation>
+    </message>
+    <message>
+        <source>Whole video</source>
+        <translation>Whole video</translation>
+    </message>
+    <message>
+        <source>Select download folder</source>
+        <translation>Select download folder</translation>
+    </message>
+</context>
+<context>
     <name>ContentItemWidget</name>
+    <message>
+        <source>Failed</source>
+        <translation>Failed</translation>
+    </message>
     <message>
         <source>(source)</source>
         <translation>(source)</translation>
@@ -24,32 +79,12 @@
         <translation>{0} outside the video</translation>
     </message>
     <message>
-        <source>This resolution is shorter. Sections now end at the end of the video.</source>
-        <translation>This resolution is shorter. Sections now end at the end of the video.</translation>
-    </message>
-    <message>
-        <source>This resolution is longer. Sections that reached the end now reach it.</source>
-        <translation>This resolution is longer. Sections that reached the end now reach it.</translation>
-    </message>
-    <message>
-        <source>Some sections start after the end of this resolution. They will be skipped. Edit the sections to fix them.</source>
-        <translation>Some sections start after the end of this resolution. They will be skipped. Edit the sections to fix them.</translation>
-    </message>
-    <message>
         <source>Sections {0} · {1}</source>
         <translation>Sections {0} · {1}</translation>
     </message>
     <message>
-        <source>Sections were moved to the frames of the new frame rate.</source>
-        <translation>Sections were moved to the frames of the new frame rate.</translation>
-    </message>
-    <message>
-        <source>Edit sections</source>
-        <translation>Edit sections</translation>
-    </message>
-    <message>
-        <source>Change save location</source>
-        <translation>Change save location</translation>
+        <source>Edit</source>
+        <translation>Edit</translation>
     </message>
     <message>
         <source>checking length</source>
@@ -60,36 +95,12 @@
         <translation>length not checked</translation>
     </message>
     <message>
-        <source>Checking the length of this resolution...</source>
-        <translation>Checking the length of this resolution...</translation>
-    </message>
-    <message>
-        <source>Could not check the length of this resolution. Open the section editor to check again.</source>
-        <translation>Could not check the length of this resolution. Open the section editor to check again.</translation>
-    </message>
-    <message>
         <source>overlap</source>
         <translation>overlap</translation>
     </message>
     <message>
         <source>Sections {0}</source>
         <translation>Sections {0}</translation>
-    </message>
-    <message>
-        <source>To receive: {0}</source>
-        <translation>To receive: {0}</translation>
-    </message>
-    <message>
-        <source>Sections add up to {0}</source>
-        <translation>Sections add up to {0}</translation>
-    </message>
-    <message>
-        <source>Overlapping parts are received once</source>
-        <translation>Overlapping parts are received once</translation>
-    </message>
-    <message>
-        <source>Click to edit sections</source>
-        <translation>Click to edit sections</translation>
     </message>
     <message>
         <source>Preparing</source>
@@ -106,6 +117,10 @@
     <message>
         <source>Post-processing</source>
         <translation>Post-processing</translation>
+    </message>
+    <message>
+        <source>Downloading</source>
+        <translation>Downloading</translation>
     </message>
     <message>
         <source>{0} left</source>
@@ -128,8 +143,12 @@
         <translation>{0} failed</translation>
     </message>
     <message>
-        <source>Select download folder</source>
-        <translation>Select download folder</translation>
+        <source>The downloaded section files are not there anymore.</source>
+        <translation>The downloaded section files are not there anymore.</translation>
+    </message>
+    <message>
+        <source>The downloaded file is not there anymore.</source>
+        <translation>The downloaded file is not there anymore.</translation>
     </message>
     <message>
         <source>Could not find &apos;{0}&apos;.</source>
@@ -160,36 +179,12 @@
         <translation>ContentItemWidget</translation>
     </message>
     <message>
-        <source>Channel image</source>
-        <translation>Channel image</translation>
-    </message>
-    <message>
-        <source>Channel name</source>
-        <translation>Channel name</translation>
-    </message>
-    <message>
-        <source>Status</source>
-        <translation>Status</translation>
-    </message>
-    <message>
-        <source>File size</source>
-        <translation>File size</translation>
+        <source>Edit sections</source>
+        <translation>Edit sections</translation>
     </message>
     <message>
         <source>Delete</source>
         <translation>Delete</translation>
-    </message>
-    <message>
-        <source>Thumbnail</source>
-        <translation>Thumbnail</translation>
-    </message>
-    <message>
-        <source>Title</source>
-        <translation>Title</translation>
-    </message>
-    <message>
-        <source>Directory</source>
-        <translation>Directory</translation>
     </message>
     <message>
         <source>Open directory</source>
@@ -210,6 +205,26 @@
 </context>
 <context>
     <name>ContentListView</name>
+    <message>
+        <source>Delete</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>This VOD is downloading. Stop the download and delete it?</source>
+        <translation>This VOD is downloading. Stop the download and delete it?</translation>
+    </message>
+    <message>
+        <source>%1 of the %2 selected VODs are downloading. Stop the download and delete them?</source>
+        <translation>%1 of the %2 selected VODs are downloading. Stop the download and delete them?</translation>
+    </message>
+    <message>
+        <source>Stop and delete</source>
+        <translation>Stop and delete</translation>
+    </message>
+    <message>
+        <source>This deletes %1 VODs, including %2 that are not shown.</source>
+        <translation>This deletes %1 VODs, including %2 that are not shown.</translation>
+    </message>
     <message>
         <source>Drag the URL here.</source>
         <translation>Drag the URL here.</translation>
@@ -373,38 +388,118 @@ Part of the video kept arriving incomplete from the server. Try again later.</tr
     </message>
 </context>
 <context>
-    <name>SectionEditDialog</name>
+    <name>FooterMonitor</name>
     <message>
-        <source>Edit sections</source>
-        <translation>Edit sections</translation>
+        <source>Speed · {0}</source>
+        <translation>Speed · {0}</translation>
     </message>
+    <message>
+        <source>Connections · {0}</source>
+        <translation>Connections · {0}</translation>
+    </message>
+    <message>
+        <source>Memory · {0}</source>
+        <translation>Memory · {0}</translation>
+    </message>
+    <message>
+        <source>Free space · {0}</source>
+        <translation>Free space · {0}</translation>
+    </message>
+</context>
+<context>
+    <name>RunResultLabel</name>
+    <message>
+        <source>Completed {0}</source>
+        <translation>Completed {0}</translation>
+    </message>
+    <message>
+        <source>Failed {0}</source>
+        <translation>Failed {0}</translation>
+    </message>
+</context>
+<context>
+    <name>SaveLocationButton</name>
+    <message>
+        <source>(missing)</source>
+        <translation>(missing)</translation>
+    </message>
+    <message>
+        <source>Favorites</source>
+        <translation>Favorites</translation>
+    </message>
+    <message>
+        <source>Recent</source>
+        <translation>Recent</translation>
+    </message>
+    <message>
+        <source>Add current folder to favorites</source>
+        <translation>Add current folder to favorites</translation>
+    </message>
+    <message>
+        <source>Find folder…</source>
+        <translation>Find folder…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>Default location</translation>
+    </message>
+    <message>
+        <source>The folder does not exist.</source>
+        <translation>The folder does not exist.</translation>
+    </message>
+    <message>
+        <source>Find folder</source>
+        <translation>Find folder</translation>
+    </message>
+    <message>
+        <source>Add to favorites</source>
+        <translation>Add to favorites</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Name</translation>
+    </message>
+</context>
+<context>
+    <name>SaveLocations</name>
+    <message>
+        <source>Enter a name for the favorite.</source>
+        <translation>Enter a name for the favorite.</translation>
+    </message>
+    <message>
+        <source>You can add up to {} favorites.</source>
+        <translation>You can add up to {} favorites.</translation>
+    </message>
+    <message>
+        <source>This folder is already a favorite.</source>
+        <translation>This folder is already a favorite.</translation>
+    </message>
+    <message>
+        <source>A favorite with this name already exists.</source>
+        <translation>A favorite with this name already exists.</translation>
+    </message>
+</context>
+<context>
+    <name>SectionEditDialog</name>
     <message>
         <source>+ Add section</source>
         <translation>+ Add section</translation>
     </message>
     <message>
-        <source>Cancel</source>
-        <translation>Cancel</translation>
+        <source>Sections</source>
+        <translation>Sections</translation>
     </message>
     <message>
-        <source>OK</source>
-        <translation>OK</translation>
+        <source>Reorder · {0}</source>
+        <translation>Reorder · {0}</translation>
+    </message>
+    <message>
+        <source>Digits fill from the right · &apos;.&apos; goes to the frame field · empty = start/end of the video · up to {0} sections</source>
+        <translation>Digits fill from the right · &apos;.&apos; goes to the frame field · empty = start/end of the video · up to {0} sections</translation>
     </message>
     <message>
         <source>A download is waiting for this card — it continues when you close this window</source>
         <translation>A download is waiting for this card — it continues when you close this window</translation>
-    </message>
-    <message>
-        <source>The order is the file number (_N)</source>
-        <translation>The order is the file number (_N)</translation>
-    </message>
-    <message>
-        <source>Move up</source>
-        <translation>Move up</translation>
-    </message>
-    <message>
-        <source>Move down</source>
-        <translation>Move down</translation>
     </message>
     <message>
         <source>Delete section</source>
@@ -413,34 +508,6 @@ Part of the video kept arriving incomplete from the server. Try again later.</tr
     <message>
         <source>Clear values</source>
         <translation>Clear values</translation>
-    </message>
-    <message>
-        <source>Sections / maximum · frame rate · end of the video</source>
-        <translation>Sections / maximum · frame rate · end of the video</translation>
-    </message>
-    <message>
-        <source>Add a section (up to {0})</source>
-        <translation>Add a section (up to {0})</translation>
-    </message>
-    <message>
-        <source>Sum of the section lengths</source>
-        <translation>Sum of the section lengths</translation>
-    </message>
-    <message>
-        <source>Digits fill from the right, up to {0} (0100 = 1 minute) · &apos;.&apos; moves to the frame field</source>
-        <translation>Digits fill from the right, up to {0} (0100 = 1 minute) · &apos;.&apos; moves to the frame field</translation>
-    </message>
-    <message>
-        <source>Frame number, 0 to {0}</source>
-        <translation>Frame number, 0 to {0}</translation>
-    </message>
-    <message>
-        <source>Empty = start of the video</source>
-        <translation>Empty = start of the video</translation>
-    </message>
-    <message>
-        <source>Empty = end of the video</source>
-        <translation>Empty = end of the video</translation>
     </message>
 </context>
 <context>
@@ -525,10 +592,177 @@ Check your connection and cookies, then open this window again.</translation>
     </message>
 </context>
 <context>
+    <name>SelectBar</name>
+    <message>
+        <source>Select all</source>
+        <translation>Select all</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>%1 selected</source>
+        <translation>%1 selected</translation>
+    </message>
+</context>
+<context>
     <name>SettingDialog</name>
     <message>
         <source>Settings</source>
         <translation>Settings</translation>
+    </message>
+    <message>
+        <source>Default save location</source>
+        <translation>Default save location</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>Browse…</translation>
+    </message>
+    <message>
+        <source>Default location</source>
+        <translation>Default location</translation>
+    </message>
+    <message>
+        <source>Use the system Downloads folder</source>
+        <translation>Use the system Downloads folder</translation>
+    </message>
+    <message>
+        <source>Favorites</source>
+        <translation>Favorites</translation>
+    </message>
+    <message>
+        <source>No favorites</source>
+        <translation>No favorites</translation>
+    </message>
+    <message>
+        <source>Add…</source>
+        <translation>Add…</translation>
+    </message>
+    <message>
+        <source>Rename…</source>
+        <translation>Rename…</translation>
+    </message>
+    <message>
+        <source>Move up</source>
+        <translation>Move up</translation>
+    </message>
+    <message>
+        <source>Move down</source>
+        <translation>Move down</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>Remove</translation>
+    </message>
+    <message>
+        <source>Default resolution</source>
+        <translation>Default resolution</translation>
+    </message>
+    <message>
+        <source>File name template</source>
+        <translation>File name template</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>Live date</source>
+        <translation>Live date</translation>
+    </message>
+    <message>
+        <source>Date added</source>
+        <translation>Date added</translation>
+    </message>
+    <message>
+        <source>Video ID</source>
+        <translation>Video ID</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>Channel</translation>
+    </message>
+    <message>
+        <source>The video&apos;s original title</source>
+        <translation>The video&apos;s original title</translation>
+    </message>
+    <message>
+        <source>The chosen resolution, like 1080p</source>
+        <translation>The chosen resolution, like 1080p</translation>
+    </message>
+    <message>
+        <source>The day the stream went live</source>
+        <translation>The day the stream went live</translation>
+    </message>
+    <message>
+        <source>The day the video was added to the list</source>
+        <translation>The day the video was added to the list</translation>
+    </message>
+    <message>
+        <source>The number at the end of the video address</source>
+        <translation>The number at the end of the video address</translation>
+    </message>
+    <message>
+        <source>The channel name</source>
+        <translation>The channel name</translation>
+    </message>
+    <message>
+        <source>Theme</source>
+        <translation>Theme</translation>
+    </message>
+    <message>
+        <source>App</source>
+        <translation>App</translation>
+    </message>
+    <message>
+        <source>When downloads finish</source>
+        <translation>When downloads finish</translation>
+    </message>
+    <message>
+        <source>Save location</source>
+        <translation>Save location</translation>
+    </message>
+    <message>
+        <source>Defaults for new cards</source>
+        <translation>Defaults for new cards</translation>
+    </message>
+    <message>
+        <source>Cards</source>
+        <translation>Cards</translation>
+    </message>
+    <message>
+        <source>Cookies</source>
+        <translation>Cookies</translation>
+    </message>
+    <message>
+        <source>Logs</source>
+        <translation>Logs</translation>
+    </message>
+    <message>
+        <source>General</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <source>Display</source>
+        <translation>Display</translation>
+    </message>
+    <message>
+        <source>Account</source>
+        <translation>Account</translation>
+    </message>
+    <message>
+        <source>Advanced</source>
+        <translation>Advanced</translation>
     </message>
     <message>
         <source>none</source>
@@ -543,6 +777,78 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>shutdown</translation>
     </message>
     <message>
+        <source>Highest</source>
+        <translation>Highest</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>System</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>Dark</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>Light</translation>
+    </message>
+    <message>
+        <source>Save the changed settings?</source>
+        <translation>Save the changed settings?</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>Don&apos;t Save</source>
+        <translation>Don&apos;t Save</translation>
+    </message>
+    <message>
+        <source>Go back</source>
+        <translation>Go back</translation>
+    </message>
+    <message>
+        <source>Select download folder</source>
+        <translation>Select download folder</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>Add to favorites</source>
+        <translation>Add to favorites</translation>
+    </message>
+    <message>
+        <source>Rename favorite</source>
+        <translation>Rename favorite</translation>
+    </message>
+    <message>
+        <source>Preview: {}</source>
+        <translation>Preview: {}</translation>
+    </message>
+    <message>
+        <source>Unknown item: {}</source>
+        <translation>Unknown item: {}</translation>
+    </message>
+    <message>
+        <source>The template is too long.</source>
+        <translation>The template is too long.</translation>
+    </message>
+    <message>
+        <source>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</source>
+        <translation>These characters can&apos;t be used in a file name: \ / : * ? &quot; &lt; &gt; |</translation>
+    </message>
+    <message>
+        <source>Weekend evening gaming stream</source>
+        <translation>Weekend evening gaming stream</translation>
+    </message>
+    <message>
+        <source>DailyStream</source>
+        <translation>DailyStream</translation>
+    </message>
+    <message>
         <source>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</source>
         <translation>How to get a Chzzk cookie&lt;br&gt;1. Log in to &lt;a href=&apos;{}&apos;&gt;Chzzk&lt;/a&gt;.&lt;br&gt;2. Press F12 to open the developer tool. &lt;br&gt;3. Click Cookies &gt; https://chzzk.naver.com on the Application tab. &lt;br&gt;4. Add the values of &apos;NID_AUT&apos; and &apos;NID_SES&apos;.</translation>
     </message>
@@ -553,10 +859,6 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Warning</source>
         <translation>Warning</translation>
-    </message>
-    <message>
-        <source>Cookies</source>
-        <translation>Cookies</translation>
     </message>
     <message>
         <source>NID_AUT</source>
@@ -579,10 +881,6 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>After Download</translation>
     </message>
     <message>
-        <source>Common</source>
-        <translation>Common</translation>
-    </message>
-    <message>
         <source>Language</source>
         <translation>Language</translation>
     </message>
@@ -591,8 +889,172 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Logs Folder</translation>
     </message>
     <message>
+        <source>Tint finished and failed cards</source>
+        <translation>Tint finished and failed cards</translation>
+    </message>
+    <message>
+        <source>Smaller thumbnails</source>
+        <translation>Smaller thumbnails</translation>
+    </message>
+    <message>
+        <source>Smooth animations</source>
+        <translation>Smooth animations</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Open</translation>
+    </message>
+    <message>
+        <source>Show a notification</source>
+        <translation>Show a notification</translation>
+    </message>
+    <message>
+        <source>Detailed logs</source>
+        <translation>Detailed logs</translation>
+    </message>
+    <message>
+        <source>Settings Folder</source>
+        <translation>Settings Folder</translation>
+    </message>
+    <message>
+        <source>Reset all settings</source>
+        <translation>Reset all settings</translation>
+    </message>
+    <message>
+        <source>Reset…</source>
+        <translation>Reset…</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <source>Diagnostic info</source>
+        <translation>Diagnostic info</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>Copied</translation>
+    </message>
+    <message>
+        <source>About</source>
+        <translation>About</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>Could not open &apos;{0}&apos;.</translation>
+    </message>
+    <message>
+        <source>Reset all settings to their defaults?</source>
+        <translation>Reset all settings to their defaults?</translation>
+    </message>
+    <message>
+        <source>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</source>
+        <translation>This also deletes your cookies and favorites.
+The language changes the next time you open the app.</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>Reset</translation>
+    </message>
+    <message>
+        <source>Takes effect after restart</source>
+        <translation>Takes effect after restart</translation>
+    </message>
+</context>
+<context>
+    <name>SortButton</name>
+    <message>
+        <source>Added order</source>
+        <translation>Added order</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>Channel</source>
+        <translation>Channel</translation>
+    </message>
+    <message>
+        <source>Upload date</source>
+        <translation>Upload date</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>Status</translation>
+    </message>
+    <message>
+        <source>Sort by</source>
+        <translation>Sort by</translation>
+    </message>
+    <message>
+        <source>Direction</source>
+        <translation>Direction</translation>
+    </message>
+    <message>
+        <source>Oldest added first</source>
+        <translation>Oldest added first</translation>
+    </message>
+    <message>
+        <source>Newest added first</source>
+        <translation>Newest added first</translation>
+    </message>
+    <message>
+        <source>A to Z</source>
+        <translation>A to Z</translation>
+    </message>
+    <message>
+        <source>Z to A</source>
+        <translation>Z to A</translation>
+    </message>
+    <message>
+        <source>Newest first</source>
+        <translation>Newest first</translation>
+    </message>
+    <message>
+        <source>Oldest first</source>
+        <translation>Oldest first</translation>
+    </message>
+    <message>
+        <source>Downloading first</source>
+        <translation>Downloading first</translation>
+    </message>
+    <message>
+        <source>Finished first</source>
+        <translation>Finished first</translation>
+    </message>
+</context>
+<context>
+    <name>StatusFilterCombo</name>
+    <message>
+        <source>All</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <source>Waiting</source>
+        <translation>Waiting</translation>
+    </message>
+    <message>
+        <source>In progress</source>
+        <translation>In progress</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <source>Finished</source>
+        <translation>Finished</translation>
+    </message>
+    <message>
+        <source>Failed</source>
+        <translation>Failed</translation>
     </message>
 </context>
 <context>
@@ -609,6 +1071,10 @@ Check your connection and cookies, then open this window again.</translation>
 <context>
     <name>VodDownloader</name>
     <message>
+        <source>The language changes after you restart the app.</source>
+        <translation>The language changes after you restart the app.</translation>
+    </message>
+    <message>
         <source>Warning</source>
         <translation>Warning</translation>
     </message>
@@ -617,44 +1083,40 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Please enter VOD URL.</translation>
     </message>
     <message>
-        <source>Fetching resolutions...</source>
-        <translation>Fetching resolutions...</translation>
-    </message>
-    <message>
         <source>Path does not exist.</source>
         <translation>Path does not exist.</translation>
-    </message>
-    <message>
-        <source>Resolutions fetched successfully.</source>
-        <translation>Resolutions fetched successfully.</translation>
-    </message>
-    <message>
-        <source>Error</source>
-        <translation>Error</translation>
-    </message>
-    <message>
-        <source>Error occurred during content request:</source>
-        <translation>Error occurred during content request:</translation>
-    </message>
-    <message>
-        <source>Failed to fetch resolutions.</source>
-        <translation>Failed to fetch resolutions.</translation>
-    </message>
-    <message>
-        <source>Pause</source>
-        <translation>Pause</translation>
     </message>
     <message>
         <source>Download</source>
         <translation>Download</translation>
     </message>
     <message>
-        <source>No VODs added.</source>
-        <translation>No VODs added.</translation>
-    </message>
-    <message>
         <source>Still loading video information. Please try again in a moment.</source>
         <translation>Still loading video information. Please try again in a moment.</translation>
+    </message>
+    <message>
+        <source>VOD Download</source>
+        <translation>VOD Download</translation>
+    </message>
+    <message>
+        <source>Enter Chzzk URL · Enter to add</source>
+        <translation>Enter Chzzk URL · Enter to add</translation>
+    </message>
+    <message>
+        <source>Add</source>
+        <translation>Add</translation>
+    </message>
+    <message>
+        <source>Select</source>
+        <translation>Select</translation>
+    </message>
+    <message>
+        <source>Finish selecting</source>
+        <translation>Finish selecting</translation>
+    </message>
+    <message>
+        <source>No VOD can be started right now.</source>
+        <translation>No VOD can be started right now.</translation>
     </message>
     <message>
         <source>Downloading</source>
@@ -665,52 +1127,61 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Download is in progress. Do you want to quit?</translation>
     </message>
     <message>
+        <source>Resume</source>
+        <translation>Resume</translation>
+    </message>
+    <message>
+        <source>Pause all</source>
+        <translation>Pause all</translation>
+    </message>
+    <message>
+        <source>Download failed</source>
+        <translation>Download failed</translation>
+    </message>
+    <message>
+        <source>Completed {0}</source>
+        <translation>Completed {0}</translation>
+    </message>
+    <message>
+        <source>Download finished</source>
+        <translation>Download finished</translation>
+    </message>
+    <message>
+        <source>Completed {0}/{1}</source>
+        <translation>Completed {0}/{1}</translation>
+    </message>
+    <message>
+        <source>Downloading</source>
+        <comment>menu bubble</comment>
+        <translation>Downloading</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <comment>menu bubble</comment>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <source>All failed</source>
+        <comment>menu bubble</comment>
+        <translation>All failed</translation>
+    </message>
+    <message>
+        <source>Some failed</source>
+        <comment>menu bubble</comment>
+        <translation>Some failed</translation>
+    </message>
+    <message>
         <source>Completed</source>
+        <comment>menu bubble</comment>
         <translation>Completed</translation>
     </message>
     <message>
-        <source>All downloads failed. Check the failed cards for the reason.</source>
-        <translation>All downloads failed. Check the failed cards for the reason.</translation>
-    </message>
-    <message>
-        <source>Download finished, but some items failed. Check the failed cards for the reason.</source>
-        <translation>Download finished, but some items failed. Check the failed cards for the reason.</translation>
-    </message>
-    <message>
-        <source>Download completed.</source>
-        <translation>Download completed.</translation>
-    </message>
-    <message>
-        <source>Downloads: {}/{}</source>
-        <translation>Downloads: {}/{}</translation>
-    </message>
-    <message>
-        <source>Chzzk VOD Downloader</source>
-        <translation>Chzzk VOD Downloader</translation>
+        <source>Failed {0}</source>
+        <translation>Failed {0}</translation>
     </message>
     <message>
         <source>Settings</source>
         <translation>Settings</translation>
-    </message>
-    <message>
-        <source>Enter Chzzk URL</source>
-        <translation>Enter Chzzk URL</translation>
-    </message>
-    <message>
-        <source>Enter download path</source>
-        <translation>Enter download path</translation>
-    </message>
-    <message>
-        <source>Add VOD</source>
-        <translation>Add VOD</translation>
-    </message>
-    <message>
-        <source>Find path</source>
-        <translation>Find path</translation>
-    </message>
-    <message>
-        <source>Clear Finished</source>
-        <translation>Clear Finished</translation>
     </message>
     <message>
         <source>Stop</source>

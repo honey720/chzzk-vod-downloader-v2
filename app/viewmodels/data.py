@@ -1,7 +1,8 @@
 """목록 카드 하나의 데이터(ContentItem)를 정의한다."""
 
-from core.api.representations import file_tag, is_original, shown_frame_rate
+from core.media.representations import file_tag, is_original, shown_frame_rate
 from core.models.download_state import DownloadState
+from core.utils.paths import NameFields, output_name
 
 # ContentItem.section_check의 값 — 해상도를 바꾼 뒤 새 해상도의 길이를 확인하는 조회의 상태
 SECTION_CHECK_PENDING = "pending"  # 조회 중 — 구간은 선언 프레임률로만 맞춰져 있다
@@ -29,7 +30,7 @@ class ContentItem:
         download_path,
         content_type,
         liveRewindPlaybackJson,
-    ):
+    ) -> None:
         self.vod_url = vod_url
 
         self.default_title = metadata.get("title", "Unknown Title")
@@ -57,7 +58,7 @@ class ContentItem:
         # 지금의 구간이 맞춰져 있는 프레임률(Fraction). 조회한 값이거나, 해상도를 바꾼 직후
         # 조회가 끝나기 전에는 목록 항목의 선언값이다. 구간이 없으면 None
         self.section_frame_rate = None
-        # 사용자가 마지막으로 확정한 (구간 목록, 그때의 app.section_basis.SectionBasis) — 원래 값.
+        # 사용자가 마지막으로 확정한 (구간 목록, 그때의 app.section_input.basis.SectionBasis) — 원래 값.
         # 구간 편집 창이 확인할 때만 바뀐다. 해상도를 바꿀 때마다 이 값을 새 프레임률 · 길이에
         # 다시 맞춘다(맞춘 것을 또 맞추지 않는다 — 원래 프레임률로 돌아오면 이 값이 그대로 나온다).
         # 저장 · 다운로드에는 쓰지 않는다 — 엔진에 넘기는 것은 맞춘 값(selections)이다. 구간이 없으면 None
@@ -73,7 +74,7 @@ class ContentItem:
         # 카드에 경고를 붙이며, 받을 때 이 구간만 엔진에 넘기지 않는다
         self.section_unfit = frozenset()
         # 구간을 정하며 받은 moov — (그때의 주소, 받은 것). 받은 것은 moov의 바이트
-        # (core.models.mp4_index.PendingMp4Head)다 — 받을 크기는 그 바이트의 표에서 세고, 색인은
+        # (core.media.mp4_index.PendingMp4Head)다 — 받을 크기는 그 바이트의 표에서 세고, 색인은
         # 다운로드를 시작할 때 엔진이 만든다. 다운로드를 시작할 때 주소가 같으면 엔진에 넘겨 다시
         # 받지 않게 하고, 같은 카드의 편집 창을 다시 열 때도 다시 받지 않는다. 긴 영상의 moov는
         # 수십 MB라 앱 전체에서 한 카드의 것만 든다(section_edit_viewmodel.keep_section_head).
@@ -108,6 +109,19 @@ class ContentItem:
         self.selected_frame_rate = None
 
         self.unique_reps = unique_reps
+        # 카드를 추가할 때 고를 해상도(짧은 변 px) — 등록한 때의 설정 `defaultResolution`. None이면 가장
+        # 높은 것. 카드 위젯이 해상도 목록을 처음 정렬할 때 한 번 쓴다(#646)
+        self.preferred_resolution: int | None = None
+
+        # 저장할 파일 이름(확장자 앞까지) — 등록할 때 자동 이름으로 채우고, 편집 창의 파일명 칸이 고친다.
+        # 자동 이름(`auto_file_name`)과 같으면 자동, 다르면 사용자가 고친 이름이다. 빈 글이면 아직 채우지
+        # 않았다(#648)
+        self.file_name = ""
+        # 등록할 때 쓴 파일명 템플릿 — 설정에서 템플릿을 바꿔도 이미 등록한 카드는 이 템플릿을 쓴다.
+        # 빈 글이면 아직 채우지 않았다(#648)
+        self.name_template = ""
+        # 등록할 때 카드에서 꺼낸 템플릿 토큰 값(제목 · 해상도 말고) — 자동 이름을 만들 때 쓴다
+        self.name_fields = NameFields()
 
         self.resolution = resolution
         self.total_size = ""
@@ -123,7 +137,9 @@ class ContentItem:
         self.output_path = ""
 
         self.download_size = ""
-        self.download_progress = 0  # 다운로드 진행률 (0~100)
+        self.download_progress = 0  # 다운로드 진행률 (0~100, 소수 — #557)
+        # 속도 · 남은 시간 글을 마지막으로 바꾼 시각(단조 시계, 초) — 1초에 한 번만 바꾼다(#557). None이면 바로
+        self.rate_text_at: float | None = None
         self.download_speed = ""  # 다운로드 속도 (예: "2.5 MB/s")
         self.download_remain_time = ""  # 남은 다운로드 예상 시간 (예: "00:00:01")
         self.download_time = ""
@@ -133,7 +149,7 @@ class ContentItem:
         # 번역 문자열만 넣는다 — 원시 예외 문자열 금지
         self.stateMessage = ""
 
-    def _auto_rep(self, resolution, base_url):
+    def _auto_rep(self, resolution, base_url) -> list | None:
         """기본 선택(목록의 마지막 항목)이 생성자가 받은 해상도·주소와 같으면 그 항목."""
         if not self.unique_reps:
             return None
@@ -144,11 +160,36 @@ class ContentItem:
         """목록의 한 항목을 고른다 — 해상도·주소와 함께 그 스트림의 정체를 기억한다 (#318)."""
         if rep is None:
             return
+        auto = self.is_auto_name()
         self.resolution = rep[0]
         self.base_url = rep[1]
         self.stream = getattr(rep, "stream", None)
         self.selected_frame_rate = getattr(rep, "frame_rate", None)
         self.resolution_tag = file_tag(self.unique_reps, rep)
+        if auto:
+            # 자동 이름이었으면 새 해상도로 이름 전체를 다시 만든다. 고친 이름은 건드리지 않는다(#648)
+            self.file_name = self.auto_file_name()
+
+    def auto_file_name(self, resolution: int | str | None = None) -> str:
+        """자동 이름 — 등록 때 쓴 템플릿을 카드의 지금 값으로 푼 이름(확장자 앞까지, 길이를 맞추기 전)이다.
+
+        `{resolution}`은 「1080p」 꼴(해상도 숫자 + p)뿐이다 — 원본 · 프레임률 표시는 넣지 않는다(#648).
+        아직 채우지 않은 카드(템플릿이 빈 글)는 빈 글이다.
+
+        Args:
+            resolution: 이 해상도로 풀 때(편집 창이 드롭다운에서 고른 값). None이면 카드가 고른 해상도
+        """
+        if not self.name_template:
+            return ""
+        shown = self.resolution if resolution is None else resolution
+        return output_name(self.title, shown, "", self.name_template, self.name_fields)
+
+    def is_auto_name(self) -> bool:
+        """파일 이름이 자동 이름과 같은지 — 같으면 자동, 다르면 사용자가 고친 이름이다(#648).
+
+        따로 표지를 두지 않고 비교로 정한다 — 고쳤다가 같게 되돌리면 다시 자동이다.
+        """
+        return bool(self.name_template) and self.file_name == self.auto_file_name()
 
     @staticmethod
     def rep_is_original(rep) -> bool:
@@ -165,6 +206,6 @@ class ContentItem:
         """세그먼트 단위 다운로드 타입인지 (전체 크기 미상 → 표시 방식이 다르다)."""
         return self.content_type in SEGMENT_BASED_TYPES
 
-    def setDownloadState(self, state: DownloadState):
+    def setDownloadState(self, state: DownloadState) -> None:
         if self.downloadState != state:
             self.downloadState = state

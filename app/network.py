@@ -5,14 +5,14 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
-from core.api.dash import (
+from core.media.dash import (
     is_supported_sea,
     parse_dash_manifest,
     parse_frame_rates,
     parse_sea_manifest,
 )
-from core.api.hls import variant_frame_rate
-from core.api.playback_tracks import (
+from core.media.hls import variant_frame_rate
+from core.chzzk.playback_tracks import (
     StreamSelectionError,
     list_streams,
     playback_tracks,
@@ -21,15 +21,15 @@ from core.api.playback_tracks import (
     select_variant_by_height,
     track_for_resolution,
 )
-from core.api.representations import dedupe_by_resolution
-from core.api.url_parser import extract_content_no
+from core.media.representations import StreamEntry, dedupe_by_resolution
+from core.chzzk.url_parser import extract_content_no
 from core.models.content import StreamKey, VideoInfo
 from core.utils.paths import sanitize_filename
 
-# Session 관리는 core/api/session.py로 이주했다 (#62, 원본 #31).
+# Session 관리는 core/engine/session.py로 이주했다 (#62, 원본 #31).
 # _session은 아래 NetworkManager가 사용한다. 호환용 re-export(get_thread_session·
-# _make_session)는 #259 B3에서 제거했다 — 쓰는 쪽은 core.api.session에서 직접 import한다.
-from core.api.session import _session
+# _make_session)는 #259 B3에서 제거했다 — 쓰는 쪽은 core.engine.session에서 직접 import한다.
+from core.engine.session import _session
 
 NAVER_API = "https://apis.naver.com"
 CHZZK_API = "https://api.chzzk.naver.com"
@@ -52,7 +52,7 @@ def _get_retrying_timeout(send: Callable[[], requests.Response], retries: int) -
 
     연결 실패(제한 시간이 아닌 ConnectionError)와 HTTP 상태 오류는 다시 보내지 않는다. 다시
     보내도 제한 시간에 걸리면 마지막 Timeout을 그대로 올린다 — 조회 서비스가 응답 지연 문구로
-    바꾼다(core/services/metadata_service.py).
+    바꾼다(core/chzzk/metadata_service.py).
     """
     for _ in range(retries):
         try:
@@ -63,7 +63,7 @@ def _get_retrying_timeout(send: Callable[[], requests.Response], retries: int) -
 
 
 # 서버 응답이 알려준 주소로 쿠키를 보내는 요청의 신뢰 검사.
-# 인증 쿠키는 요청별 cookies= 인자로만 실리고(core/api/session.py — 응답 쿠키 저장
+# 인증 쿠키는 요청별 cookies= 인자로만 실리고(core/engine/session.py — 응답 쿠키 저장
 # 없음), 그것을 서버가 준 주소에 붙이는 지점은 둘뿐이다: 복호화 키(#EXT-X-KEY URI)와
 # m3u8 마스터 플레이리스트(playback JSON의 path). 주소는 스트림 응답에서 오므로
 # HTTP나 다른 호스트로 쿠키가 새어 나갈 수 있어, 요청 직전에 검사한다.
@@ -120,14 +120,26 @@ def _get_with_cookies_trusted(
 _KEY_HOSTS = frozenset({urlsplit(CHZZK_API).hostname})
 
 
-class NetworkManager:
+def _video_date(content: dict) -> object:
+    """VOD의 날짜 — 방송 시작 시각(`liveOpenDate`), 없거나 null이면 공개 시각(`publishDate`).
 
+    업로드 영상(다시 보기가 아닌 영상)은 `liveOpenDate`가 없거나 null이라 카드 날짜가 비었다(#554).
+    둘 다 없으면 고치기 전 값(null이면 None, 키가 없으면 "Unknown Date")을 그대로 둔다.
+    """
+    return (
+        content.get("liveOpenDate")
+        or content.get("publishDate")
+        or content.get("liveOpenDate", "Unknown Date")
+    )
+
+
+class NetworkManager:
     @staticmethod
     def extract_content_no(vod_url: str) -> tuple[str, str]:
         """
         치지직 VOD URL에서 type과 content_no를 추출한다.
 
-        구현은 core/api/url_parser.py로 이동했다 (#50).
+        구현은 core/chzzk/url_parser.py로 이동했다 (#50).
         기존 호출부 호환을 위해 시그니처를 유지하고 core 함수에 위임한다.
 
         Args:
@@ -163,38 +175,44 @@ class NetworkManager:
         )
         response.raise_for_status()
 
-        content = response.json().get('content', {})
+        content = response.json().get("content", {})
         metadata = {
-            'title': sanitize_filename(content.get('videoTitle', 'Unknown Title')), # 금지 문자·제어 문자 제거 (#105)
-            'thumbnailImageUrl': content.get('thumbnailImageUrl', ''),
-            'category': content.get('videoCategoryValue', 'Unknown Category'),
-            'channelName': content.get('channel', {}).get('channelName', 'Unknown Channel'),
-            'channelImageUrl': content.get('channel', {}).get('channelImageUrl', ''),
-            'createdDate': content.get('liveOpenDate', 'Unknown Date'),
-            'duration': content.get('duration', 0),
+            "title": sanitize_filename(
+                content.get("videoTitle", "Unknown Title")
+            ),  # 금지 문자·제어 문자 제거 (#105)
+            "thumbnailImageUrl": content.get("thumbnailImageUrl", ""),
+            "category": content.get("videoCategoryValue", "Unknown Category"),
+            "channelName": content.get("channel", {}).get("channelName", "Unknown Channel"),
+            "channelImageUrl": content.get("channel", {}).get("channelImageUrl", ""),
+            "createdDate": _video_date(content),
+            "duration": content.get("duration", 0),
         }
         return VideoInfo(
-            video_id=content.get('videoId'),
-            in_key=content.get('inKey'),
-            adult=content.get('adult'),
-            vod_status=content.get('vodStatus'),
-            live_rewind_playback_json=content.get('liveRewindPlaybackJson'),
-            membership_benefit_type=content.get('membershipBenefitType'),
-            encryption_type=content.get('encryptionType'),
+            video_id=content.get("videoId"),
+            in_key=content.get("inKey"),
+            adult=content.get("adult"),
+            vod_status=content.get("vodStatus"),
+            live_rewind_playback_json=content.get("liveRewindPlaybackJson"),
+            membership_benefit_type=content.get("membershipBenefitType"),
+            encryption_type=content.get("encryptionType"),
             metadata=metadata,
         )
 
     @staticmethod
-    def get_video_dash_manifest(video_id: str, in_key: str, cookies: dict | None = None):
+    def get_video_dash_manifest(
+        video_id: str, in_key: str, cookies: dict | None = None
+    ) -> tuple[list[list], int, str]:
         """
         DASH 매니페스트를 요청하여 Representation 목록을 파싱한다.
 
-        HTTP 요청만 담당하고, XML 파싱은 core/api/dash.py의 순수 함수에 위임한다 (#51).
+        HTTP 요청만 담당하고, XML 파싱은 core/media/dash.py의 순수 함수에 위임한다 (#51).
         멤버십 전용 VOD 재생 검증을 위해 메타데이터 요청과 동일하게 쿠키를 실어 보낸다 (#55).
         """
         manifest_url = f"{NAVER_API}/neonplayer/vodplay/v2/playback/{video_id}?key={in_key}"
         headers = {"Accept": "application/dash+xml"}
-        response = _session.get(manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT)
+        response = _session.get(
+            manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT
+        )
         response.raise_for_status()
 
         return parse_dash_manifest(response.text)
@@ -205,7 +223,7 @@ class NetworkManager:
     ) -> dict[str, Fraction]:
         """DASH 매니페스트를 요청해 Representation마다 선언된 프레임률을 읽는다 (#309).
 
-        요청은 ``get_video_dash_manifest``와 같다. 파싱은 core/api/dash.py의
+        요청은 ``get_video_dash_manifest``와 같다. 파싱은 core/media/dash.py의
         ``parse_frame_rates``에 위임한다.
 
         Returns:
@@ -223,7 +241,9 @@ class NetworkManager:
         return parse_frame_rates(response.text)
 
     @staticmethod
-    def get_video_sea_manifest(video_id: str, in_key: str, cookies: dict | None = None):
+    def get_video_sea_manifest(
+        video_id: str, in_key: str, cookies: dict | None = None
+    ) -> tuple[list[list], int | None, str | None]:
         """AES(SEA) 암호화 VOD의 매니페스트를 요청해 비디오 Representation을 파싱한다 (#57).
 
         암호화 비디오 Representation은 BaseURL 없이 nvod:m3u(HLS 미디어
@@ -233,7 +253,9 @@ class NetworkManager:
         """
         manifest_url = f"{NAVER_API}/neonplayer/vodplay/v2/playback/{video_id}?key={in_key}"
         headers = {"Accept": "application/dash+xml"}
-        response = _session.get(manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT)
+        response = _session.get(
+            manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT
+        )
         response.raise_for_status()
 
         if not is_supported_sea(response.text):
@@ -261,17 +283,17 @@ class NetworkManager:
         return response.content
 
     @staticmethod
-    def get_video_m3u8_manifest(json_str: str):
+    def get_video_m3u8_manifest(json_str: str) -> tuple[list[list], int, str | None]:
         """
         m3u8 정보가 포함된 json형식의 문자열을 받아서 Representation 목록을 파싱한다.
 
         해상도는 트랙 이름(encodingTrackId, "1080p" → 1080)을 따르고, 이름이 그런 형식이
-        아니면 짧은 변이다(core/api/representations.py의 track_resolution, #318).
+        아니면 짧은 변이다(core/media/representations.py의 track_resolution, #318).
         """
         # 해상도가 같은 트랙(비트레이트·프레임레이트 변형)은 하나로 합친다 —
         # 이 경로는 트랙별 URL이 없어 다운로드 대상은 get_video_m3u8_base_url이
         # 같은 규칙으로 트랙을 골라 마스터 플레이리스트에서 찾는다.
-        # 규칙·근거는 core/api/representations.py.
+        # 규칙·근거는 core/media/representations.py.
         reps = [
             (track.resolution, None, track.video_bitrate) for track in playback_tracks(json_str)
         ]
@@ -280,14 +302,16 @@ class NetworkManager:
         auto_resolution = sorted_reps[-1][0]
         auto_base_url = sorted_reps[-1][1]
         return sorted_reps, auto_resolution, auto_base_url
-    
+
     @staticmethod
-    def get_video_m3u8_streams(json_str: str, cookies: dict | None = None):
+    def get_video_m3u8_streams(
+        json_str: str, cookies: dict | None = None
+    ) -> tuple[list[StreamEntry], int | None, None]:
         """마스터 플레이리스트를 받아 실제 변형으로 해상도 목록을 만든다 (#318).
 
         playback 정보의 트랙은 영상과 어긋날 수 있다(원본 트랙의 값이 0이거나, 다른 방송의
         트랙이 오는 경우가 있다). 받는 것은 마스터 플레이리스트의 변형이므로 목록도 거기서
-        만든다. playback 정보는 원본 여부를 아는 데만 쓴다(core/api/playback_tracks.py).
+        만든다. playback 정보는 원본 여부를 아는 데만 쓴다(core/chzzk/playback_tracks.py).
 
         요청은 get_video_m3u8_base_url과 같다(같은 주소 검사 · 쿠키 · 타임아웃).
 
@@ -384,9 +408,9 @@ class NetworkManager:
                 return select_variant_by_height(master_text, resolution)
             except StreamSelectionError:
                 raise selection_error from None
-    
+
     @staticmethod
-    def get_clip_info(clip_no: str, cookies: dict):
+    def get_clip_info(clip_no: str, cookies: dict) -> tuple[str | None, str | None, dict]:
         """
         API를 통해 clip_no에 대응하는 clip_id, in_key, 메타데이터를 가져온다.
         """
@@ -395,43 +419,53 @@ class NetworkManager:
         response = _session.get(api_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
 
-        content = response.json().get('content', {})
-        video_id = content.get('videoId')
-        vodStatus = content.get('vodStatus')
+        content = response.json().get("content", {})
+        video_id = content.get("videoId")
+        vodStatus = content.get("vodStatus")
 
         metadata = {
-            'title': sanitize_filename(content.get('clipTitle', 'Unknown Title')), # 금지 문자·제어 문자 제거 (#105)
-            'thumbnailImageUrl': content.get('thumbnailImageUrl', ''),
-            'category': content.get('clipCategory', 'Unknown Category'),
-            'channelName': content.get('optionalProperty', {}).get('ownerChannel', {}).get('channelName', 'Unknown Channel'),
-            'channelImageUrl': content.get('optionalProperty', {}).get('ownerChannel', {}).get('channelImageUrl', ''),
-            'createdDate': content.get('createdDate', 'Unknown Date'),
-            'duration': content.get('duration', 0),
+            "title": sanitize_filename(
+                content.get("clipTitle", "Unknown Title")
+            ),  # 금지 문자·제어 문자 제거 (#105)
+            "thumbnailImageUrl": content.get("thumbnailImageUrl", ""),
+            "category": content.get("clipCategory", "Unknown Category"),
+            "channelName": content.get("optionalProperty", {})
+            .get("ownerChannel", {})
+            .get("channelName", "Unknown Channel"),
+            "channelImageUrl": content.get("optionalProperty", {})
+            .get("ownerChannel", {})
+            .get("channelImageUrl", ""),
+            "createdDate": content.get("createdDate", "Unknown Date"),
+            "duration": content.get("duration", 0),
         }
         return video_id, vodStatus, metadata
 
     @staticmethod
-    def get_clip_manifest(clip_id: str, cookies: dict):
+    def get_clip_manifest(
+        clip_id: str, cookies: dict
+    ) -> tuple[list[list] | None, int | None, str | None, str | None]:
         """
         DASH 매니페스트를 요청하여 Representation 목록을 파싱한다.
         """
         manifest_url = f"{VIDEOHUB_API}/shortformhub/feeds/v3/card?serviceType=CHZZK&seedMediaId={clip_id}&mediaType=VOD"
         headers = {"User-Agent": "Mozilla/5.0"}
-        response = _session.get(manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT)
+        response = _session.get(
+            manifest_url, cookies=cookies, headers=headers, timeout=REQUEST_TIMEOUT
+        )
         response.raise_for_status()
 
         data = response.json()
 
         resolutions = []
 
-        #오류현상 예외처리
+        # 오류현상 예외처리
 
-        content = data['card']['content']
-        if 'error' in content:
-            error = content['error']
+        content = data["card"]["content"]
+        if "error" in content:
+            error = content["error"]
             return None, None, None, error
-        
-        video_list = content['vod']['playback']['videos']['list']
+
+        video_list = content["vod"]["playback"]["videos"]["list"]
 
         for video in video_list:
             encoding = video.get("encodingOption", {})

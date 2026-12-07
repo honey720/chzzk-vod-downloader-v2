@@ -84,6 +84,51 @@ class FFmpegCancelledError(Exception):
 # (그동안 GUI가 선다) 그보다 훨씬 짧아야 한다
 _STOP_POLL_SECONDS = 0.05
 
+# 잇기(remux_through)가 실패할 때 실패 글에 붙이는 ffmpeg stderr의 끝 줄 수 (#602). 동봉 7.1이
+# 조각을 못 열 때 내는 줄이 넷이다 — 오류 앞의 경고 · 옛 판의 다른 문구까지 두 배로 둔다.
+# ffmpeg 로그 한 줄은 1024바이트를 넘지 않는다(av_log의 줄 버퍼)
+JOIN_ERROR_LINES = 8
+
+# 입력 잠금이 decoder를 열게 두는 코덱 — 치지직 VOD는 h264 영상 + aac 오디오다 (#600)
+_LOCKED_CODECS = "h264,aac"
+# 입력 형식(-f) → 그 입력이 열 수 있는 형식(-format_whitelist). concat은 목록 안의 파일
+# (우리 ffmpeg가 쓴 mp4 · 조각난 mp4)을 mov로 연다 (#600)
+_LOCKED_FORMATS = {"mov": "mov", "mpegts": "mpegts", "concat": "concat,mov"}
+
+
+def input_lock(input_format: str, *, piped: bool) -> list[str]:
+    """입력 하나에 붙일 잠금 옵션을 돌려준다 — ``-i`` 바로 앞에 넣는다 (#600).
+
+    ffmpeg는 형식을 정하지 않으면 입력 바이트의 내용으로 demuxer를 고르고, 입력 정보를 읽는
+    단계에서 스트림마다 decoder를 연다(``-c copy``여도). 그래서 잠그지 않으면 조작된 입력이
+    앱이 쓰지 않는 demuxer · decoder에 닿는다. 셋이 막는 것이 다르다 — ``-f``는 내용으로
+    고르기를, ``-format_whitelist``는 그 밖의 demuxer(concat 목록 안의 파일 포함)를,
+    ``-codec_whitelist``는 decoder를 막는다. 허용 밖이면 ffmpeg가 0이 아닌 코드로 끝난다.
+
+    세그먼트를 표준 입력으로 흘려 넣는 입력에는 ``-f``를 붙이지 않는다. ``-f``가 있으면
+    demuxer가 미디어가 아닌 바이트를 끝까지 읽으며 다음 상자 · 동기 바이트를 찾아, 실패가
+    공급이 끝날 때까지 늦어진다 — 넘긴 세그먼트를 바로 지우는 공급(#389)이면 다 지운 뒤에야
+    실패한다. ``-f``가 없으면 probe 창 안에서 형식을 못 찾고 바로 끝난다. 파일 입력은 끝이
+    있어 셋 다 붙인다.
+
+    Args:
+        input_format: ``_LOCKED_FORMATS``의 키 — fMP4 · mp4는 ``"mov"``, MPEG-TS는
+            ``"mpegts"``, concat 목록은 ``"concat"``
+        piped: 세그먼트를 표준 입력으로 흘려 넣는 입력이면 참 — ``-f``를 빼고 whitelist 둘만
+
+    Raises:
+        ValueError: 모르는 입력 형식인 경우
+    """
+    if input_format not in _LOCKED_FORMATS:
+        raise ValueError(f"잠글 수 없는 입력 형식: {input_format}")
+    whitelists = [
+        "-format_whitelist", _LOCKED_FORMATS[input_format],
+        "-codec_whitelist", _LOCKED_CODECS,
+    ]  # fmt: skip
+    if piped:
+        return whitelists
+    return ["-f", input_format, *whitelists]
+
 
 @functools.lru_cache(maxsize=1)
 def _windows_process_api() -> tuple:
@@ -208,20 +253,35 @@ def _set_suspended(process: subprocess.Popen, suspended: bool) -> bool:
     프로세스는 **그 ``Popen`` 객체가 쥔 것**으로만 가리킨다. Windows에서는 ``Popen``이 프로세스를
     띄울 때 받은 핸들을 그대로 쓴다 — PID로 다시 열지 않으므로 다른 프로세스를 잡을 일이 없고
     따로 닫을 핸들도 없다. 그 밖에서는 ``Popen``이 아직 거두지 않은 자식의 PID에 신호를 보낸다.
+
+    결과는 부를 때마다 debug 로그로 남긴다 — Windows는 NTSTATUS, 그 밖은 신호를 보냈는지 ·
+    실패한 까닭. 일시정지 뒤 끝나지 않는 실행에서 멈추기 · 다시 시작이 들었는지 가르려고 둔다 (#458).
+    Windows에서 실패한 NTSTATUS(0이 아님)는 warning으로 남긴다 — CI 출력에는 debug가 남지 않는다 (#505).
     """
+    action = "멈추기" if suspended else "다시 시작"
     if process.poll() is not None:
+        logger.debug("ffmpeg %s pid=%s — 이미 끝난 프로세스라 하지 않았다", action, process.pid)
         return False
     if sys.platform == "win32":
         # Popen이 프로세스를 띄울 때 받아 쥐고 있는 핸들(모든 권한) — Popen이 살아 있는 동안 유효하다
         handle = getattr(process, "_handle", None)
         if handle is None:
+            logger.debug("ffmpeg %s pid=%s — 핸들이 없어 하지 않았다", action, process.pid)
             return False
         suspend, resume = _windows_process_api()
-        return (suspend if suspended else resume)(int(handle)) == 0  # NTSTATUS — 0이 성공이다
+        status = (suspend if suspended else resume)(int(handle))
+        # NTSTATUS — 0이 성공이다. 음수로 오는 실패 코드는 익숙한 0xC... 꼴로 적는다
+        level = logging.DEBUG if status == 0 else logging.WARNING
+        logger.log(
+            level, "ffmpeg %s pid=%s NTSTATUS=0x%08X", action, process.pid, status & 0xFFFFFFFF
+        )
+        return status == 0
     try:
         os.kill(process.pid, signal.SIGSTOP if suspended else signal.SIGCONT)
-    except OSError:
+    except OSError as e:
+        logger.debug("ffmpeg %s pid=%s — 신호 실패: %s", action, process.pid, e)
         return False
+    logger.debug("ffmpeg %s pid=%s — 신호를 보냈다", action, process.pid)
     return True
 
 
@@ -241,7 +301,7 @@ class _Control:
         timeout: float,
         should_stop: Callable[[], bool] | None,
         should_pause: Callable[[], bool] | None,
-    ):
+    ) -> None:
         self._process = process
         self._should_stop = should_stop
         self._should_pause = should_pause
@@ -258,10 +318,17 @@ class _Control:
             return self.CANCELLED
         paused = self._should_pause is not None and self._should_pause()
         if paused and self._suspended_at is None:
+            # 멈추지 못하면 다음 poll(_STOP_POLL_SECONDS 뒤)에 다시 부른다. 그동안 프로세스는 돌고
+            # 제한 시간도 센다 — 계속 실패해도 제한 시간에서 끝난다(#458에서 그대로 두기로 했다)
             if _set_suspended(self._process, True):
                 self._suspended_at = now
         elif not paused and self._suspended_at is not None:
-            _set_suspended(self._process, False)
+            if not _set_suspended(self._process, False) and self._process.poll() is None:
+                # 살아 있는데 다시 돌리지 못했다 — 멈춘 채 남아 제한 시간까지 기다리게 된다 (#458)
+                logger.warning(
+                    "ffmpeg를 다시 돌리지 못했다(pid=%s) — 멈춘 채 남았을 수 있다",
+                    self._process.pid,
+                )
             self._deadline += now - self._suspended_at  # 서 있던 시간은 제한 시간에 세지 않는다
             self._suspended_at = None
         if self._suspended_at is None and now >= self._deadline:
@@ -326,7 +393,7 @@ def _forget_failed_lookup(imageio_ffmpeg) -> None:
     못 찾았을 때뿐이다 — 찾은 경로는 그 캐시가 계속 기억해 매번 찾지 않는다.
 
     비공개 이름이라 라이브러리 버전이 바뀌어 없으면 아무것도 하지 않는다 — 그때는
-    ``tests/unit/core/test_ffmpeg_utils.py``가 실패해 알린다.
+    ``tests/ffmpeg/process/test_ffmpeg_utils.py``가 실패해 알린다.
     """
     lookup = getattr(getattr(imageio_ffmpeg, "_utils", None), "_get_ffmpeg_exe", None)
     clear = getattr(lookup, "cache_clear", None)
@@ -395,6 +462,7 @@ def remux_stream(
     chunks: Iterable[bytes],
     dst_path: str,
     *,
+    input_format: str,
     timeout: float | None = None,
     should_stop: Callable[[], bool] | None = None,
     should_pause: Callable[[], bool] | None = None,
@@ -404,6 +472,9 @@ def remux_stream(
     옵션 근거 (#88·#92 실측 — 치지직 실스트림으로 확인):
     - ``-i pipe:0``: 세그먼트 바이트 연결 스트림을 그대로 공급받는다(중간 파일
       없음). fMP4·TS는 스트리밍 컨테이너라 파이프 입력으로 정상 판별된다
+    - 입력 잠금(``input_lock``, #600): 그 형식의 demuxer와 h264 · aac decoder만 연다 —
+      다운로더가 받는 형식은 다운로더 종류로 정해진다(m3u8 = fMP4, 암호화 = MPEG-TS).
+      pipe 입력이라 ``-f``는 붙이지 않는다(미디어가 아닌 바이트에서 바로 실패하게)
     - ``-c copy``: 재인코딩 금지. 화질 무손실
     - 타임스탬프 0 정규화는 ffmpeg 기본 동작(-copyts 미지정) — 별도 옵션 불필요
     - ``+faststart``는 쓰지 않는다(#108) — moov를 선두로 옮기는 2차 패스가
@@ -419,6 +490,8 @@ def remux_stream(
     산출물을 지운 뒤 그 예외를 그대로 전파한다.
 
     Args:
+        input_format: 넣는 바이트의 형식 — ``input_lock``의 인자. fMP4는 ``"mov"``,
+            MPEG-TS는 ``"mpegts"`` (#600)
         timeout: 바이트를 다 넣은 뒤 ffmpeg가 끝나기를 기다리는 제한 시간(초). 일시정지로 서
             있던 시간은 세지 않는다. 주지 않으면 끝날 때까지 기다린다 (#309)
         should_stop: 주면 그 기다림 동안 짧은 간격으로 부른다. 참이면 ffmpeg를 끝내고 산출물을
@@ -431,13 +504,14 @@ def remux_stream(
         FFmpegTimeoutError: 바이트를 다 넣은 뒤 timeout 안에 끝나지 않은 경우
         FFmpegCancelledError: 그 기다림 동안 should_stop이 참을 돌려줘 끝낸 경우
     """
-    _copy_piped(chunks, dst_path, (), timeout, should_stop, should_pause)
+    _copy_piped(chunks, dst_path, input_format, (), timeout, should_stop, should_pause)
 
 
 def extract_audio_stream(
     chunks: Iterable[bytes],
     dst_path: str,
     *,
+    input_format: str,
     timeout: float | None = None,
     should_stop: Callable[[], bool] | None = None,
     should_pause: Callable[[], bool] | None = None,
@@ -445,15 +519,15 @@ def extract_audio_stream(
     """바이트 스트림을 stdin으로 받아 오디오만 재인코딩 없이 mp4로 뽑는다 (#309).
 
     세그먼트 방식의 구간 다운로드가 쓴다 — 구간의 세그먼트를 한 번 흘려 오디오를 작은 파일로
-    뽑아 두고, 구간 파일을 쓸 때 영상과 합친다. 공급 · 실패 처리와 timeout · should_stop ·
-    should_pause는 ``remux_stream``과 같다.
+    뽑아 두고, 구간 파일을 쓸 때 영상과 합친다. 공급 · 실패 처리와 input_format · timeout ·
+    should_stop · should_pause는 ``remux_stream``과 같다.
 
     Raises:
         FFmpegNotFoundError: ffmpeg 실행 파일을 찾지 못한 경우
         RemuxError: ffmpeg가 0이 아닌 코드로 종료했거나 실행 자체가 실패한 경우
         FFmpegTimeoutError · FFmpegCancelledError: ``remux_stream``과 같다
     """
-    _copy_piped(chunks, dst_path, ("-vn",), timeout, should_stop, should_pause)
+    _copy_piped(chunks, dst_path, input_format, ("-vn",), timeout, should_stop, should_pause)
 
 
 def _await_end(
@@ -504,12 +578,15 @@ def _await_end(
 def _copy_piped(
     chunks: Iterable[bytes],
     dst_path: str,
+    input_format: str,
     selection: Sequence[str],
     timeout: float | None = None,
     should_stop: Callable[[], bool] | None = None,
     should_pause: Callable[[], bool] | None = None,
 ) -> None:
     """stdin의 바이트 스트림을 스트림 복사로 dst_path에 mp4로 쓴다. selection은 스트림을 고르는 옵션이다.
+
+    입력은 input_format으로 잠근다(``input_lock``의 pipe 입력 — whitelist 둘).
 
     timeout · should_stop · should_pause는 바이트를 다 넣은 뒤의 기다림에 건다(``_await_end``).
     """
@@ -520,6 +597,7 @@ def _copy_piped(
         "-loglevel",
         "error",
         "-y",
+        *input_lock(input_format, piped=True),
         "-i",
         "pipe:0",
         *selection,
@@ -595,6 +673,7 @@ def remux_through(
     join_args: Sequence[str],
     dst_path: str,
     *,
+    input_format: str,
     cwd: str | None = None,
     timeout: float | None = None,
     should_stop: Callable[[], bool] | None = None,
@@ -613,10 +692,13 @@ def remux_through(
 
     Args:
         chunks: 변환 ffmpeg의 표준 입력으로 넣을 바이트
-        convert_args: 변환 ffmpeg의 인자 — 입력은 ``pipe:0``, 출력은 ``pipe:1``이어야 한다
+        convert_args: 변환 ffmpeg의 인자 — 입력은 ``pipe:0``, 출력은 ``pipe:1``이어야 한다.
+            입력 잠금(``input_lock``의 pipe 입력 — whitelist 둘)은 붙여 준다
         join_args: 잇는 ffmpeg의 인자 — 출력 경로까지 든 것. ``-nostdin``은 붙여 준다(없으면
-            ffmpeg가 표준 입력에서 키 입력을 읽으며 파이프의 바이트를 집어 간다)
+            ffmpeg가 표준 입력에서 키 입력을 읽으며 파이프의 바이트를 집어 간다). 입력마다
+            잠금(``input_lock``)을 부르는 쪽이 넣는다 — 입력이 여럿이고 형식이 다르다
         dst_path: 잇는 ffmpeg가 쓰는 산출물 — 실패하면 지운다
+        input_format: 변환 ffmpeg의 입력(넣는 바이트) 형식 — ``input_lock``의 인자 (#600)
         cwd: 잇는 ffmpeg의 작업 디렉토리(concat 목록의 상대 경로 기준)
         timeout: 바이트를 다 넣은 뒤 두 ffmpeg가 끝나기를 기다리는 제한 시간(초). 일시정지로
             서 있던 시간은 세지 않는다. 주지 않으면 끝날 때까지 기다린다
@@ -626,7 +708,7 @@ def remux_through(
         should_pause: 주면 같은 간격으로 부른다. 참인 동안 두 프로세스를 멈춰 둔다
 
     Returns:
-        잇는 ffmpeg가 낸 경고(stderr) — 조각을 잇는 곳의 시각이 어긋났는지 부르는 쪽이 본다
+        잇는 ffmpeg가 낸 경고(stderr)
 
     Raises:
         FFmpegNotFoundError: ffmpeg 실행 파일을 찾지 못한 경우
@@ -636,10 +718,14 @@ def remux_through(
     """
     exe = get_ffmpeg_exe()
     creationflags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    head = [exe, "-hide_banner", "-loglevel", "error"]
+    # 잠금은 두 프로세스를 띄우기 전에 만든다 — 형식이 틀려 ValueError면 하나도 띄우지 않는다
+    convert_command = [
+        exe, "-hide_banner", "-loglevel", "error",
+        *input_lock(input_format, piped=True), *convert_args,
+    ]  # fmt: skip
     try:
         join = subprocess.Popen(
-            # 잇는 쪽은 경고까지 받는다 — DTS가 뒤로 가도 ffmpeg는 0으로 끝난다
+            # 잇는 쪽은 경고까지 받는다 — 실패할 때 오류 줄 앞의 경고가 까닭을 보여 준다
             [exe, "-hide_banner", "-loglevel", "warning", "-nostdin", "-y", *join_args],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
@@ -653,7 +739,7 @@ def remux_through(
     _end_with_parent(join)
     try:
         convert = subprocess.Popen(
-            [*head, *convert_args],
+            convert_command,
             stdin=subprocess.PIPE,
             stdout=join.stdin,
             stderr=subprocess.PIPE,
@@ -717,7 +803,7 @@ def remux_through(
     if any(codes):
         _remove_quietly(dst_path)
         tail = " | ".join(
-            error_tail(errors.get(name, b"").decode(errors="replace"), 250)
+            error_lines(errors.get(name, b"").decode(errors="replace"), JOIN_ERROR_LINES)
             for name in ("convert", "join")
         )
         raise RemuxError(f"ffmpeg remux 실패 (변환 exit {codes[0]} · 잇기 exit {codes[1]}): {tail}")
@@ -798,6 +884,27 @@ def run_ffmpeg(
         raise FFmpegError(f"ffmpeg 실행 실패: {e}") from e
 
 
+# ffmpeg 버전을 묻는 실행의 제한 시간(초) — 보통 1초 안에 끝난다
+VERSION_TIMEOUT = 5.0
+
+# `ffmpeg -version` 첫 줄의 버전 — 경로 구분자가 든 글은 받지 않는다(진단 글에 경로가 섞이지 않게)
+_VERSION_LINE = re.compile(r"^ffmpeg version ([\w.+~:-]+)(?=\s|$)")
+
+
+def ffmpeg_version() -> str | None:
+    """쓰는 ffmpeg의 버전 글을 돌려준다 — 찾지 못했거나 읽지 못하면 None (#649).
+
+    ffmpeg를 한 번 실행하고 끝날 때까지 기다린다(최대 `VERSION_TIMEOUT`초).
+    """
+    try:
+        done = run_ffmpeg(["-version"], timeout=VERSION_TIMEOUT)
+    except FFmpegError as error:
+        logger.warning("ffmpeg 버전을 읽지 못했다: %s", error)
+        return None
+    match = _VERSION_LINE.match(done.stdout)
+    return match.group(1) if match else None
+
+
 def parse_out_time(line: str) -> float | None:
     """``-progress``가 낸 한 줄에서 출력 시각(초)을 읽는다. 그 줄이 아니거나 값이 없으면 None.
 
@@ -810,6 +917,17 @@ def parse_out_time(line: str) -> float | None:
         return int(value) / 1_000_000
     except ValueError:
         return None
+
+
+def error_lines(text: str, count: int) -> str:
+    """오류 글(ffmpeg의 stderr)의 끝 ``count`` 줄을 돌려준다 (#602).
+
+    줄째로 자르므로 경로 한가운데서 시작하지 않는다 — ``error_tail``이 글자 수로 자르면서 지키는
+    규칙(#397)이 따로 필요 없다. 글자 수로 자르면 줄이 긴 판에서 까닭이 적힌 줄(조각을 못 연 줄)이
+    잘려 나간다. 빈 줄은 세지 않는다.
+    """
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    return "\n".join(lines[-count:])
 
 
 def error_tail(text: str, limit: int) -> str:
@@ -906,8 +1024,15 @@ def _run_controlled(
 ) -> subprocess.CompletedProcess[str]:
     """ffmpeg를 실행해 출력을 모으되, 멈춤 · 일시정지 요청을 따른다. ``run_ffmpeg``가 부른다.
 
-    출력을 모으는 일(``communicate``)을 짧은 간격으로 끊어 그 사이에 요청을 확인한다
-    (``_Control``). 돌려주는 값은 그런 확인이 없는 경로(``subprocess.run``)와 같다.
+    출력은 처음부터 띄운 읽기 스레드 둘(stdout · stderr)이 끝까지 읽는다. 이 함수의 루프는
+    ``process.wait(timeout=_STOP_POLL_SECONDS)``로 프로세스가 끝나기를 짧게 기다리며 그 사이마다
+    요청을 확인한다(``_Control``). 끝나거나 끝낸 뒤에 읽기 스레드를 제한 없이 기다린다 — 프로세스가
+    끝나 파이프가 닫히므로 돌아온다. 돌려주는 값은 그런 확인이 없는 경로(``subprocess.run``)와 같다.
+
+    루프에서 ``communicate(timeout)``을 쓰지 않는다. Windows의 ``communicate(timeout)``은 읽기
+    스레드를 ``Thread.join(timeout)``으로 기다리는데, CI windows에서 일시정지 중 그 join이 제한 시간이
+    지나도 돌아오지 않아 루프가 서고 재개 · 중지 · 제한 시간이 모두 듣지 않았다(#533 — 까닭은
+    미확정). 같은 꼴(자기 읽기 스레드 + 짧은 대기)인 ``_run_reporting``에서는 그 멈춤이 없었다.
     """
     command = [exe, "-hide_banner", *args]
     try:
@@ -926,22 +1051,44 @@ def _run_controlled(
     except OSError as e:
         raise FFmpegError(f"ffmpeg 실행 실패: {e}") from e
     _end_with_parent(process)
+    output: list[str] = []
+    errors: list[str] = []
+    # 두 파이프를 처음부터 끝까지 읽는다 — 한쪽만 읽으면 다른 쪽이 차서 ffmpeg가 선다
+    readers = [
+        threading.Thread(target=lambda: output.append(process.stdout.read()), daemon=True),
+        threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
     control = _Control(process, timeout, should_stop, should_pause)
-    # 띄우자마자 한 번 확인한다 — 띄우는 사이에 온 일시정지 · 중단이 첫 간격만큼 늦지 않게
-    outcome = control.poll()
-    while True:
-        try:
-            if outcome is None:
-                output, errors = process.communicate(timeout=_STOP_POLL_SECONDS)
-                return subprocess.CompletedProcess(command, process.returncode, output, errors)
-        except subprocess.TimeoutExpired:
-            outcome = control.poll()
-        if outcome is not None:
+    outcome = None
+    try:
+        # 띄우자마자 한 번 확인한다 — 띄우는 사이에 온 일시정지 · 중단이 첫 간격만큼 늦지 않게
+        outcome = control.poll()
+        while outcome is None:
+            try:
+                process.wait(timeout=_STOP_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                outcome = control.poll()
+                continue
+            break  # 끝났다
+    finally:
+        # 끝내야 하거나 확인(요청 콜백 · 멈추기)이 예외를 내도 ffmpeg · 읽기 스레드 · 파이프를 남기지 않는다
+        # (#534 리뷰 — _run_reporting과 같다)
+        if process.poll() is None:
             process.kill()  # 멈춰 있는 프로세스도 그대로 끝난다
-            process.communicate()  # 파이프를 비우고 닫는다 — 프로세스가 끝난 것까지 기다린다
-            if outcome == _Control.CANCELLED:
-                raise FFmpegCancelledError("멈추라는 요청으로 ffmpeg를 끝냈다")
-            raise FFmpegTimeoutError(f"ffmpeg가 {timeout:g}초 안에 끝나지 않았다")
+            process.wait()
+        for reader in readers:
+            reader.join()  # 프로세스가 끝나 파이프가 닫혔다 — EOF까지 읽고 돌아온다
+        process.stdout.close()
+        process.stderr.close()
+    if outcome == _Control.CANCELLED:
+        raise FFmpegCancelledError("멈추라는 요청으로 ffmpeg를 끝냈다")
+    if outcome == _Control.TIMED_OUT:
+        raise FFmpegTimeoutError(f"ffmpeg가 {timeout:g}초 안에 끝나지 않았다")
+    return subprocess.CompletedProcess(
+        command, process.returncode, output[0] if output else "", errors[0] if errors else ""
+    )
 
 
 def _run_reporting(
