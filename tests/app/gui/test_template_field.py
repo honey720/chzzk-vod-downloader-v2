@@ -18,6 +18,7 @@ import app.theme as theme
 import CVDv2 as main_module
 from app.widgets.template_field import TemplateField
 from tests.app.gui.card_helpers import hold_style
+from tests.app.gui.active_wait import activate_and_wait
 
 KNOWN = (
     "title",
@@ -508,8 +509,7 @@ def test_focus_out_while_composing_does_not_bring_back_the_composition(qtbot: Qt
     window.resize(400, window.sizeHint().height())
     window.show()
     qtbot.waitExposed(window)
-    window.activateWindow()
-    qtbot.waitUntil(window.isActiveWindow, timeout=WAIT_MS)
+    activate_and_wait(qtbot, window, WAIT_MS)
     field.setText("{title}")
     field.setFocus()
     qtbot.waitUntil(field.hasFocus, timeout=WAIT_MS)

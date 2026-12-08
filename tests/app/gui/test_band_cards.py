@@ -20,6 +20,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.active_wait import activate_and_wait
 
 OUTER = 12  # 창 바깥 좌우 여백 = 행 안쪽 좌우 여백(px) — 지시 값
 ROW = 80  # 행 높이(px) — 지시 값
@@ -485,8 +486,7 @@ class TestUrlField:
         from PySide6.QtTest import QTest
 
         win = window(DownloadState.WAITING)
-        win.activateWindow()
-        qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, win, 3000)
         field = win.urlInput
         field.setFocus()
         qtbot.waitUntil(field.hasFocus, timeout=3000)
@@ -826,8 +826,7 @@ class TestSettingsGear:
         from PySide6.QtTest import QTest
 
         win = window(DownloadState.WAITING)
-        win.activateWindow()
-        qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, win, 3000)
         QTest.keyClick(win.listView, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
         _pump()
         assert len(opened) == 1
@@ -1029,8 +1028,7 @@ class TestMenuTabs:
             ]
 
         assert not accent_columns(win.grab().toImage()), "전제: 초점 전에는 상자가 없다"
-        win.activateWindow()
-        qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, win, 3000)
         tab.setFocus(Qt.FocusReason.TabFocusReason)
         qtbot.waitUntil(tab.hasFocus, timeout=3000)
         _pump()
@@ -1219,8 +1217,7 @@ BUBBLE_STATE = "done"  # 버블 색(stateFinished)이 강조색과 달라 상자
 
 
 def _focus(win: VodDownloader, tab: QWidget, qtbot) -> None:
-    win.activateWindow()
-    qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+    activate_and_wait(qtbot, win, 3000)
     tab.setFocus(Qt.FocusReason.TabFocusReason)
     qtbot.waitUntil(tab.hasFocus, timeout=3000)
     _pump()

@@ -21,6 +21,7 @@ from app.views.dialog import SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.card_helpers import hold_style
+from tests.app.gui.active_wait import activate_and_wait
 
 
 def test_open_logs_folder_uses_desktop_services(qapp) -> None:
@@ -71,8 +72,7 @@ def _shown_dialog(qtbot: QtBot) -> SettingDialog:
     qtbot.addWidget(dialog, before_close_func=lambda widget: widget.hide())
     dialog.show()
     qtbot.waitExposed(dialog)
-    dialog.activateWindow()
-    qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+    activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
     return dialog
 
 

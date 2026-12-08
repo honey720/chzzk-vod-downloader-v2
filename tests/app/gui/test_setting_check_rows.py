@@ -19,6 +19,7 @@ import CVDv2 as main_module
 from app.views.dialog import DISPLAY_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
 from tests.support.settings_db import write_settings
+from tests.app.gui.active_wait import activate_and_wait
 
 # 모든 테스트가 설정 창을 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -113,8 +114,7 @@ def opened(qtbot: QtBot) -> Callable[[int], SettingDialog]:
         dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.height())
         _pump()
         assert dialog.width() == dialog.minimumSizeHint().width() + extra, "전제: 요청한 폭"
-        dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+        activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
         _park(dialog)
         return dialog
 

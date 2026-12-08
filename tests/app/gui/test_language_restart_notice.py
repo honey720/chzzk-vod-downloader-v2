@@ -28,6 +28,7 @@ from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는
 from tests.app.gui.test_setting_row_rules import styled  # noqa: F401 — 픽스처는 이름으로 쓴다
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.support.settings_db import read_settings, write_settings
+from tests.app.gui.active_wait import activate_and_wait
 
 NOTICE_EN = "The language changes after you restart the app."  # 본 창 알림 원문
 RESTART_WORDS = ("restart", "다시 시작")  # 다시 시작 버튼이 있다면 글에 들 낱말
@@ -300,8 +301,7 @@ def test_pressed_away_notice_does_not_come_back_on_focus(
     )
     QApplication.processEvents()
     assert not window.languageNotice.isShowing()
-    window.activateWindow()
-    qtbot.waitUntil(window.isActiveWindow, timeout=FOCUS_WAIT_MS)
+    activate_and_wait(qtbot, window, FOCUS_WAIT_MS)
     window.settingsButton.setFocus(Qt.FocusReason.TabFocusReason)
     qtbot.waitUntil(window.settingsButton.hasFocus, timeout=FOCUS_WAIT_MS)
     QApplication.processEvents()
