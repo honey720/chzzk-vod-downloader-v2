@@ -11,7 +11,8 @@ from typing import Never
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 
 import CVDv2 as main_module
@@ -88,14 +89,16 @@ def _hover_from_tests_only(monkeypatch: pytest.MonkeyPatch) -> None:
     hover_from_tests_only(monkeypatch)
 
 
-def _item(index: int, channel: str = "채널", folder: str = "C:/dl") -> ContentItem:
+def _item(
+    index: int, channel: str = "채널", folder: str = "C:/dl", created: str = "2026-10-26 10:00:00"
+) -> ContentItem:
     item = ContentItem(
         f"https://chzzk.naver.com/video/{index + 1}",
         {
             "title": f"제목 {index}",
             "category": "",
             "channelName": channel,
-            "createdDate": "2026-10-26 10:00:00",
+            "createdDate": created,
             "duration": 3600,
         },
         [[1080, "u1080"]],
@@ -471,3 +474,105 @@ class TestHoverWhileDragging:
         _end(win, qtbot)
         qtbot.waitUntil(second.isHovered)
         assert second.hoverBox.isVisible()
+
+
+# ================================================================ 터치패드 스크롤 (#770) · 날짜 카드 연도 되돌림 (#772)
+
+TOUCH_SETTLE_MS = 3000  # 터치패드 제스처 끝의 칸 맞추기를 기다리는 한도(ms)
+SHORT_CHANNEL = "LCK"  # 연도가 빠지는 폭에서도 연도와 함께 1줄에 들어가는 채널 이름
+
+
+def _touch(win: VodDownloader, phase: Qt.ScrollPhase, pixels: int) -> None:
+    """카드 목록 뷰포트 왼쪽 여백(x=4 · y=10)에 창 경로로 터치패드 휠을 보낸다 — 음수는 아래로."""
+    pos = QPointF(win.listView.viewport().mapTo(win, QPoint(4, 10)))
+    QTest.wheelEvent(
+        win.windowHandle(),
+        pos,
+        QPoint(0, pixels * 2),
+        QPoint(0, pixels),
+        Qt.KeyboardModifier.NoModifier,
+        phase,
+    )
+    QApplication.processEvents()
+
+
+def _settle() -> None:
+    for _ in range(3):
+        QApplication.processEvents()
+
+
+class TestTouchpadAndYearWhileDragging:
+    """끄는 동안 터치패드 스크롤 · 날짜 카드가 들고 날 때의 연도 판정."""
+
+    def test_cards_shown_by_touchpad_scroll_while_dragging_have_the_list_width(
+        self, qapp, qtbot: QtBot
+    ) -> None:
+        """끌기 중 터치패드로 칸 사이까지 굴려도, 칸에 선 뒤에도 보이는 카드 폭이 뷰포트 폭이어야 한다.
+
+        카드 40장 · 끌기 시작 · 폭 -40 · 터치패드 Begin → Update −40px × 20 → End
+        -> End 전 스크롤 값 800(칸 경계 아님) · 보이는 카드 폭 = 뷰포트 폭,
+        칸 맞추기 뒤 스크롤 값 810(81 × 10) · 보이는 카드 폭 = 뷰포트 폭
+        """
+        win = _window()
+        bar = win.listView.verticalScrollBar()
+        _begin(win)
+        _system_resize(win, win.width() - STEP)
+        _touch(win, Qt.ScrollPhase.ScrollBegin, 0)
+        for _ in range(20):
+            _touch(win, Qt.ScrollPhase.ScrollUpdate, -40)
+        assert win.resizeWatch.isResizing()
+        assert bar.value() == 800
+        assert bar.value() % view_module.CARD_CELL, "전제: 칸 사이에 섰다"
+        viewport_width = win.listView.viewport().width()
+        shown = [card for card in _cards(win) if _on_screen(win, card)]
+        assert len(shown) >= 2
+        assert {card.width() for card in shown} == {viewport_width}
+        _touch(win, Qt.ScrollPhase.ScrollEnd, 0)
+        qtbot.waitUntil(lambda: bar.value() == 10 * view_module.CARD_CELL, timeout=TOUCH_SETTLE_MS)
+        qtbot.waitUntil(lambda: not win.listView.isAnimating(), timeout=TOUCH_SETTLE_MS)
+        shown = [card for card in _cards(win) if _on_screen(win, card)]
+        assert {card.width() for card in shown} == {viewport_width}
+
+    def test_year_returns_like_without_dragging_when_a_date_card_enters_a_dateless_list(
+        self, qapp, qtbot: QtBot
+    ) -> None:
+        """끌기 중 날짜 카드가 모두 빠진 목록에 짧은 날짜 카드가 들어오면 끌지 않은 창처럼 연도가 돌아와야 한다.
+
+        긴 채널 이름 날짜 카드 2장 + 날짜 없는 카드 38장 두 창 · 한 창은 끌기, 한 창은 앱이 부른 resize ·
+        폭을 40씩 줄여 연도가 빠진 걸음에서 멈춤 · 두 창에서 날짜 카드 2장 지움 · 「LCK」 날짜 카드 넣음
+        -> 끄는 중 두 창 모두 연도 표시, 끌기 끝 뒤 새 카드 날짜 "2026. 10. 26."
+        """
+        dragged, plain = _window(cards=0), _window(cards=0)
+        for win in (dragged, plain):
+            model = win.contentManager.model
+            for index in range(CARDS):
+                if index < 2:
+                    model.addItem(_item(index, LONG_CHANNEL))
+                else:
+                    model.addItem(_item(index, created=""))
+            _settle()
+        assert dragged.listView.showsYear() and plain.listView.showsYear(), "전제: 시작 폭은 연도"
+        _begin(dragged)
+        plain.resize(dragged.width(), plain.height())
+        _settle()
+        while plain.listView.showsYear():
+            width = dragged.width() - STEP
+            assert width >= dragged.minimumWidth(), "전제: 최소폭 전에 연도가 빠진다"
+            _system_resize(dragged, width)
+            plain.resize(width, plain.height())
+            _settle()
+        assert not dragged.listView.showsYear()
+        added = []
+        for win in (dragged, plain):
+            win.contentManager.model.removeRows(0, 2)
+            _settle()
+            assert not win.listView.showsYear(), "전제: 날짜 카드가 빠져도 연도는 빠진 채다"
+            item = _item(CARDS, SHORT_CHANNEL)
+            win.contentManager.model.addItem(item)
+            _settle()
+            added.append(win.listView.widgetFor(item))
+        assert dragged.resizeWatch.isResizing()
+        assert plain.listView.showsYear()
+        assert dragged.listView.showsYear()
+        _end(dragged, qtbot)
+        assert added[0].dateLabel.text() == "2026. 10. 26."
