@@ -344,26 +344,9 @@ class TestOffscreenCards:
         끌기: 시작 폭(START 또는 W) -> 40씩 최소폭 -> W -> 끝, 다른 창은 같은 폭을 앱이 부른 resize로 ->
         카드마다 3줄 모양이 같고, 화면 밖 카드 중 START에서의 모양과 다른(접힌 채) 카드가 있다
         """
-        dragged = _window(folder=LONG_FOLDER)
-        plain = _window(folder=LONG_FOLDER)
+        dragged, plain = _window(folder=LONG_FOLDER), _window(folder=LONG_FOLDER)
         unfolded = _rows3(plain)
-        floor = plain.minimumWidth()
-        _app_resize(plain, floor)
-        assert _rows3(plain) != unfolded  # 최소폭에서는 접힌다
-        width = floor
-        while _rows3(plain) != unfolded:
-            width += FINE_STEP
-            _app_resize(plain, width)
-        band = width - FINE_STEP  # 최소폭에서 넓혀 오면 아직 접혀 있는 폭
-        start = band if from_band else START[0]
-        for win in (dragged, plain):
-            _app_resize(win, START[0])
-            _app_resize(win, start)
-        _begin(dragged)
-        widths = list(range(dragged.width() - STEP, floor, -STEP)) + [floor, band]
-        for step in widths:
-            _system_resize(dragged, step)
-            _app_resize(plain, step)
+        band = _drag_through_the_fold(dragged, plain, from_band)
         _end(dragged, qtbot)
         assert dragged.width() == plain.width() == band
         far = [index for index, card in enumerate(_cards(dragged)) if _far(dragged, card)]
@@ -371,6 +354,52 @@ class TestOffscreenCards:
         rows = _rows3(plain)
         assert any(rows[index] != unfolded[index] for index in far)
         assert _rows3(dragged) == rows
+
+    def test_card_scrolled_in_at_its_old_width_shows_the_followed_fold(self, qapp) -> None:
+        """끌기 중 끌기 전 폭 그대로 스크롤로 보인 카드의 3줄 접힘은 끌지 않은 창과 같아야 한다.
+
+        긴 폴더 이름 카드 40장 두 창 · 끌기: W -> 40씩 최소폭 -> W(끌기 전 폭) · 끄는 중 맨 끝으로 스크롤 ->
+        뷰포트에 보이는 카드마다 3줄 모양이 같고, 그중 처음 모양과 다른(접힌 채) 카드가 있다
+        """
+        dragged, plain = _window(folder=LONG_FOLDER), _window(folder=LONG_FOLDER)
+        unfolded = _rows3(plain)
+        _drag_through_the_fold(dragged, plain, from_band=True)
+        bar = dragged.listView.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        QApplication.processEvents()
+        assert dragged.resizeWatch.isResizing()
+        cards = _cards(dragged)
+        shown = [index for index, card in enumerate(cards) if _on_screen(dragged, card)]
+        assert shown[0] > 0  # 맨 끝으로 스크롤했다
+        rows = _rows3(plain)
+        assert any(rows[index] != unfolded[index] for index in shown)
+        assert [_row3(cards[index]) for index in shown] == [rows[index] for index in shown]
+
+
+def _drag_through_the_fold(dragged: VodDownloader, plain: VodDownloader, from_band: bool) -> int:
+    """두 창을 같은 폭으로 지나가게 한다 — `dragged`는 끌기(끝내지 않음), `plain`은 앱이 부른 resize.
+
+    접힌 채 남는 폭 W는 `plain`을 최소폭에서 FINE_STEP씩 넓혀 모든 카드의 접힘이 풀리기 한 걸음 전이다.
+    시작 폭(START 또는 W) -> STEP씩 최소폭 -> W. W를 돌려준다.
+    """
+    unfolded = _rows3(plain)
+    floor = plain.minimumWidth()
+    _app_resize(plain, floor)
+    assert _rows3(plain) != unfolded  # 최소폭에서는 접힌다
+    width = floor
+    while _rows3(plain) != unfolded:
+        width += FINE_STEP
+        _app_resize(plain, width)
+    band = width - FINE_STEP
+    start = band if from_band else START[0]
+    for win in (dragged, plain):
+        _app_resize(win, START[0])
+        _app_resize(win, start)
+    _begin(dragged)
+    for step in [*range(dragged.width() - STEP, floor, -STEP), floor, band]:
+        _system_resize(dragged, step)
+        _app_resize(plain, step)
+    return band
 
 
 class TestHoverWhileDragging:
