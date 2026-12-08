@@ -154,6 +154,9 @@ class _CardColumn(QVBoxLayout):
     1줄 자리를 재기 때문이다(`ContentListView._row1Room`). 나머지는 옛 폭으로 남았다가, 스크롤로 범위에
     들어오면(`fitBand`) · 끄기가 끝나면(`setDeferring(False)`) 새 폭이 된다. 카드가 들고 나거나 숨어 세로
     자리가 바뀌었으면 끄는 중이어도 모두 다시 놓는다.
+
+    옛 폭으로 남은 카드도 걸음마다 3줄 접는 단계는 따라간다(`ContentItemWidget.followWidth`) — 단계는 지나온 폭에
+    따라 달라서, 끝 폭 하나만 받으면 같은 폭의 화면 안 카드와 모양이 다를 수 있다.
     """
 
     def __init__(self, parent: QWidget, band: Callable[[], tuple[int, int]]) -> None:
@@ -182,6 +185,11 @@ class _CardColumn(QVBoxLayout):
             # 않았으므로 끄기 전 폭으로 돌아왔으면 옛 폭 카드가 그대로 남는다. 먼저 비운다
             self.invalidate()
             self.activate()
+            # 끄기 전과 같은 폭으로 돌아온 카드는 resizeEvent가 없다 — 따라간 접는 단계의 글을 놓는다
+            for index in range(self.count()):
+                widget = self.itemAt(index).widget()
+                if isinstance(widget, ContentItemWidget) and not widget.isHidden():
+                    widget.settleRow3()
 
     def setGeometry(self, rect: QRect) -> None:  # noqa: N802 — Qt의 이름
         if self._deferring and self._fitInPlace(rect):
@@ -220,6 +228,7 @@ class _CardColumn(QVBoxLayout):
         top, bottom = self._band()
         y = rect.y() + margins.top()
         fit: list[QWidget] = []
+        left_behind: list[ContentItemWidget] = []
         for index in range(self.count()):
             widget = self.itemAt(index).widget()
             if widget is None or widget.isHidden():
@@ -228,6 +237,8 @@ class _CardColumn(QVBoxLayout):
                 return False  # 세로 자리가 바뀌었다 — 모두 다시 놓는다
             if not fit or (y < bottom and y + widget.height() > top):
                 fit.append(widget)
+            elif isinstance(widget, ContentItemWidget):
+                left_behind.append(widget)
             y += widget.height() + spacing
         self._cardRect = QRect(
             rect.x() + margins.left(), 0, rect.width() - margins.left() - margins.right(), 0
@@ -235,6 +246,8 @@ class _CardColumn(QVBoxLayout):
         self._stale = True
         for widget in fit:
             self._place(widget)
+        for card in left_behind:
+            card.followWidth(self._cardRect.width())
         return True
 
     def _place(self, widget: QWidget) -> None:
@@ -242,6 +255,8 @@ class _CardColumn(QVBoxLayout):
         x, width = self._cardRect.x(), self._cardRect.width()
         if widget.x() != x or widget.width() != width:
             widget.setGeometry(x, widget.y(), width, widget.height())
+        if isinstance(widget, ContentItemWidget):
+            widget.settleRow3()  # 폭이 그대로면 resizeEvent가 없다 — 따라간 접는 단계의 글을 놓는다
 
 
 class ContentListView(QScrollArea):

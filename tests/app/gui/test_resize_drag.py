@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 import CVDv2 as main_module
 import app.theme as theme
 import app.widgets.view as view_module
+from app.system import window_resize
 from app.system.window_resize import WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE
 from app.views.mainWindow import VodDownloader
 from app.viewmodels.data import ContentItem
@@ -36,6 +37,12 @@ START = (1000, 700)  # 끌기 전 창 크기(px)
 STEP = 40  # 끌기 한 걸음(px)
 # 창을 좁히면 날짜에서 연도가 빠지는 채널 이름 — 채널명 최대폭(150px)을 채운다
 LONG_CHANNEL = "아주 길고 긴 채널 이름입니다 · Streamer_Name_Long"
+# 창을 좁히면 3줄이 접히는 저장 위치 — 폴더 이름이 길다
+LONG_FOLDER = "C:/dl/아주 길고 긴 저장 폴더 이름입니다_Downloads_Archive"
+FINE_STEP = 2  # 접힘이 풀리는 폭을 찾을 때 한 걸음(px)
+# 멈춤 타이머 갈래에서 끌기가 끝났다고 보는 시간(ms) — 걸음 사이에 두 창을 배치하는 시간이 느린 러너에서
+# 제품값(150ms)을 넘으면 테스트 도중 끌기가 끝난다
+TEST_QUIET_MS = 1000
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +53,12 @@ def _apply_production_qss(qapp) -> Iterator[None]:
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _long_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """멈춤 타이머 갈래의 끌기가 테스트가 끝내기 전에 끝나지 않게 한다."""
+    monkeypatch.setattr(window_resize, "QUIET_MS", TEST_QUIET_MS)
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +87,7 @@ def _hover_from_tests_only(monkeypatch: pytest.MonkeyPatch) -> None:
     hover_from_tests_only(monkeypatch)
 
 
-def _item(index: int, channel: str = "채널") -> ContentItem:
+def _item(index: int, channel: str = "채널", folder: str = "C:/dl") -> ContentItem:
     item = ContentItem(
         f"https://chzzk.naver.com/video/{index + 1}",
         {
@@ -87,7 +100,7 @@ def _item(index: int, channel: str = "채널") -> ContentItem:
         [[1080, "u1080"]],
         None,
         "",
-        "C:/dl",
+        folder,
         "video",
         None,
     )
@@ -95,10 +108,10 @@ def _item(index: int, channel: str = "채널") -> ContentItem:
     return item
 
 
-def _window(cards: int = CARDS, channel: str = "채널") -> VodDownloader:
+def _window(cards: int = CARDS, channel: str = "채널", folder: str = "C:/dl") -> VodDownloader:
     win = VodDownloader()
     for index in range(cards):
-        win.contentManager.model.addItem(_item(index, channel))
+        win.contentManager.model.addItem(_item(index, channel, folder))
     win.resize(*START)
     win.show()
     QApplication.processEvents()
@@ -150,6 +163,27 @@ def _far(win: VodDownloader, card: QWidget) -> bool:
     viewport = win.listView.viewport()
     top = card.y() + card.parentWidget().y()
     return top >= viewport.height() + 2 * card.height() or top + 3 * card.height() <= 0
+
+
+def _row3(card: ContentItemWidget) -> tuple[str, bool, bool, str]:
+    """카드 3줄이 보여 주는 모양 — 상태 글 · 폴더 아이콘 · 폴더 이름 · 정보 글."""
+    assert card.isVisible()
+    return (
+        card.statusLabel.text(),
+        card.pathIcon.isVisible(),
+        card.directoryLabel.isVisible(),
+        card.fileSizeLabel.text(),
+    )
+
+
+def _rows3(win: VodDownloader) -> list[tuple[str, bool, bool, str]]:
+    return [_row3(card) for card in _cards(win)]
+
+
+def _app_resize(win: VodDownloader, width: int) -> None:
+    """앱이 부른 resize로 폭을 바꾼다 — 끌기가 아니다."""
+    win.resize(width, win.height())
+    QApplication.processEvents()
 
 
 class _Events(QObject):
@@ -299,6 +333,44 @@ class TestOffscreenCards:
             years.append((dragged.listView.showsYear(), plain.listView.showsYear()))
         assert [a for a, _ in years] == [b for _, b in years]
         assert not years[-1][1]
+
+    @pytest.mark.parametrize("from_band", [False, True], ids=["from-start", "from-the-band"])
+    def test_row3_folds_follow_the_same_widths_as_without_dragging(
+        self, qapp, qtbot: QtBot, from_band: bool
+    ) -> None:
+        """끌기가 끝나면 모든 카드의 3줄 접힘은 끌지 않고 같은 폭을 지난 창과 같아야 한다.
+
+        긴 폴더 이름 카드 40장 두 창 · 접힌 채 남는 폭 W(최소폭에서 FINE_STEP씩 넓혀 접힘이 풀리기 한 걸음 전) ·
+        끌기: 시작 폭(START 또는 W) -> 40씩 최소폭 -> W -> 끝, 다른 창은 같은 폭을 앱이 부른 resize로 ->
+        카드마다 3줄 모양이 같고, 화면 밖 카드 중 START에서의 모양과 다른(접힌 채) 카드가 있다
+        """
+        dragged = _window(folder=LONG_FOLDER)
+        plain = _window(folder=LONG_FOLDER)
+        unfolded = _rows3(plain)
+        floor = plain.minimumWidth()
+        _app_resize(plain, floor)
+        assert _rows3(plain) != unfolded  # 최소폭에서는 접힌다
+        width = floor
+        while _rows3(plain) != unfolded:
+            width += FINE_STEP
+            _app_resize(plain, width)
+        band = width - FINE_STEP  # 최소폭에서 넓혀 오면 아직 접혀 있는 폭
+        start = band if from_band else START[0]
+        for win in (dragged, plain):
+            _app_resize(win, START[0])
+            _app_resize(win, start)
+        _begin(dragged)
+        widths = list(range(dragged.width() - STEP, floor, -STEP)) + [floor, band]
+        for step in widths:
+            _system_resize(dragged, step)
+            _app_resize(plain, step)
+        _end(dragged, qtbot)
+        assert dragged.width() == plain.width() == band
+        far = [index for index, card in enumerate(_cards(dragged)) if _far(dragged, card)]
+        assert far
+        rows = _rows3(plain)
+        assert any(rows[index] != unfolded[index] for index in far)
+        assert _rows3(dragged) == rows
 
 
 class TestHoverWhileDragging:

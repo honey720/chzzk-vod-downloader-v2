@@ -1212,10 +1212,36 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """
         if not self.isVisible():
             return 0
+        return self._rowWidthAt(self.width())
+
+    def _rowWidthAt(self, width: int) -> int:
+        """카드 폭이 `width`일 때의 3줄 폭."""
         inset = self._frameInset()
         if not self.compactThumbnail:
             inset += self._thumbColumn()
-        return max(self.width() - inset, 0)
+        return max(width - inset, 0)
+
+    def followWidth(self, width: int) -> None:
+        """다시 놓이지 않은 채 카드 폭 `width`를 지난 것으로 3줄 접는 단계만 따라간다 (#774).
+
+        창 크기를 끄는 동안 옛 폭으로 남은 화면 밖 카드에 목록이 걸음마다 부른다. 접는 단계는 이전 단계에서
+        출발해 정해지므로(되돌아갈 때 +8) 지나온 폭에 따라 다르다 — 걸음을 건너뛰면 같은 폭에서 화면 안 카드와
+        다른 모양이 된다. 글은 놓지 않는다 — 새 폭으로 놓일 때(`resizeEvent`)나 `settleRow3`에서 놓는다.
+        """
+        if not self._levelTexts or not self.isVisible():
+            return
+        row_width = self._rowWidthAt(width)
+        if row_width > 0:
+            self._level = step_level(self._levelNeeds(), row_width, self._level)
+
+    def settleRow3(self) -> None:
+        """따라간 접는 단계와 놓인 글이 다르면 지금 폭으로 다시 맞춘다 (#774).
+
+        `followWidth`로 단계만 따라간 카드가 끄기 전과 같은 폭으로 돌아오면 `resizeEvent`가 오지 않는다 —
+        목록이 그 카드를 놓을 때 부른다.
+        """
+        if self._level != self._appliedLevel:
+            self._fitRow3()
 
     def setCompactThumbnail(self, compact: bool) -> None:
         """썸네일 줄이기를 바꾼다 — 썸네일 크기 · 격자 자리 · 3줄 폭을 새 모양으로 맞춘다 (#645).
