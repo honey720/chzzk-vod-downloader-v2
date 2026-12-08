@@ -278,10 +278,15 @@ class TestOffscreenCards:
     def test_year_on_dates_follows_the_same_widths_as_without_dragging(self, qapp) -> None:
         """끌기 중 날짜 연도는 끌지 않고 같은 폭을 지날 때와 걸음마다 같아야 한다.
 
-        긴 채널 이름 카드 40장 두 창 · 한 창은 끌기, 한 창은 앱이 부른 resize · 폭을 40씩 최소폭까지 ->
+        긴 채널 이름 카드 40장 두 창 · 맨 끝으로 스크롤 · 한 창은 끌기, 한 창은 앱이 부른 resize · 폭을 40씩 최소폭까지 ->
         걸음마다 두 창의 연도 표시가 같고, 그 사이에 연도가 빠지는 걸음이 있다
         """
         dragged, plain = _window(channel=LONG_CHANNEL), _window(channel=LONG_CHANNEL)
+        for win in (dragged, plain):
+            bar = win.listView.verticalScrollBar()
+            bar.setValue(bar.maximum())  # 첫 카드가 화면 밖이다
+        QApplication.processEvents()
+        assert not _on_screen(dragged, _cards(dragged)[0])
         _begin(dragged)
         plain.resize(dragged.width(), plain.height())
         QApplication.processEvents()
