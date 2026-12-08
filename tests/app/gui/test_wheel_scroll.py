@@ -430,14 +430,23 @@ def _card_list(tmp_path: Path) -> VodDownloader:
 
 
 def _touch(
-    win: VodDownloader, phase: Qt.ScrollPhase, pixels: int, angle: int | None = None
+    win: VodDownloader,
+    phase: Qt.ScrollPhase,
+    pixels: int,
+    angle: int | None = None,
+    on_bar: bool = False,
 ) -> None:
     """카드 목록 뷰포트 왼쪽 여백(x=4 · y=10)에 창 경로로 터치패드 휠을 보낸다 — 음수는 아래로.
 
     pixelDelta는 pixels, angleDelta는 angle(없으면 pixels의 두 배 — 맥 트랙패드가 함께 보내는 값의 꼴)이다.
+    on_bar면 뷰포트 대신 겹친 스크롤바 위(가운데 x · y=30)에 보낸다.
     """
-    viewport = win.listView.viewport()
-    pos = QPointF(viewport.mapTo(win, QPoint(4, 10)))
+    if on_bar:
+        overlay = win.listView.overlayScrollBar()
+        pos = QPointF(overlay.mapTo(win, QPoint(overlay.width() // 2, 30)))
+        assert win.childAt(pos.toPoint()) is overlay, "전제 — 그 자리는 겹친 스크롤바다"
+    else:
+        pos = QPointF(win.listView.viewport().mapTo(win, QPoint(4, 10)))
     QTest.wheelEvent(
         win.windowHandle(),
         pos,
@@ -562,6 +571,43 @@ def test_card_list_touchpad_angle_without_pixels_carries_the_remainder(tmp_path:
         _touch(win, PHASE.ScrollUpdate, 0, angle=-NOTCH // 4)
         moved.append(bar.value())
     assert moved == [20, 40, 60, CARD_CELL]
+
+
+def test_card_list_touchpad_begin_right_after_an_end_drops_the_last_gesture_remainder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """카드 목록에 End 뒤 칸 맞추기 전에 새 Begin이 오면 앞 제스처의 각도 나머지를 이어 더하지 않아야 한다.
+
+    End 대기 10초 · Begin → Update angleDelta −1 → End → Begin → Update angleDelta −1(pixelDelta 0)
+    -> 스크롤 값 0(나머지를 이으면 1 × 81 × 2 / 120 = 1.35 → 1)
+    """
+    monkeypatch.setattr(
+        step_scroll, "TOUCH_END_MS", 10_000
+    )  # 두 제스처 사이에 칸 맞추기가 돌지 않게
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1)
+    _touch(win, PHASE.ScrollEnd, 0)
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1)
+    assert bar.value() == 0
+
+
+def test_card_list_touchpad_angle_under_a_pixel_on_the_scroll_bar_does_not_move(
+    tmp_path: Path,
+) -> None:
+    """카드 목록 겹친 스크롤바 위에 1px이 안 되는 터치패드 각도 입력이 오면 목록이 움직이지 않아야 한다.
+
+    카드 30 · 겹친 스크롤바 위 · Begin → Update angleDelta −1(pixelDelta 0)
+    -> 스크롤 값 0(1 × 81 / 120 = 0.675 — 나머지로 남는다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    assert win.listView.overlayScrollBar().isVisible(), "전제 — 스크롤바가 있다"
+    _touch(win, PHASE.ScrollBegin, 0, on_bar=True)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1, on_bar=True)
+    assert bar.value() == 0
 
 
 def test_card_list_mouse_wheel_during_a_touchpad_gesture_settles_on_a_cell_boundary(

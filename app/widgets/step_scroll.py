@@ -267,25 +267,34 @@ class StepScroller(QObject):
     def _touch(self, event: QWheelEvent) -> None:
         """터치패드 입력 하나 — 손가락이 움직인 만큼 바로 옮기고, 제스처가 끝나는 때를 다시 잡는다.
 
-        제스처의 첫 입력이면 굴리기를 그 자리에서 멈추고 모은 휠 값을 버린다. End면 관성이 이어질 수 있어
+        제스처의 첫 입력이면 굴리기를 그 자리에서 멈추고 모은 휠 값을 버린다. End 뒤 칸 맞추기 전에 온
+        Begin도 새 제스처라 앞 제스처의 나머지를 버린다(#771 리뷰). End면 관성이 이어질 수 있어
         `TOUCH_END_MS`, 그 밖은 `TOUCH_IDLE_MS` 뒤에 `_endTouch`가 칸 경계로 맞춘다 — 그 안에 다음 입력이
         오면 다시 기다린다(#770).
+
+        1px이 안 돼 나머지로만 모은 각도 입력도 받는다(accept) — 넘기면 스크롤바 위에서는 스크롤바의 기본
+        처리가 같은 입력으로 목록을 따로 움직인다(#771 리뷰).
         """
         if not self._touching:
             self._touching = True
             self._rest = 0
             self.stop()
+        elif event.phase() == Qt.ScrollPhase.ScrollBegin:
+            self._rest = 0
         ended = event.phase() == Qt.ScrollPhase.ScrollEnd
         self._touchTimer.start(TOUCH_END_MS if ended else TOUCH_IDLE_MS)
         pixels = event.pixelDelta().y()
-        amount = pixels if pixels else self._touchAngle(event.angleDelta().y())
+        angle = event.angleDelta().y()
+        amount = pixels if pixels else self._touchAngle(angle)
+        direction = pixels if pixels else angle
         bar = self._bar()
-        # 휠을 위로(+) 굴리면 위치가 줄어든다 — 움직임이 없거나 그 방향의 끝이면 부모에 넘긴다
-        if not amount or self._atEnd(bar.value(), amount):
+        # 휠을 위로(+) 굴리면 위치가 줄어든다 — 입력이 없거나 그 방향의 끝이면 부모에 넘긴다
+        if not direction or self._atEnd(bar.value(), direction):
             event.ignore()
             return
-        self.stop()
-        bar.setValue(bar.value() - amount)
+        if amount:
+            self.stop()
+            bar.setValue(bar.value() - amount)
         event.accept()
 
     def _touchAngle(self, angle: int) -> int:
