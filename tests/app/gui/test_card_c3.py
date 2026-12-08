@@ -550,6 +550,45 @@ class TestListWideYear:
         assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
         assert card.dateLabel.text() == "2026. 10. 26."
 
+    def _show_by_state(self, view: ContentListView, card: ContentItemWidget) -> None:
+        """가려진 카드를 「완료」로 바꿔 「완료」 칩 안에 들인다."""
+        card.item.downloadState = DownloadState.FINISHED
+        view._model.notifyChanged(card.item)
+        for _ in range(3):
+            QApplication.processEvents()
+        assert card.isVisible(), "전제: 상태 변경으로 카드가 보인다"
+
+    def test_long_card_shown_by_state_after_year_returned_by_new_card_drops_year(
+        self, qapp
+    ) -> None:
+        """새 카드로 연도가 돌아온 목록에 가려졌던 긴 날짜 카드가 상태 변경으로 보이면 연도가 빠져야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭에서 「완료」 칩 -> 완료 「LCK」 카드를 넣음
+        -> 긴 채널명 카드를 완료로 바꿈 -> 긴 채널명 카드 "10. 26."
+        """
+        view, _order, cards, _drop = self._filtered_out()
+        self._add_and_settle(view, _item(DownloadState.FINISHED, channel="LCK"))
+        assert view.showsYear(), "전제: 새 카드로 연도가 돌아왔다"
+        self._show_by_state(view, cards[0])
+        assert cards[0].dateLabel.text() == "10. 26."
+
+    def test_long_card_shown_by_state_after_year_returned_by_filter_drops_year(self, qapp) -> None:
+        """칩으로 연도가 돌아온 목록에 가려졌던 긴 날짜 카드가 상태 변경으로 보이면 연도가 빠져야 한다.
+
+        긴 채널명 · 「LCK」(대기) · 완료 「LCK」 카드, 연도가 빠진 폭에서 「완료」 칩
+        -> 긴 채널명 카드를 완료로 바꿈 -> 긴 채널명 카드 "10. 26."
+        """
+        items = [*self._cards_items(), _item(DownloadState.FINISHED, channel="LCK")]
+        view, _model, order = _ordered_list(items)
+        cards = [view.widgetFor(item) for item in items]
+        self._drop_width(view, cards)
+        order.setFilter("finished")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert view.showsYear(), "전제: 칩으로 연도가 돌아왔다"
+        self._show_by_state(view, cards[0])
+        assert cards[0].dateLabel.text() == "10. 26."
+
     def test_card_without_a_date_does_not_take_the_year_away(self, qapp, monkeypatch) -> None:
         """날짜가 빈 카드의 1줄이 넘쳐도 날짜 있는 카드가 연도와 들어가면 연도가 남아야 한다.
 
