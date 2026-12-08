@@ -18,6 +18,9 @@ from app.system.window_resize import (
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels, system_resize
 
 WM_SIZE = 0x0005  # 크기 조절 루프와 무관한 창 메시지
+# 잇단 크기 변경을 끌기로 보게 하는 멈춤 시간(ms) — 걸음 사이에 창 시스템을 기다리는 시간이 느린 러너에서
+# 제품값(150ms)을 넘으면 둘째 걸음이 끌기 시작으로 세어지지 않는다
+TEST_QUIET_MS = 1000
 
 
 @pytest.fixture(autouse=True)
@@ -64,12 +67,13 @@ class TestQuietTimer:
         assert not watch.isResizing()
 
     def test_quick_system_resizes_start_a_drag_that_ends_when_they_stop(
-        self, qapp, qtbot: QtBot
+        self, qapp, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """창 시스템 크기 변경이 잇달아 오면 끌기 시작, 멈추면 끝 알림이 와야 한다.
 
-        크기 변경 3번(이어서) -> [True], 멈춤 -> [True, False]
+        QUIET_MS=TEST_QUIET_MS · 크기 변경 3번(이어서) -> [True], 멈춤 -> [True, False]
         """
+        monkeypatch.setattr(window_resize, "QUIET_MS", TEST_QUIET_MS)
         window = _window()
         watch, seen = _watch(window, native=False)
         for width in (420, 440, 460):
