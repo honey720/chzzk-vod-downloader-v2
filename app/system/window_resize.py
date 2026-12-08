@@ -14,11 +14,18 @@
 """
 
 import ctypes
+import weakref
 
 import shiboken6
-from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import (
+    QAbstractNativeEventFilter,
+    QCoreApplication,
+    QEvent,
+    QObject,
+    Qt,
+    QTimer,
+    Signal,
+)
 
 # 끌기가 멈췄다고 보는 시간(ms) — 끄는 동안 창 크기는 화면 프레임(60Hz면 16.7ms)마다 바뀐다. 아홉 프레임 넘게
 # 바뀌지 않으면 손을 놓았거나 멈춘 것이다. 멈춘 채 누르고 있어도 미룬 배치를 끝내는 것이라 해가 없다
@@ -32,8 +39,13 @@ _WINDOWS_PLATFORM = "windows"
 
 
 def uses_window_messages() -> bool:
-    """이 앱이 Windows 창 메시지로 끌기를 아는지 — Qt 플랫폼이 `windows`일 때만."""
-    return QGuiApplication.platformName() == _WINDOWS_PLATFORM
+    """이 앱이 Windows 창 메시지로 끌기를 아는지 — Qt 플랫폼이 `windows`일 때만.
+
+    뷰모델 계층이라 QtGui를 import하지 않는다 — 앱 객체(`QGuiApplication`)의 `platformName`을 그대로 묻는다.
+    """
+    app = QCoreApplication.instance()
+    platform_name = getattr(app, "platformName", None)
+    return platform_name is not None and platform_name() == _WINDOWS_PLATFORM
 
 
 class _Msg(ctypes.Structure):
@@ -47,14 +59,18 @@ class _SizeMoveFilter(QAbstractNativeEventFilter):
 
     def __init__(self, watch: "WindowResizeWatch") -> None:
         super().__init__()
-        self._watch = watch
+        # 필터는 앱에 걸려 창보다 오래 산다 — 지켜보는 객체를 붙잡지 않는다
+        self._watch = weakref.ref(watch)
 
     def nativeEventFilter(self, eventType, message) -> tuple[bool, int]:  # noqa: N802 — Qt의 이름
-        # 창이 먼저 사라져 지켜보던 객체가 없으면 아무것도 하지 않는다 — 필터는 창이 사라질 때 함께 뗀다
-        if bytes(eventType) == _WINDOWS_MSG_TYPE and shiboken6.isValid(self._watch):
-            msg = _Msg.from_address(int(message))
-            if msg.message in (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE):
-                self._watch.onSizeMoveMessage(msg.hwnd or 0, msg.message)
+        if bytes(eventType) != _WINDOWS_MSG_TYPE:
+            return False, 0
+        msg = _Msg.from_address(int(message))
+        if msg.message in (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE):
+            watch = self._watch()
+            # 창이 먼저 사라졌으면 아무것도 하지 않는다 — 필터는 창이 사라질 때 함께 뗀다
+            if watch is not None and shiboken6.isValid(watch):
+                watch.onSizeMoveMessage(msg.hwnd or 0, msg.message)
         return False, 0
 
 
@@ -66,15 +82,15 @@ class WindowResizeWatch(QObject):
 
     resizingChanged = Signal(bool)  # 끌기가 시작했다(True) · 끝났다(False)
 
-    def __init__(self, window: QWidget, native: bool | None = None) -> None:
+    def __init__(self, window: QObject, native: bool | None = None) -> None:
         """`window`의 크기 끌기를 지켜본다.
 
         Args:
-            window: 지켜볼 최상위 창 — 이 객체의 부모가 된다
+            window: 지켜볼 최상위 창(`QWidget`) — 이 객체의 부모가 된다. 뷰모델 계층이라 QtWidgets를
+                import하지 않고 창 메서드(`winId` · `testAttribute`)를 객체에 바로 부른다
             native: Windows 창 메시지로 볼지. None이면 `uses_window_messages()` — 테스트가 갈래를 고른다
         """
         super().__init__(window)
-        self._window = window
         self._resizing = False
         self._native = uses_window_messages() if native is None else native
         self._filter: _SizeMoveFilter | None = None
@@ -84,9 +100,11 @@ class WindowResizeWatch(QObject):
         self._quiet.setInterval(QUIET_MS)
         self._quiet.timeout.connect(self._onQuiet)
         if self._native:
+            app = QCoreApplication.instance()
             self._filter = _SizeMoveFilter(self)
-            QApplication.instance().installNativeEventFilter(self._filter)
-            window.destroyed.connect(self.removeFilter)
+            app.installNativeEventFilter(self._filter)
+            # 창이 사라질 때 뗀다 — 이 객체의 메서드가 아니라 필터만 쥔 함수로(그때 이 객체는 이미 정리 중이다)
+            window.destroyed.connect(lambda *_, f=self._filter: _remove_filter(f))
         else:
             window.installEventFilter(self)
 
@@ -100,15 +118,18 @@ class WindowResizeWatch(QObject):
 
     def onSizeMoveMessage(self, hwnd: int, message: int) -> None:
         """Windows 크기 조절 루프 메시지 하나를 받는다 — 이 창의 것만 본다."""
+        window = self.parent()
         # 아직 OS 창 핸들이 없으면 이 창의 메시지일 수 없다 — winId()는 없는 핸들을 새로 만든다
-        created = self._window.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
-        if not created or hwnd != int(self._window.winId()):
+        if window is None or not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+            return
+        if hwnd != int(window.winId()):
             return
         self._setResizing(message == WM_ENTERSIZEMOVE)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt의 이름
-        # 창 시스템이 보낸 크기 변경만 본다 — 앱이 부른 resize()(창 크기 되살리기 · 테스트)는 끌기가 아니다
-        if watched is self._window and event.type() == QEvent.Type.Resize and event.spontaneous():
+        # 창 시스템이 보낸 크기 변경만 본다 — 앱이 부른 resize()(창 크기 되살리기 · 테스트)는 끌기가 아니다.
+        # 이벤트 종류부터 본다 — 창이 파괴되는 중에도 이벤트가 오고, 그때는 이 객체의 파이썬 속성이 이미 없다
+        if event.type() == QEvent.Type.Resize and event.spontaneous() and watched is self.parent():
             if self._quiet.isActive():
                 self._setResizing(True)  # 앞 변경이 QUIET_MS 안이었다 — 끌기다
             self._quiet.start()
@@ -124,8 +145,14 @@ class WindowResizeWatch(QObject):
         self.resizingChanged.emit(on)
 
     def removeFilter(self) -> None:
-        """앱에 건 창 메시지 필터를 뗀다 — 창이 사라질 때 부른다. 다시 불러도 된다."""
-        app = QApplication.instance()
-        if app is not None and self._filter is not None:
-            app.removeNativeEventFilter(self._filter)
+        """앱에 건 창 메시지 필터를 뗀다 — 창이 사라질 때 저절로 떼므로 테스트만 부른다. 다시 불러도 된다."""
+        if self._filter is not None:
+            _remove_filter(self._filter)
         self._filter = None
+
+
+def _remove_filter(native_filter: QAbstractNativeEventFilter) -> None:
+    """앱에서 창 메시지 필터를 뗀다 — 앱이 이미 끝났으면 아무것도 하지 않는다."""
+    app = QCoreApplication.instance()
+    if app is not None:
+        app.removeNativeEventFilter(native_filter)
