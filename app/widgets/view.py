@@ -180,23 +180,34 @@ class _CardColumn(QVBoxLayout):
             return
         self._deferring = on
         if not on and self._stale:
-            self._stale = False
             # 상자 레이아웃은 받은 사각형이 마지막 것과 같으면 다시 놓지 않는다 — 끄는 동안 사각형을 넘기지
             # 않았으므로 끄기 전 폭으로 돌아왔으면 옛 폭 카드가 그대로 남는다. 먼저 비운다
             self.invalidate()
-            self.activate()
-            # 끄기 전과 같은 폭으로 돌아온 카드는 resizeEvent가 없다 — 따라간 접는 단계의 글을 놓는다
-            for index in range(self.count()):
-                widget = self.itemAt(index).widget()
-                if isinstance(widget, ContentItemWidget) and not widget.isHidden():
-                    widget.settleRow3()
+            self.activate()  # setGeometry가 모두 놓고 글을 맞춘다
+            if self._stale:  # 레이아웃이 놓지 않았다(목록이 아직 숨어 있는 등)
+                self._stale = False
+                self._settleCards()
 
     def setGeometry(self, rect: QRect) -> None:  # noqa: N802 — Qt의 이름
         if self._deferring and self._fitInPlace(rect):
             return
+        was_stale = self._stale
         self._stale = False
         self._placed = QRect(rect)
         super().setGeometry(rect)
+        if was_stale:
+            self._settleCards()
+
+    def _settleCards(self) -> None:
+        """옛 폭으로 남았던 카드를 모두 놓은 뒤 따라간 접는 단계의 글을 놓는다.
+
+        끄기 전과 같은 폭으로 돌아온 카드는 다시 놓여도 resizeEvent가 없다 — 끌기가 끝날 때나, 끄는 중 카드가
+        들고 나 모두 다시 놓을 때 부른다.
+        """
+        for index in range(self.count()):
+            widget = self.itemAt(index).widget()
+            if isinstance(widget, ContentItemWidget) and not widget.isHidden():
+                widget.settleRow3()
 
     def fitBand(self) -> None:
         """옛 폭으로 남은 카드 중 지금 범위에 든 카드를 새 폭으로 놓는다 — 스크롤이 그리기 전에 부른다."""

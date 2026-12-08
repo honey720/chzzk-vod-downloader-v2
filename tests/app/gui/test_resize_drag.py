@@ -375,6 +375,25 @@ class TestOffscreenCards:
         assert any(rows[index] != unfolded[index] for index in shown)
         assert [_row3(cards[index]) for index in shown] == [rows[index] for index in shown]
 
+    def test_card_removed_while_dragging_keeps_the_followed_folds(self, qapp, qtbot: QtBot) -> None:
+        """끌기 중 카드가 빠져 모두 다시 놓여도 끌기가 끝나면 3줄 접힘은 끌지 않은 창과 같아야 한다.
+
+        긴 폴더 이름 카드 40장 두 창 · 끌기: W -> 40씩 최소폭 -> W(끌기 전 폭) · 끄는 중 두 창에서 첫 카드 지움 · 끝 ->
+        카드마다 3줄 모양이 같고, 그중 처음 모양과 다른(접힌 채) 카드가 있다
+        """
+        dragged, plain = _window(folder=LONG_FOLDER), _window(folder=LONG_FOLDER)
+        unfolded = set(_rows3(plain))
+        _drag_through_the_fold(dragged, plain, from_band=True)
+        for win in (dragged, plain):
+            win.contentManager.model.removeRows(0)
+            QApplication.processEvents()
+        assert dragged.resizeWatch.isResizing()
+        _end(dragged, qtbot)
+        rows = _rows3(plain)
+        assert len(rows) == CARDS - 1
+        assert any(row not in unfolded for row in rows)
+        assert _rows3(dragged) == rows
+
 
 def _drag_through_the_fold(dragged: VodDownloader, plain: VodDownloader, from_band: bool) -> int:
     """두 창을 같은 폭으로 지나가게 한다 — `dragged`는 끌기(끝내지 않음), `plain`은 앱이 부른 resize.
