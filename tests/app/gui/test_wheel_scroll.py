@@ -413,3 +413,236 @@ def test_card_list_wheel_moves_at_once_when_the_animation_setting_is_off(
     _wheel(win, viewport, QPoint(4, 10), -NOTCH)
     assert not win.listView.isAnimating()
     assert win.listView.verticalScrollBar().value() == CARD_CELL
+
+
+# ================================================================ 카드 목록 터치패드 (#770)
+
+PHASE = Qt.ScrollPhase
+TOUCH_SETTLE_MS = 3000  # 터치패드 제스처 끝의 칸 맞추기를 기다리는 한도(ms)
+
+
+def _card_list(tmp_path: Path) -> VodDownloader:
+    """카드 30장 창 — 카드 목록을 여러 칸 굴릴 수 있다."""
+    items = [_make_item(str(tmp_path), title=f"카드 {n:02d}") for n in range(30)]
+    win: VodDownloader = open_window(tmp_path, *items)
+    assert win.listView.verticalScrollBar().maximum() > 3 * CARD_CELL, "전제 — 세 칸 넘게 굴린다"
+    return win
+
+
+def _touch(
+    win: VodDownloader,
+    phase: Qt.ScrollPhase,
+    pixels: int,
+    angle: int | None = None,
+    on_bar: bool = False,
+) -> None:
+    """카드 목록 뷰포트 왼쪽 여백(x=4 · y=10)에 창 경로로 터치패드 휠을 보낸다 — 음수는 아래로.
+
+    pixelDelta는 pixels, angleDelta는 angle(없으면 pixels의 두 배 — 맥 트랙패드가 함께 보내는 값의 꼴)이다.
+    on_bar면 뷰포트 대신 겹친 스크롤바 위(가운데 x · y=30)에 보낸다.
+    """
+    if on_bar:
+        overlay = win.listView.overlayScrollBar()
+        pos = QPointF(overlay.mapTo(win, QPoint(overlay.width() // 2, 30)))
+        assert win.childAt(pos.toPoint()) is overlay, "전제 — 그 자리는 겹친 스크롤바다"
+    else:
+        pos = QPointF(win.listView.viewport().mapTo(win, QPoint(4, 10)))
+    QTest.wheelEvent(
+        win.windowHandle(),
+        pos,
+        QPoint(0, pixels * 2 if angle is None else angle),
+        QPoint(0, pixels),
+        Qt.KeyboardModifier.NoModifier,
+        phase,
+    )
+    _pump()
+
+
+def test_card_list_touchpad_updates_follow_the_finger_one_to_one(tmp_path: Path) -> None:
+    """카드 목록에 터치패드 Update가 오면 스크롤 위치가 손가락 누계와 같아야 한다.
+
+    카드 30 · Begin → Update −6px × 20
+    -> Update마다 스크롤 값 = 6, 12, …, 120
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    moved = []
+    for _ in range(20):
+        _touch(win, PHASE.ScrollUpdate, -6)
+        moved.append(bar.value())
+    assert moved == [6 * n for n in range(1, 21)]
+
+
+def test_card_list_touchpad_momentum_end_settles_on_the_nearest_cell_boundary(
+    tmp_path: Path, qtbot: QtBot, animation_ms: Callable[[int], None]
+) -> None:
+    """카드 목록의 터치패드 제스처가 관성 End로 끝나면 가까운 칸 경계에 서야 한다.
+
+    애니메이션 120ms · Begin → Update −10px × 10 → End → Momentum −10px × 3 → End
+    -> 끝나기 전 130 · 끝난 뒤 162(81 × 2 — 130에서 162가 81보다 가깝다)
+    """
+    animation_ms(ANIMATION_MS)
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    for _ in range(10):
+        _touch(win, PHASE.ScrollUpdate, -10)
+    _touch(win, PHASE.ScrollEnd, 0)
+    for _ in range(3):
+        _touch(win, PHASE.ScrollMomentum, -10)
+    assert bar.value() == 130
+    _touch(win, PHASE.ScrollEnd, 0)
+    qtbot.waitUntil(lambda: bar.value() == 2 * CARD_CELL, timeout=TOUCH_SETTLE_MS)
+    qtbot.waitUntil(lambda: not win.listView.isAnimating(), timeout=SETTLE_MS)
+    assert bar.value() == 2 * CARD_CELL
+
+
+def test_card_list_touchpad_without_end_settles_on_the_nearest_cell_boundary(
+    tmp_path: Path, qtbot: QtBot
+) -> None:
+    """카드 목록의 터치패드 입력이 End 없이 끊기면 가까운 칸 경계에 서야 한다.
+
+    Begin → Update −10px × 5(End 없음)
+    -> 끊긴 때 50 · 그 뒤 81(50에서 81이 0보다 가깝다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    for _ in range(5):
+        _touch(win, PHASE.ScrollUpdate, -10)
+    assert bar.value() == 50
+    qtbot.waitUntil(lambda: bar.value() == CARD_CELL, timeout=TOUCH_SETTLE_MS)
+
+
+def test_card_list_range_change_during_a_touchpad_gesture_waits_for_the_end(
+    tmp_path: Path, qtbot: QtBot
+) -> None:
+    """카드 목록의 터치패드 제스처 중에 스크롤 범위가 바뀌면 끝날 때까지 칸 경계로 옮기지 않아야 한다.
+
+    Begin → Update −10px × 3 → 창 높이 −10 → End
+    -> 범위가 바뀐 직후 30 · 끝난 뒤 0(30에서 0이 81보다 가깝다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    for _ in range(3):
+        _touch(win, PHASE.ScrollUpdate, -10)
+    maximum = bar.maximum()
+    win.resize(win.width(), win.height() - 10)
+    _pump()
+    assert bar.maximum() != maximum, "전제 — 스크롤 범위가 바뀌었다"
+    assert bar.value() == 30
+    _touch(win, PHASE.ScrollEnd, 0)
+    qtbot.waitUntil(lambda: bar.value() == 0, timeout=TOUCH_SETTLE_MS)
+
+
+def test_card_list_range_growth_at_the_end_during_a_touchpad_gesture_keeps_the_new_end(
+    tmp_path: Path,
+) -> None:
+    """카드 목록이 터치패드 제스처로 맨 끝에 있을 때 스크롤 범위가 늘면 새 맨 끝에 있어야 한다.
+
+    Begin → Update로 맨 끝까지 → 창 높이 −10(범위가 10 늚)
+    -> 스크롤 값 = 새 최댓값
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, -bar.maximum())
+    assert bar.value() == bar.maximum(), "전제 — 맨 끝에 있다"
+    maximum = bar.maximum()
+    win.resize(win.width(), win.height() - 10)
+    _pump()
+    assert bar.maximum() > maximum, "전제 — 스크롤 범위가 늘었다"
+    assert bar.value() == bar.maximum()
+
+
+def test_card_list_touchpad_angle_without_pixels_carries_the_remainder(tmp_path: Path) -> None:
+    """카드 목록에 pixelDelta 없는 터치패드 입력이 오면 angleDelta 합 한 칸이 카드 한 칸이어야 한다.
+
+    Begin → Update angleDelta −30 × 4(pixelDelta 0)
+    -> 스크롤 값 20, 40, 60, 81(30 × 81 / 120 = 20.25 — 나머지를 이어 더한다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    moved = []
+    for _ in range(4):
+        _touch(win, PHASE.ScrollUpdate, 0, angle=-NOTCH // 4)
+        moved.append(bar.value())
+    assert moved == [20, 40, 60, CARD_CELL]
+
+
+def test_card_list_touchpad_begin_right_after_an_end_drops_the_last_gesture_remainder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """카드 목록에 End 뒤 칸 맞추기 전에 새 Begin이 오면 앞 제스처의 각도 나머지를 이어 더하지 않아야 한다.
+
+    End 대기 10초 · Begin → Update angleDelta −1 → End → Begin → Update angleDelta −1(pixelDelta 0)
+    -> 스크롤 값 0(나머지를 이으면 1 × 81 × 2 / 120 = 1.35 → 1)
+    """
+    monkeypatch.setattr(
+        step_scroll, "TOUCH_END_MS", 10_000
+    )  # 두 제스처 사이에 칸 맞추기가 돌지 않게
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1)
+    _touch(win, PHASE.ScrollEnd, 0)
+    _touch(win, PHASE.ScrollBegin, 0)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1)
+    assert bar.value() == 0
+
+
+def test_card_list_touchpad_angle_under_a_pixel_on_the_scroll_bar_does_not_move(
+    tmp_path: Path,
+) -> None:
+    """카드 목록 겹친 스크롤바 위에 1px이 안 되는 터치패드 각도 입력이 오면 목록이 움직이지 않아야 한다.
+
+    카드 30 · 겹친 스크롤바 위 · Begin → Update angleDelta −1(pixelDelta 0)
+    -> 스크롤 값 0(1 × 81 / 120 = 0.675 — 나머지로 남는다)
+    """
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    assert win.listView.overlayScrollBar().isVisible(), "전제 — 스크롤바가 있다"
+    _touch(win, PHASE.ScrollBegin, 0, on_bar=True)
+    _touch(win, PHASE.ScrollUpdate, 0, angle=-1, on_bar=True)
+    assert bar.value() == 0
+
+
+def test_card_list_mouse_wheel_during_a_touchpad_gesture_settles_on_a_cell_boundary(
+    tmp_path: Path, qtbot: QtBot, animation_ms: Callable[[int], None]
+) -> None:
+    """카드 목록의 터치패드 제스처 중에 마우스 휠 반 칸이 오면 가까운 칸 경계에 서야 한다.
+
+    애니메이션 시간 0 · Begin → Update −10px × 3 → angleDelta −60(phase · pixelDelta 없음)
+    -> 휠 뒤 0(30에서 0이 81보다 가깝다 · 반 칸은 한 칸을 넘지 않는다)
+    """
+    animation_ms(0)
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    _touch(win, PHASE.ScrollBegin, 0)
+    for _ in range(3):
+        _touch(win, PHASE.ScrollUpdate, -10)
+    assert bar.value() == 30, "전제 — 칸 사이에 있다"
+    _wheel(win, win.listView.viewport(), QPoint(4, 10), -NOTCH // 2)
+    assert bar.value() == 0
+
+
+def test_card_list_mouse_wheel_half_notches_still_move_one_cell(
+    tmp_path: Path, animation_ms: Callable[[int], None]
+) -> None:
+    """카드 목록에 phase · pixelDelta 없는 휠 반 칸이 두 번 오면 첫 번에는 그대로, 둘째에 한 칸 가야 한다.
+
+    애니메이션 시간 0 · angleDelta −60 두 번
+    -> 첫 번 뒤 0 · 둘째 뒤 81
+    """
+    animation_ms(0)
+    win = _card_list(tmp_path)
+    bar = win.listView.verticalScrollBar()
+    viewport = win.listView.viewport()
+    _wheel(win, viewport, QPoint(4, 10), -NOTCH // 2)
+    first = bar.value()
+    _wheel(win, viewport, QPoint(4, 10), -NOTCH // 2)
+    second = bar.value()
+    assert (first, second) == (0, CARD_CELL)
