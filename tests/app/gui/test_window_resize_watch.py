@@ -15,7 +15,7 @@ from app.system.window_resize import (
     WM_EXITSIZEMOVE,
     WindowResizeWatch,
 )
-from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels, system_resize
 
 WM_SIZE = 0x0005  # 크기 조절 루프와 무관한 창 메시지
 
@@ -45,8 +45,7 @@ def _watch(window: QWidget, native: bool) -> tuple[WindowResizeWatch, list[bool]
 
 def _system_resize(window: QWidget, width: int) -> None:
     """창 시스템을 거쳐 폭을 바꾼다(spontaneous 크기 변경)."""
-    window.windowHandle().resize(width, window.height())
-    QApplication.processEvents()
+    system_resize(window, width)
 
 
 class TestQuietTimer:

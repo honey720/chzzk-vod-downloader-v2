@@ -30,6 +30,7 @@ from tests.app.gui.card_helpers import (
     hover_from_tests_only,
     send_enter,
     snapshot_top_levels,
+    system_resize,
 )
 
 CARDS = 40  # 목록 카드 수 — 뷰포트에 다 들어가지 않아 화면 밖 카드가 20장 넘게 남는다
@@ -121,8 +122,7 @@ def _window(cards: int = CARDS, channel: str = "채널", folder: str = "C:/dl") 
 
 def _system_resize(win: VodDownloader, width: int) -> None:
     """창 시스템을 거쳐 폭을 바꾼다 — 끌기 한 걸음."""
-    win.windowHandle().resize(width, win.height())
-    QApplication.processEvents()
+    system_resize(win, width)
 
 
 def _begin(win: VodDownloader) -> None:
