@@ -184,9 +184,6 @@ class _CardColumn(QVBoxLayout):
             # 않았으므로 끄기 전 폭으로 돌아왔으면 옛 폭 카드가 그대로 남는다. 먼저 비운다
             self.invalidate()
             self.activate()  # setGeometry가 모두 놓고 글을 맞춘다
-            if self._stale:  # 레이아웃이 놓지 않았다(목록이 아직 숨어 있는 등)
-                self._stale = False
-                self._settleCards()
 
     def setGeometry(self, rect: QRect) -> None:  # noqa: N802 — Qt의 이름
         if self._deferring and self._fitInPlace(rect):
