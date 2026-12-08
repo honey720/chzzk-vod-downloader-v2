@@ -539,7 +539,7 @@ class TestTouchpadAndYearWhileDragging:
         """끌기 중 날짜 카드가 모두 빠진 목록에 짧은 날짜 카드가 들어오면 끌지 않은 창처럼 연도가 돌아와야 한다.
 
         긴 채널 이름 날짜 카드 2장 + 날짜 없는 카드 38장 두 창 · 한 창은 끌기, 한 창은 앱이 부른 resize ·
-        폭을 40씩 줄여 연도가 빠진 걸음에서 멈춤 · 두 창에서 날짜 카드 2장 지움 · 「LCK」 날짜 카드 넣음
+        폭을 40씩(마지막은 최소폭) 줄여 연도가 빠진 걸음에서 멈춤 · 두 창에서 날짜 카드 2장 지움 · 「LCK」 날짜 카드 넣음
         -> 끄는 중 두 창 모두 연도 표시, 끌기 끝 뒤 새 카드 날짜 "2026. 10. 26."
         """
         dragged, plain = _window(cards=0), _window(cards=0)
@@ -556,8 +556,8 @@ class TestTouchpadAndYearWhileDragging:
         plain.resize(dragged.width(), plain.height())
         _settle()
         while plain.listView.showsYear():
-            width = dragged.width() - STEP
-            assert width >= dragged.minimumWidth(), "전제: 최소폭 전에 연도가 빠진다"
+            assert dragged.width() > dragged.minimumWidth(), "전제: 최소폭까지 줄이면 연도가 빠진다"
+            width = max(dragged.width() - STEP, dragged.minimumWidth())
             _system_resize(dragged, width)
             plain.resize(width, plain.height())
             _settle()
