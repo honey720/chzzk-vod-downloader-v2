@@ -504,7 +504,11 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
 
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
-        self.setHovered(True)
+        # 창 크기를 끄는 동안은 커서가 가장자리보다 앞서 가 카드에 들어온다 — hover를 켜지 않고, 끝나면 목록이
+        # 포인터 밑 카드를 다시 맞춘다
+        owner = self._listOwner()
+        if owner is None or not owner.isResizing():
+            self.setHovered(True)
 
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)

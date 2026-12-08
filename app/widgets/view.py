@@ -1,7 +1,8 @@
 import sys
+from collections.abc import Callable
 
 from PySide6.QtWidgets import QApplication, QMessageBox, QScrollArea, QWidget, QVBoxLayout
-from PySide6.QtCore import QCoreApplication, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCursor,
     QDragEnterEvent,
@@ -141,6 +142,108 @@ class _Overlay(QWidget):
         self._owner._paintOverlay(self)
 
 
+class _CardColumn(QVBoxLayout):
+    """카드 열 레이아웃 — 창 크기를 끄는 동안 폭만 바뀐 걸음에서는 화면 근처 카드만 새 폭으로 놓는다.
+
+    Qt의 상자 레이아웃은 폭이 바뀔 때마다 모든 카드를 다시 놓는다. 화면 밖 카드까지 걸음마다 다시 놓아
+    카드 300장에서 폭 한 걸음이 한 프레임(16.7ms)을 넘었고, 창이 두 프레임에 한 번만 바뀌었다. 카드 높이는
+    폭과 무관하다(세 줄 높이 고정) — 폭만 바뀐 걸음에서 카드의 세로 자리는 그대로다.
+
+    끄는 동안(`setDeferring(True)`)에는 `band`가 돌려주는 세로 범위(컨테이너 좌표)에 걸친 카드와 레이아웃
+    차례로 첫 보이는 카드만 새 폭으로 놓는다. 첫 카드를 늘 놓는 것은 목록이 날짜 연도를 정할 때 그 카드의
+    1줄 자리를 재기 때문이다(`ContentListView._row1Room`). 나머지는 옛 폭으로 남았다가, 스크롤로 범위에
+    들어오면(`fitBand`) · 끄기가 끝나면(`setDeferring(False)`) 새 폭이 된다. 카드가 들고 나거나 숨어 세로
+    자리가 바뀌었으면 끄는 중이어도 모두 다시 놓는다.
+    """
+
+    def __init__(self, parent: QWidget, band: Callable[[], tuple[int, int]]) -> None:
+        """`band`는 지금 새 폭이어야 하는 세로 범위 (위, 아래)를 컨테이너 좌표로 돌려준다."""
+        super().__init__(parent)
+        self._band = band
+        self._deferring = False
+        self._stale = False  # 옛 폭으로 남은 카드가 있을 수 있는지
+        # 마지막으로 모든 카드를 놓은 사각형 — `QLayout.geometry()`는 무효화(카드 안 글이 바뀌어도 올라온다)마다
+        # 비워져 쓸 수 없다
+        self._placed = QRect()
+        self._cardRect = QRect()  # 끄는 중 카드가 가질 가로 자리(x · 폭만 쓴다)
+
+    def isDeferring(self) -> bool:
+        """화면 밖 카드 배치를 미루는 중인지."""
+        return self._deferring
+
+    def setDeferring(self, on: bool) -> None:
+        """화면 밖 카드 배치 미루기를 켜고 끈다 — 끄면 옛 폭으로 남은 카드를 바로 모두 놓는다."""
+        if on == self._deferring:
+            return
+        self._deferring = on
+        if not on and self._stale:
+            self._stale = False
+            # 상자 레이아웃은 받은 사각형이 마지막 것과 같으면 다시 놓지 않는다 — 끄는 동안 사각형을 넘기지
+            # 않았으므로 끄기 전 폭으로 돌아왔으면 옛 폭 카드가 그대로 남는다. 먼저 비운다
+            self.invalidate()
+            self.activate()
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 — Qt의 이름
+        if self._deferring and self._fitInPlace(rect):
+            return
+        self._stale = False
+        self._placed = QRect(rect)
+        super().setGeometry(rect)
+
+    def fitBand(self) -> None:
+        """옛 폭으로 남은 카드 중 지금 범위에 든 카드를 새 폭으로 놓는다 — 스크롤이 그리기 전에 부른다."""
+        if not self._stale:
+            return
+        top, bottom = self._band()
+        for index in range(self.count()):
+            widget = self.itemAt(index).widget()
+            if widget is None or widget.isHidden():
+                continue
+            y = widget.y()
+            if y >= bottom:
+                break
+            if y + widget.height() > top:
+                self._place(widget)
+
+    def _fitInPlace(self, rect: QRect) -> bool:
+        """폭만 바뀌었으면 범위 안 카드만 놓고 True — 그 밖의 변화면 아무것도 하지 않고 False."""
+        old = self._placed
+        if (
+            old.isNull()
+            or rect.x() != old.x()
+            or rect.y() != old.y()
+            or rect.height() != old.height()
+        ):
+            return False
+        margins = self.contentsMargins()
+        spacing = self.spacing()
+        top, bottom = self._band()
+        y = rect.y() + margins.top()
+        fit: list[QWidget] = []
+        for index in range(self.count()):
+            widget = self.itemAt(index).widget()
+            if widget is None or widget.isHidden():
+                continue
+            if widget.y() != y:
+                return False  # 세로 자리가 바뀌었다 — 모두 다시 놓는다
+            if not fit or (y < bottom and y + widget.height() > top):
+                fit.append(widget)
+            y += widget.height() + spacing
+        self._cardRect = QRect(
+            rect.x() + margins.left(), 0, rect.width() - margins.left() - margins.right(), 0
+        )
+        self._stale = True
+        for widget in fit:
+            self._place(widget)
+        return True
+
+    def _place(self, widget: QWidget) -> None:
+        """카드 하나를 세로 자리 그대로 끄는 중의 가로 자리에 놓는다."""
+        x, width = self._cardRect.x(), self._cardRect.width()
+        if widget.x() != x or widget.width() != width:
+            widget.setGeometry(x, widget.y(), width, widget.height())
+
+
 class ContentListView(QScrollArea):
     """✅ 카드 목록을 표시하는 View — `QVBoxLayout` 직접 삽입 (#226).
 
@@ -196,7 +299,8 @@ class ContentListView(QScrollArea):
         )
 
         self._container = QWidget()
-        self._layout = QVBoxLayout(self._container)
+        # 창 크기를 끄는 동안 화면 밖 카드 배치를 미룬다(`_CardColumn`) — 끄는지는 창이 알려 준다(`setResizing`)
+        self._layout = _CardColumn(self._container, self._cardBand)
         # 띠 목록 — 카드 행이 목록 좌우 끝까지 가고(바깥 여백 0), 행 사이 · 위아래 여백도 0이다. 행은 아래
         # 구분선 하나로 나뉜다(설계 §13, #611). 썸네일 · 글의 정렬선은 행 안쪽 여백이 진다
         gap = theme.METRICS["cardGap"]
@@ -237,6 +341,7 @@ class ContentListView(QScrollArea):
         self._joinsPending = False  # 띠 잇기 다시 정하기가 다음 턴에 예약됐는지
         # Shift 범위의 기준 카드 — 마지막으로 하나를 고르거나 푼 카드
         self._anchor: ContentItem | None = None
+        self._resizing = False  # 창 크기를 끄는 중 — 화면 밖 카드 배치를 미루고 카드 hover를 끈다
 
         self._overlay = _Overlay(self)
         self._overlay.setGeometry(self.rect())
@@ -253,6 +358,35 @@ class ContentListView(QScrollArea):
             # 카드가 보이기 전에 온다 — 보이는 카드가 없어 판정하지 못했으면 다음 턴으로 미룬다
             if not self._fitDates():
                 self._scheduleDates()
+
+    # ---- 창 크기 끌기 — 화면 밖 카드 배치 미루기 · hover 끄기 ----
+    # 끄는 동안 걸음마다 모든 카드를 다시 놓으면 카드 300장에서 한 걸음이 한 프레임을 넘는다. 또 커서가 창
+    # 가장자리보다 앞서 가 커서 밑 카드에 hover 버튼이 뜬다. 끄는 동안은 화면 근처 카드만 놓고 hover를 끈다
+
+    def isResizing(self) -> bool:
+        """창 크기를 끄는 중이라고 들었는지."""
+        return self._resizing
+
+    def setResizing(self, on: bool) -> None:
+        """창 크기 끌기가 시작했다(True) · 끝났다(False) — 창(`WindowResizeWatch`)이 부른다.
+
+        시작하면 화면 밖 카드 배치를 미루고 hover 카드를 끈다. 끝나면 미룬 카드를 모두 지금 폭으로 놓고 포인터
+        밑 카드의 hover를 다시 맞춘다.
+        """
+        if on == self._resizing:
+            return
+        self._resizing = on
+        self._layout.setDeferring(on)
+        if on:
+            if self._hoverCard is not None:
+                self._hoverCard.setHovered(False)
+        else:
+            self._scheduleRehover()
+
+    def _cardBand(self) -> tuple[int, int]:
+        """지금 새 폭이어야 하는 카드 범위 (위, 아래) — 뷰포트에 위아래로 한 칸씩 더한 컨테이너 좌표."""
+        top = -self._container.y()
+        return top - CARD_CELL, top + self.viewport().height() + CARD_CELL
 
     # ---- 날짜 연도 — 목록 전체가 함께 뺀다 (#554) ----
     # 같은 폭에서 연도가 있는 카드와 없는 카드가 섞이지 않게 목록이 한 번에 정한다. 판정은 창 폭 · 필터가
@@ -318,9 +452,13 @@ class ContentListView(QScrollArea):
         self._needMax = None
 
     def _row1Room(self) -> int:
-        """보이는 카드 한 장의 1줄 자리 — 목록 카드는 폭이 모두 같다. 보이는 카드가 없으면 0."""
-        for card in self._widgets.values():
-            if card.isVisible():
+        """레이아웃 차례로 첫 보이는 카드의 1줄 자리 — 목록 카드는 폭이 모두 같다. 보이는 카드가 없으면 0.
+
+        창 크기를 끄는 동안 화면 밖 카드는 옛 폭이다 — 첫 보이는 카드는 카드 열이 늘 새 폭으로 놓는다(`_CardColumn`).
+        """
+        for index in range(self._layout.count()):
+            card = self._layout.itemAt(index).widget()
+            if isinstance(card, ContentItemWidget) and card.isVisible():
                 return card.row1Room()
         return 0
 
@@ -379,6 +517,7 @@ class ContentListView(QScrollArea):
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)
+        self._layout.fitBand()  # 창 크기를 끄는 중 옛 폭으로 남은 카드가 들어오면 그리기 전에 새 폭으로
         self._scheduleRehover()  # 굴리면 포인터 밑 카드가 바뀐다
 
     # ---- 호버 다시 맞추기 (#550) ----
@@ -408,7 +547,8 @@ class ContentListView(QScrollArea):
     def _rehover(self) -> None:
         """포인터 밑의 카드를 호버로, 그 밖의 카드를 호버 아님으로 맞춘다 — 카드 수와 무관하다."""
         self._rehoverPending = False
-        under = widget_under_pointer() if self.isVisible() else None
+        # 창 크기를 끄는 동안은 어느 카드도 hover가 아니다 — 끝나면 다시 맞춘다(`setResizing`)
+        under = widget_under_pointer() if self.isVisible() and not self._resizing else None
         card = None
         if under is not None and (under is self._container or self._container.isAncestorOf(under)):
             while under is not None and not isinstance(under, ContentItemWidget):

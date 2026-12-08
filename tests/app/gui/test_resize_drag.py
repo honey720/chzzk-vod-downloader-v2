@@ -1,0 +1,342 @@
+"""창 크기 끌기 — 화면 밖 카드 배치 미루기 · 끄는 동안 hover 끄기.
+
+끌기는 창 시스템을 거친 크기 변경(`QWindow.resize` — spontaneous)으로 만든다. 메인 창의 `WindowResizeWatch`가
+그것을 보고 목록에 알리는 실제 배선을 탄다. 실제 화면(Qt 플랫폼 `windows`)에서는 창 메시지로 시작 · 끝을 보낸다.
+"""
+
+import ctypes
+from collections import Counter
+from collections.abc import Iterator
+from typing import Never
+
+import pytest
+from pytestqt.qtbot import QtBot
+from PySide6.QtCore import QEvent, QObject
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
+
+import CVDv2 as main_module
+import app.theme as theme
+import app.widgets.view as view_module
+from app.system.window_resize import WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE
+from app.views.mainWindow import VodDownloader
+from app.viewmodels.data import ContentItem
+from app.widgets.widget import ContentItemWidget
+from core.models.download_state import DownloadState
+from tests.app.gui.card_helpers import (
+    drop_new_top_levels,
+    enter,
+    hold_style,
+    hover_from_tests_only,
+    snapshot_top_levels,
+)
+
+CARDS = 40  # 목록 카드 수 — 뷰포트에 다 들어가지 않아 화면 밖 카드가 20장 넘게 남는다
+START = (1000, 700)  # 끌기 전 창 크기(px)
+STEP = 40  # 끌기 한 걸음(px)
+# 창을 좁히면 날짜에서 연도가 빠지는 채널 이름 — 채널명 최대폭(150px)을 채운다
+LONG_CHANNEL = "아주 길고 긴 채널 이름입니다 · Streamer_Name_Long"
+
+
+@pytest.fixture(autouse=True)
+def _apply_production_qss(qapp) -> Iterator[None]:
+    """실제 전역 QSS · 다크 테마로 잰다."""
+    theme.set_color_scheme("dark")
+    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setPalette(theme.build_palette())
+    qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _drop_windows(qapp) -> Iterator[None]:
+    """이 파일의 테스트가 띄운 창을 테스트 끝에 파괴한다."""
+    before = snapshot_top_levels()
+    yield
+    drop_new_top_levels(before)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch) -> None:
+    class _FailingSession:
+        def head(self, *a, **k) -> Never:
+            raise RuntimeError("network disabled in tests")
+
+        def get(self, *a, **k) -> Never:
+            raise RuntimeError("network disabled in tests")
+
+    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+
+
+@pytest.fixture(autouse=True)
+def _hover_from_tests_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """카드 hover는 테스트가 정한다 — 실제 포인터 자리에 기대지 않는다 (#587)."""
+    hover_from_tests_only(monkeypatch)
+
+
+def _item(index: int, channel: str = "채널") -> ContentItem:
+    item = ContentItem(
+        f"https://chzzk.naver.com/video/{index + 1}",
+        {
+            "title": f"제목 {index}",
+            "category": "",
+            "channelName": channel,
+            "createdDate": "2026-10-26 10:00:00",
+            "duration": 3600,
+        },
+        [[1080, "u1080"]],
+        None,
+        "",
+        "C:/dl",
+        "video",
+        None,
+    )
+    item.downloadState = DownloadState.FINISHED if index % 2 else DownloadState.WAITING
+    return item
+
+
+def _window(cards: int = CARDS, channel: str = "채널") -> VodDownloader:
+    win = VodDownloader()
+    for index in range(cards):
+        win.contentManager.model.addItem(_item(index, channel))
+    win.resize(*START)
+    win.show()
+    QApplication.processEvents()
+    QApplication.processEvents()
+    return win
+
+
+def _system_resize(win: VodDownloader, width: int) -> None:
+    """창 시스템을 거쳐 폭을 바꾼다 — 끌기 한 걸음."""
+    win.windowHandle().resize(width, win.height())
+    QApplication.processEvents()
+
+
+def _begin(win: VodDownloader) -> None:
+    """끌기를 시작한다 — 창 메시지 갈래면 시작 메시지, 멈춤 타이머 갈래면 잇단 크기 변경 둘."""
+    watch = win.resizeWatch
+    if watch.usesWindowMessages():
+        ctypes.windll.user32.SendMessageW(int(win.winId()), WM_ENTERSIZEMOVE, 0, 0)
+    else:
+        _system_resize(win, win.width() - 1)
+        _system_resize(win, win.width() + 1)
+    assert watch.isResizing()
+
+
+def _end(win: VodDownloader, qtbot: QtBot) -> None:
+    """끌기를 끝낸다 — 창 메시지 갈래면 끝 메시지, 멈춤 타이머 갈래면 멈춘 채 기다린다."""
+    watch = win.resizeWatch
+    if watch.usesWindowMessages():
+        ctypes.windll.user32.SendMessageW(int(win.winId()), WM_EXITSIZEMOVE, 0, 0)
+    qtbot.waitUntil(lambda: not watch.isResizing())
+    QApplication.processEvents()
+
+
+def _cards(win: VodDownloader) -> list[ContentItemWidget]:
+    """목록 카드를 레이아웃 차례로."""
+    layout = win.listView.widget().layout()
+    found = (layout.itemAt(index).widget() for index in range(layout.count()))
+    return [card for card in found if isinstance(card, ContentItemWidget)]
+
+
+def _on_screen(win: VodDownloader, card: QWidget) -> bool:
+    """카드가 목록 뷰포트에 걸쳐 보이는지."""
+    viewport = win.listView.viewport()
+    return card.geometry().translated(card.parentWidget().pos()).intersects(viewport.rect())
+
+
+def _far(win: VodDownloader, card: QWidget) -> bool:
+    """카드가 뷰포트에서 카드 두 장 넘게 떨어져 있는지."""
+    viewport = win.listView.viewport()
+    top = card.y() + card.parentWidget().y()
+    return top >= viewport.height() + 2 * card.height() or top + 3 * card.height() <= 0
+
+
+class _Events(QObject):
+    """카드마다 받은 크기 변경 수와 처음 그릴 때의 폭을 적는다."""
+
+    def __init__(self, cards: list[ContentItemWidget]) -> None:
+        super().__init__()
+        self.resizes: Counter = Counter()
+        self.painted: dict[ContentItemWidget, int] = {}
+        self._cards = set(cards)
+        for card in cards:
+            card.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt의 이름
+        if watched in self._cards:
+            if event.type() == QEvent.Type.Resize:
+                self.resizes[watched] += 1
+            elif event.type() == QEvent.Type.Paint and watched not in self.painted:
+                self.painted[watched] = watched.width()
+        return False
+
+
+class TestOffscreenCards:
+    """끄는 동안 화면 밖 카드 — 미뤘다가 끝날 때 · 보일 때 맞춘다."""
+
+    def test_far_cards_get_no_resize_while_dragging(self, qapp) -> None:
+        """끌기 중 폭이 바뀌면 화면에서 먼 카드는 크기 변경이 0번이어야 한다.
+
+        카드 40장 · 끌기 시작 · 폭 -40 -> 먼 카드 20장 이상의 크기 변경 0번, 보이는 카드 폭 = 뷰포트 폭
+        """
+        win = _window()
+        _begin(win)
+        cards = _cards(win)
+        events = _Events(cards)
+        _system_resize(win, win.width() - STEP)
+        far = [card for card in cards if _far(win, card)]
+        assert len(far) >= 20
+        assert [events.resizes[card] for card in far] == [0] * len(far)
+        viewport_width = win.listView.viewport().width()
+        shown = [card for card in cards if _on_screen(win, card)]
+        assert shown
+        assert {card.width() for card in shown} == {viewport_width}
+
+    @pytest.mark.parametrize("back", [False, True], ids=["narrower", "back-to-start"])
+    def test_every_card_matches_the_list_width_after_the_drag_ends(
+        self, qapp, qtbot: QtBot, back: bool
+    ) -> None:
+        """끌기가 끝나면 모든 카드 폭이 목록 폭과 같아야 한다 — 시작 폭으로 돌아온 끌기도.
+
+        카드 40장 · 폭 -40 · -80 (back이면 다시 시작 폭) · 끌기 끝 -> 모든 카드 폭 = 뷰포트 폭 = 컨테이너 폭
+        """
+        win = _window()
+        start = win.width()
+        _begin(win)
+        _system_resize(win, start - STEP)
+        _system_resize(win, start - 2 * STEP)
+        if back:
+            _system_resize(win, start)
+        _end(win, qtbot)
+        viewport_width = win.listView.viewport().width()
+        assert win.listView.widget().width() == viewport_width
+        assert {card.width() for card in _cards(win)} == {viewport_width}
+
+    def test_card_scrolled_into_view_while_dragging_has_the_list_width_before_painting(
+        self, qapp
+    ) -> None:
+        """끌기 중 스크롤로 처음 보이는 카드는 그리기 전에 폭이 뷰포트 폭이어야 한다.
+
+        카드 40장 · 끌기 시작 · 폭 -40 · 맨 끝으로 스크롤 -> 스크롤 직후 보이는 카드 폭 = 뷰포트 폭,
+        스크롤 뒤 처음 그린 카드의 그릴 때 폭 = 뷰포트 폭
+        """
+        win = _window()
+        view = win.listView
+        _begin(win)
+        _system_resize(win, win.width() - STEP)
+        cards = _cards(win)
+        events = _Events(cards)
+        view.verticalScrollBar().setValue(view.verticalScrollBar().maximum())
+        viewport_width = view.viewport().width()
+        shown = [card for card in cards if _on_screen(win, card)]
+        assert shown and shown[-1] is cards[-1]
+        assert {card.width() for card in shown} == {viewport_width}
+        QApplication.processEvents()
+        assert cards[-1] in events.painted
+        assert set(events.painted.values()) == {viewport_width}
+
+    def test_cards_moved_by_an_added_card_while_dragging_are_stacked_again(self, qapp) -> None:
+        """끌기 중 카드가 들어오면 모든 카드가 빈틈 · 겹침 없이 다시 쌓여야 한다.
+
+        카드 40장 · 끌기 시작 · 폭 -40 · 카드 1장 추가 -> 이웃 카드의 세로 자리 차 = 앞 카드 높이,
+        보이는 카드 폭 = 뷰포트 폭
+        """
+        win = _window()
+        _begin(win)
+        _system_resize(win, win.width() - STEP)
+        win.contentManager.model.addItem(_item(CARDS))
+        QApplication.processEvents()
+        cards = [card for card in _cards(win) if not card.isHidden()]
+        assert len(cards) == CARDS + 1
+        gaps = {after.y() - before.y() - before.height() for before, after in zip(cards, cards[1:])}
+        assert gaps == {win.listView.widget().layout().spacing()}
+        viewport_width = win.listView.viewport().width()
+        assert {card.width() for card in cards if _on_screen(win, card)} == {viewport_width}
+
+    def test_list_content_never_gets_wider_than_the_viewport_while_dragging(self, qapp) -> None:
+        """끌기 중 최소폭까지 줄여도 목록 안쪽 위젯이 뷰포트보다 넓어지지 않고 가로 스크롤바가 없어야 한다.
+
+        카드 40장 · 끌기 시작 · 폭을 40씩 창 최소폭까지 -> 걸음마다 안쪽 위젯 최소폭 <= 뷰포트 폭,
+        안쪽 위젯 폭 = 뷰포트 폭, 보이는 가로 스크롤바 0개
+        """
+        win = _window()
+        view = win.listView
+        _begin(win)
+        steps = 0
+        while win.width() > win.minimumWidth():
+            _system_resize(win, max(win.width() - STEP, win.minimumWidth()))
+            steps += 1
+            viewport_width = view.viewport().width()
+            content = view.widget()
+            assert content.minimumSizeHint().width() <= viewport_width
+            assert content.width() == viewport_width
+            areas = win.findChildren(QAbstractScrollArea)
+            assert [a for a in areas if a.horizontalScrollBar().isVisible()] == []
+        assert steps >= 3
+
+    def test_year_on_dates_follows_the_same_widths_as_without_dragging(self, qapp) -> None:
+        """끌기 중 날짜 연도는 끌지 않고 같은 폭을 지날 때와 걸음마다 같아야 한다.
+
+        긴 채널 이름 카드 40장 두 창 · 한 창은 끌기, 한 창은 앱이 부른 resize · 폭을 40씩 최소폭까지 ->
+        걸음마다 두 창의 연도 표시가 같고, 그 사이에 연도가 빠지는 걸음이 있다
+        """
+        dragged, plain = _window(channel=LONG_CHANNEL), _window(channel=LONG_CHANNEL)
+        _begin(dragged)
+        plain.resize(dragged.width(), plain.height())
+        QApplication.processEvents()
+        years = []
+        while dragged.width() > dragged.minimumWidth():
+            width = max(dragged.width() - STEP, dragged.minimumWidth())
+            _system_resize(dragged, width)
+            plain.resize(width, plain.height())
+            QApplication.processEvents()
+            years.append((dragged.listView.showsYear(), plain.listView.showsYear()))
+        assert [a for a, _ in years] == [b for _, b in years]
+        assert not years[-1][1]
+
+
+class TestHoverWhileDragging:
+    """끄는 동안 카드 hover를 끄고, 끝나면 포인터 밑 카드를 다시 맞춘다."""
+
+    def test_card_entered_while_dragging_shows_no_hover_buttons(self, qapp) -> None:
+        """끌기 중 포인터가 카드에 들어와도 hover가 아니고 카드 버튼이 보이지 않아야 한다.
+
+        카드 40장 · 끌기 시작 · 첫 카드에 들어감 -> isHovered False, 보이는 카드 버튼 없음
+        """
+        win = _window()
+        _begin(win)
+        card = _cards(win)[0]
+        enter(card)
+        assert not card.isHovered()
+        assert not card.hoverBox.isVisible()
+
+    def test_hovered_card_loses_hover_when_dragging_starts(self, qapp) -> None:
+        """hover 카드가 있을 때 끌기가 시작하면 그 카드의 hover와 버튼이 꺼져야 한다.
+
+        카드 40장 · 첫 카드 hover · 끌기 시작 -> isHovered False, 카드 버튼 숨음, 목록 hover 카드 None
+        """
+        win = _window()
+        card = _cards(win)[0]
+        enter(card)
+        assert card.isHovered() and card.hoverBox.isVisible()
+        _begin(win)
+        assert not card.isHovered()
+        assert not card.hoverBox.isVisible()
+        assert win.listView.hoverCard() is None
+
+    def test_card_under_the_pointer_is_hovered_again_after_the_drag(
+        self, qapp, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """끌기가 끝나면 포인터 밑 카드가 hover가 되어야 한다.
+
+        카드 40장 · 끌기 시작 · 포인터 밑 = 둘째 카드 · 폭 -40 · 끌기 끝 -> 둘째 카드 hover, 카드 버튼 보임
+        """
+        win = _window()
+        second = _cards(win)[1]
+        _begin(win)
+        monkeypatch.setattr(view_module, "widget_under_pointer", lambda: second.contentFrame)
+        _system_resize(win, win.width() - STEP)
+        assert not second.isHovered()
+        _end(win, qtbot)
+        qtbot.waitUntil(second.isHovered)
+        assert second.hoverBox.isVisible()
