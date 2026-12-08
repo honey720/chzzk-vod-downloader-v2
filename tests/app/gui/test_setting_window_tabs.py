@@ -185,7 +185,9 @@ def opened(qtbot: QtBot, app_style: None) -> Callable[[], SettingDialog]:
         dialog.show()
         qtbot.waitExposed(dialog)
         dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+        # `isActiveWindow()`는 OS가 창을 앞에 둔 것만으로도 참이다 — Qt가 활성화를 처리하기 전에 키를 보내면
+        # 초점 객체가 없어 단축키가 동작하지 않는다(#776). Qt의 활성 창이 된 것을 기다린다
+        qtbot.waitUntil(lambda: QApplication.activeWindow() is dialog, timeout=ACTIVE_WAIT_MS)
         return dialog
 
     _seed()

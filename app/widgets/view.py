@@ -116,6 +116,11 @@ def confirm_hidden_delete(parent: QWidget, total: int, hidden: int) -> bool:
     return box.clickedButton() is remove
 
 
+def _has_date(card: ContentItemWidget) -> bool:
+    """카드에 날짜가 있는지 — 모르는 날짜(빈 글)는 연도와 무관한 폭이라 연도 판정에 넣지 않는다(#554)."""
+    return bool(card_text.upload_date_text(card.item))
+
+
 class _Overlay(QWidget):
     """`ContentListView` 위에 얹는 오버레이 — 드래그 반투명·빈 리스트 안내 (#226).
 
@@ -222,6 +227,9 @@ class ContentListView(QScrollArea):
         self._showYear = True  # 카드 날짜에 연도를 적는지 — 목록 전체가 함께 정한다(#554)
         self._datesPending = False  # 날짜 연도 전체 판정을 다음 턴에 한 번만(#554)
         self._newCards: list[ContentItemWidget] = []  # 다음 턴에 연도를 볼 새 카드(#554)
+        # 보이는 날짜 카드 중 연도 있는 1줄 폭이 가장 큰 값과 그때의 장치 화소 배율 — 없으면 다음 판정이 센다.
+        # 보이는 카드 · 카드의 1줄 폭이 바뀌면 비운다(`_forgetNeedMax`)
+        self._needMax: tuple[int, float] | None = None
         # 선택 모드(#561 — 설계 §12.1 「선택 모드」). 고른 카드는 필터에 가려도 남는다(지울 때 확인 창이 알린다)
         self._selecting = False
         self._selected: dict[ContentItem, None] = {}  # 고른 카드(고른 차례)
@@ -239,12 +247,19 @@ class ContentListView(QScrollArea):
         super().resizeEvent(event)
         self._overlay.setGeometry(self.rect())
         self._scheduleRehover()
-        self._scheduleDates()
+        if event.size().width() != event.oldSize().width():
+            # 연도는 1줄 폭에만 달렸다 — 높이만 바뀌면 보지 않는다. 다음 턴으로 미루면 옛 날짜로 한 번
+            # 그린 뒤 날짜 · 채널명이 옮겨진다 — 그리기 전에 여기서 끝낸다. 처음 보일 때의 크기 이벤트는
+            # 카드가 보이기 전에 온다 — 보이는 카드가 없어 판정하지 못했으면 다음 턴으로 미룬다
+            if not self._fitDates():
+                self._scheduleDates()
 
     # ---- 날짜 연도 — 목록 전체가 함께 뺀다 (#554) ----
     # 같은 폭에서 연도가 있는 카드와 없는 카드가 섞이지 않게 목록이 한 번에 정한다. 판정은 창 폭 · 필터가
     # 바뀔 때와 카드가 지워질 때(보이는 카드 전부), 카드가 들어올 때(들어온 카드만)뿐이다 — 카드 상태가
-    # 바뀔 때는 하지 않는다
+    # 바뀔 때는 하지 않는다(상태 변경으로 가려졌다 보이게 된 카드는 들어온 카드로 본다, #772). 창 폭마다 도는 판정이 카드 수만큼 재지 않게, 카드는 연도 있는 1줄 폭을 들고
+    # 있고(`ContentItemWidget.row1Need`) 목록은 그 가장 큰 값만 들고 있다. 목록 카드는 폭이 모두 같아 1줄
+    # 자리는 한 장에서만 잰다
 
     def showsYear(self) -> bool:
         """카드 날짜에 연도를 적는지."""
@@ -256,42 +271,99 @@ class ContentListView(QScrollArea):
             self._datesPending = True
             QTimer.singleShot(0, self, self._fitDates)
 
-    def _fitDates(self) -> None:
+    def _fitDates(self) -> bool:
         """보이는 카드의 1줄이 연도 있는 날짜로 들어가는지 보고 목록 전체의 연도를 정한다.
 
         연도를 적는 중이면 한 장이라도 안 들어갈 때 뺀다. 뺀 뒤에는 모든 카드에 +8px이 남을 때
         되돌린다(`narrow_steps.RETURN_SLACK` — 경계에서 오가지 않게).
+
+        Returns:
+            판정했는지 — 보이는 날짜 카드가 없거나 카드가 아직 배치되지 않았으면 False
         """
         self._datesPending = False
         self._newCards.clear()
         self._container.layout().activate()
-        self._decideYear([w for w in self._widgets.values() if w.isVisible()], allow_show=True)
+        need = self._row1NeedMax()
+        return need is not None and self._decideYear(need, allow_show=True)
 
     def _fitNewDates(self) -> None:
-        """들어온 카드만 본다 — 연도를 적는 중인데 들어가지 않는 카드가 있으면 목록 전체에서 뺀다."""
-        cards = [w for w in self._newCards if w.isVisible()]
-        self._newCards.clear()
-        if cards and self._showYear:
-            self._container.layout().activate()
-            self._decideYear(cards, allow_show=False)
+        """들어온 카드만 본다 — 연도를 적는 중인데 들어가지 않는 카드가 있으면 목록 전체에서 뺀다.
 
-    def _decideYear(self, cards: list[ContentItemWidget], allow_show: bool) -> None:
-        # 날짜가 빈 카드(모르는 날짜)는 연도와 무관한 폭이라 판정에 넣지 않는다(#554)
-        cards = [
-            card for card in cards if card.row1Room() > 0 and card_text.upload_date_text(card.item)
-        ]
-        if not cards:
+        카드가 들어와도 연도를 되돌리지 않는다(#554). 다만 보이는 날짜 카드가 없던 목록(빈 목록 · 날짜
+        없는 카드만 남음 · 날짜 카드가 칩에 모두 가려짐)에서는 연도를 뺀 까닭이 된 카드가 이미 없다 —
+        들어온 날짜 카드로 되돌림까지 판정한다. 안 그러면 창 폭이 바뀔 때까지 연도가 빠진 채 남는다.
+        """
+        new = self._newCards[:]
+        self._newCards.clear()
+        dated = [card for card in new if card.isVisible() and _has_date(card)]
+        if not dated:
             return
         if self._showYear:
-            show = all(card.row1Need(True) <= card.row1Room() for card in cards)
-        elif allow_show:
-            show = all(card.row1Need(True) + RETURN_SLACK <= card.row1Room() for card in cards)
-        else:
+            allow_show = False
+        elif self._shownDatesExcept(new):
             return
+        else:
+            allow_show = True
+        self._container.layout().activate()
+        self._decideYear(max(card.row1Need(True) for card in dated), allow_show=allow_show)
+
+    def _shownDatesExcept(self, cards: list[ContentItemWidget]) -> bool:
+        """`cards` 밖에 보이는 날짜 카드가 있는지."""
+        skip = {id(card) for card in cards}
+        return any(
+            card.isVisible() and _has_date(card)
+            for card in self._widgets.values()
+            if id(card) not in skip
+        )
+
+    def _row1NeedMax(self) -> int | None:
+        """보이는 날짜 카드의 연도 있는 1줄 폭 중 가장 큰 값 — 들고 있는 값이 없을 때만 카드를 돈다.
+
+        보이는 날짜 카드가 없으면(빈 목록 · 카드 컨테이너를 숨긴 동안) None이고 담아 두지 않는다.
+        """
+        ratio = self.devicePixelRatioF()
+        if self._needMax is None or self._needMax[1] != ratio:
+            needs = [
+                card.row1Need(True)
+                for card in self._widgets.values()
+                if card.isVisible() and _has_date(card)
+            ]
+            if not needs:
+                return None
+            self._needMax = (max(needs), ratio)
+        return self._needMax[0]
+
+    def _forgetNeedMax(self) -> None:
+        """들고 있는 가장 큰 1줄 폭을 버린다 — 보이는 카드나 카드의 1줄 폭이 바뀌었다."""
+        self._needMax = None
+
+    def _row1Room(self) -> int:
+        """보이는 카드 한 장의 1줄 자리 — 목록 카드는 폭이 모두 같다. 보이는 카드가 없으면 0."""
+        for card in self._widgets.values():
+            if card.isVisible():
+                return card.row1Room()
+        return 0
+
+    def _decideYear(self, need: int, allow_show: bool) -> bool:
+        """연도 있는 1줄 폭 `need`가 1줄 자리에 들어가는지로 목록 전체의 연도를 정한다.
+
+        Returns:
+            1줄 자리를 쟀는지 — 보이는 카드가 아직 배치되지 않았으면(자리 0) False
+        """
+        room = self._row1Room()
+        if room <= 0:
+            return False
+        if self._showYear:
+            show = need <= room
+        elif allow_show:
+            show = need + RETURN_SLACK <= room
+        else:
+            return True
         if show != self._showYear:
             self._showYear = show
             for widget in self._widgets.values():
                 widget.setShowYear(show)
+        return True
 
     # ---- 카드 화면 설정 (#645) ----
 
@@ -842,6 +914,7 @@ class ContentListView(QScrollArea):
         self._hideCards()
         for item, widget in self._widgets.items():
             widget.setVisible(self._accepts(item))
+        self._forgetNeedMax()
         self._showCards()
         self._overlay.update()
         self._scheduleRehover()
@@ -854,10 +927,21 @@ class ContentListView(QScrollArea):
             self.selectionChanged.emit()  # 보이는 카드가 바뀌면 체크박스가 바뀐다
 
     def _applyVisibility(self, item: ContentItem) -> None:
-        """카드 하나의 보임을 지금 칩에 맞춘다."""
+        """카드 하나의 보임을 지금 칩에 맞춘다.
+
+        상태가 바뀌어도 연도는 판정하지 않는다(#554). 다만 가려졌다가 보이게 된 카드는 연도 판정을
+        거치지 않은 카드라 새로 들어온 카드처럼 본다 — 안 그러면 연도를 뺀 까닭이 된 긴 날짜 카드가
+        연도를 적은 채 보여 1줄을 넘는다(#772).
+        """
         widget = self._widgets.get(item)
         if widget is not None:
-            widget.setVisible(self._accepts(item))
+            shown = self._accepts(item)
+            if shown and widget.isHidden() and widget not in self._newCards:
+                if not self._newCards:
+                    QTimer.singleShot(0, self, self._fitNewDates)
+                self._newCards.append(widget)
+            widget.setVisible(shown)
+            self._forgetNeedMax()
             self._scheduleRehover()
             self._scheduleJoins()
             if self._selecting:
@@ -876,12 +960,14 @@ class ContentListView(QScrollArea):
         widget.editRequest.connect(lambda it=item: self.editRequested.emit(it))
         widget.sectionEditRequest.connect(lambda it=item: self.sectionEditRequested.emit(it))
         widget.hoverChanged.connect(lambda hovered, w=widget: self._onCardHover(w, hovered))
+        widget.row1NeedChanged.connect(self._forgetNeedMax)
         widget.loadRepresentations()
         widget.setShowYear(self._showYear)
         widget.setPicking(self._selecting)
         self._layout.insertWidget(self._placeOf(item, row), widget)
         widget.setVisible(self._accepts(item))
         self._widgets[item] = widget
+        self._forgetNeedMax()
         self._overlay.update()  # 빈 리스트 안내를 즉시 감춘다
         self._scheduleJoins()  # 고른 카드 사이에 끼면 띠가 끊긴다 — 고른 카드가 없으면 아무것도 안 한다
         # 날짜 연도 — 들어온 카드만 다음 턴에 한 번에 본다(배치 뒤라야 폭이 있다)
@@ -898,6 +984,7 @@ class ContentListView(QScrollArea):
         self._layout.insertWidget(self._placeOf(item, row), widget)
         widget.setVisible(self._accepts(item))
         self._widgets[item] = widget
+        self._forgetNeedMax()
         self._overlay.update()
         self._scheduleRenumber()  # 되살린 카드 뒤의 번호가 밀린다(#235 — 한 턴에 한 번)
         self._scheduleRehover()
@@ -946,6 +1033,7 @@ class ContentListView(QScrollArea):
                 self._parked[item] = widget  # 되살리면 다시 끼운다(#561)
             else:
                 widget.deleteLater()  # 생명주기 직접 관리 — 빠뜨리면 누수 (#226)
+            self._forgetNeedMax()
         if item in self._selected:
             del self._selected[item]
             self.selectionChanged.emit()

@@ -7,6 +7,7 @@
 """
 
 import colorsys
+import dataclasses
 import json
 import math
 import time
@@ -15,7 +16,7 @@ from typing import Never
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QVariantAnimation
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
@@ -467,6 +468,127 @@ class TestListWideYear:
             QApplication.processEvents()
         assert calls == []
 
+    def _drop_then_remove_dated(self, extra: list[ContentItem]) -> ContentListView:
+        """연도가 빠진 폭에서 날짜 카드 둘을 지운 목록 — `extra` 카드는 남는다."""
+        view, cards = _list([*self._cards_items(), *extra])
+        self._drop_width(view, cards)
+        for card in cards[:2]:
+            view._model.removeRows(view._model.getRow(card.item))
+        for _ in range(3):
+            QApplication.processEvents()
+        assert not view.showsYear(), "전제: 연도가 빠진 채다"
+        return view
+
+    def _cards_items(self) -> list[ContentItem]:
+        return [_item(channel="a channel name that is very long indeed"), _item(channel="LCK")]
+
+    def _add_and_settle(self, view: ContentListView, item: ContentItem) -> ContentItemWidget:
+        view._model.addItem(item)
+        for _ in range(3):
+            QApplication.processEvents()
+        card = view.widgetFor(item)
+        assert card.isVisible()
+        return card
+
+    def test_year_returns_when_a_date_card_enters_an_emptied_list(self, qapp) -> None:
+        """연도가 빠진 목록을 비운 뒤 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드, 연도가 빠진 폭에서 두 카드를 지움 -> 빈 목록에 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view = self._drop_then_remove_dated([])
+        card = self._add_and_settle(view, _item(channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
+    def test_year_returns_when_a_date_card_joins_dateless_cards(self, qapp) -> None:
+        """날짜 없는 카드만 남은 목록에 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 · 날짜 빈 카드, 연도가 빠진 폭에서 날짜 카드 둘을 지움 -> 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view = self._drop_then_remove_dated([_item(created="")])
+        card = self._add_and_settle(view, _item(channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
+    def _filtered_out(self) -> tuple[ContentListView, CardOrder, list[ContentItemWidget], int]:
+        """연도가 빠진 폭에서 「완료」 칩으로 날짜 카드(대기) 둘을 모두 가린 목록과 그 폭."""
+        items = self._cards_items()
+        view, _model, order = _ordered_list(items)
+        cards = [view.widgetFor(item) for item in items]
+        drop = self._drop_width(view, cards)
+        order.setFilter("finished")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert not any(card.isVisible() for card in cards), "전제: 날짜 카드가 모두 가려졌다"
+        assert not view.showsYear(), "전제: 연도가 빠진 채다"
+        return view, order, cards, drop
+
+    def test_year_returns_when_filtered_date_cards_show_again_with_room(self, qapp) -> None:
+        """날짜 카드가 칩에 모두 가려진 동안 넓힌 목록에서 칩을 풀면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭 D에서 「완료」 칩 -> 폭 D+9 -> 「전체」 칩
+        -> 두 카드 "2026. 10. 26."
+        """
+        view, order, cards, drop = self._filtered_out()
+        _list_at(view, drop + RETURN_SLACK + 1)
+        order.setFilter("all")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert all(card.isVisible() for card in cards)
+        assert [card.dateLabel.text() for card in cards] == ["2026. 10. 26."] * 2
+
+    def test_year_returns_when_a_date_card_enters_while_date_cards_are_filtered(self, qapp) -> None:
+        """날짜 카드가 칩에 모두 가려진 목록에 보이는 짧은 날짜 카드가 들어오면 연도가 돌아와야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭에서 「완료」 칩 -> 완료 「LCK」 카드를 넣음
+        -> 새 카드 "2026. 10. 26."
+        """
+        view, _order, _cards, _drop = self._filtered_out()
+        card = self._add_and_settle(view, _item(DownloadState.FINISHED, channel="LCK"))
+        assert card.row1Need(True) + RETURN_SLACK <= card.row1Room(), "전제: 새 카드에 +8이 남는다"
+        assert card.dateLabel.text() == "2026. 10. 26."
+
+    def _show_by_state(self, view: ContentListView, card: ContentItemWidget) -> None:
+        """가려진 카드를 「완료」로 바꿔 「완료」 칩 안에 들인다."""
+        card.item.downloadState = DownloadState.FINISHED
+        view._model.notifyChanged(card.item)
+        for _ in range(3):
+            QApplication.processEvents()
+        assert card.isVisible(), "전제: 상태 변경으로 카드가 보인다"
+
+    def test_long_card_shown_by_state_after_year_returned_by_new_card_drops_year(
+        self, qapp
+    ) -> None:
+        """새 카드로 연도가 돌아온 목록에 가려졌던 긴 날짜 카드가 상태 변경으로 보이면 연도가 빠져야 한다.
+
+        긴 채널명 · 「LCK」 카드(대기), 연도가 빠진 폭에서 「완료」 칩 -> 완료 「LCK」 카드를 넣음
+        -> 긴 채널명 카드를 완료로 바꿈 -> 긴 채널명 카드 "10. 26."
+        """
+        view, _order, cards, _drop = self._filtered_out()
+        self._add_and_settle(view, _item(DownloadState.FINISHED, channel="LCK"))
+        assert view.showsYear(), "전제: 새 카드로 연도가 돌아왔다"
+        self._show_by_state(view, cards[0])
+        assert cards[0].dateLabel.text() == "10. 26."
+
+    def test_long_card_shown_by_state_after_year_returned_by_filter_drops_year(self, qapp) -> None:
+        """칩으로 연도가 돌아온 목록에 가려졌던 긴 날짜 카드가 상태 변경으로 보이면 연도가 빠져야 한다.
+
+        긴 채널명 · 「LCK」(대기) · 완료 「LCK」 카드, 연도가 빠진 폭에서 「완료」 칩
+        -> 긴 채널명 카드를 완료로 바꿈 -> 긴 채널명 카드 "10. 26."
+        """
+        items = [*self._cards_items(), _item(DownloadState.FINISHED, channel="LCK")]
+        view, _model, order = _ordered_list(items)
+        cards = [view.widgetFor(item) for item in items]
+        self._drop_width(view, cards)
+        order.setFilter("finished")
+        for _ in range(3):
+            QApplication.processEvents()
+        assert view.showsYear(), "전제: 칩으로 연도가 돌아왔다"
+        self._show_by_state(view, cards[0])
+        assert cards[0].dateLabel.text() == "10. 26."
+
     def test_card_without_a_date_does_not_take_the_year_away(self, qapp, monkeypatch) -> None:
         """날짜가 빈 카드의 1줄이 넘쳐도 날짜 있는 카드가 연도와 들어가면 연도가 남아야 한다.
 
@@ -481,6 +603,289 @@ class TestListWideYear:
         _list_at(view, view.width() - 1)
         assert dated.row1Need(True) <= dated.row1Room(), "전제: 날짜 카드는 연도와 들어간다"
         assert dated.dateLabel.text() == "2026. 10. 26."
+
+
+# 연도를 넣으면 1줄이 가장 먼저 넘치는 채널명
+LONG_CHANNEL = "a channel name that is very long indeed"
+MID_CHANNEL = "Streamer"  # 「LCK」보다 넓고 긴 채널명(상한 150px)보다 좁은 채널명
+YEAR_DATE = "2026. 10. 26."  # `_item` 기본 날짜를 연도와 적은 글
+
+
+def _year_drop(view: ContentListView, card: ContentItemWidget) -> int:
+    """목록을 1px씩 좁혀 `card`의 날짜에서 연도가 처음 빠진 목록 폭."""
+    width = view.width()
+    while card.dateLabel.text() == YEAR_DATE:
+        width -= 1
+        assert width > 200, "연도가 빠지지 않았다"
+        _list_at(view, width)
+    return width
+
+
+class _LateRow1Moves(QObject):
+    """창 하나에서 그리기 뒤에 온 1줄 라벨(날짜 · 채널명)의 Move · Resize를 센다 — 앱 전체 필터."""
+
+    NAMES = ("dateLabel", "channelNameLabel")  # 연도 판정으로 자리가 바뀌는 1줄 라벨
+
+    def __init__(self, window: QWidget) -> None:
+        super().__init__()
+        self.window = window
+        self.reset()
+
+    def reset(self) -> None:
+        self.painted = 0  # 이 걸음에 그 창에서 온 Paint 수
+        self.late = 0  # 이 걸음에 첫 Paint 뒤에 온 1줄 라벨 Move · Resize 수
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        kind = event.type()
+        if kind not in (QEvent.Type.Paint, QEvent.Type.Move, QEvent.Type.Resize):
+            return False
+        if not isinstance(watched, QWidget) or watched.window() is not self.window:
+            return False
+        if kind == QEvent.Type.Paint:
+            self.painted += 1
+        elif self.painted and watched.objectName() in self.NAMES:
+            self.late += 1
+        return False
+
+
+def _ordered_list(items: list[ContentItem]) -> tuple[ContentListView, ContentListModel, CardOrder]:
+    """필터 · 정렬(`CardOrder`)을 건 목록 — 900px, 빈 창의 자식."""
+    view = ContentListView()
+    model = ContentListModel()
+    order = CardOrder(model)
+    view.setModel(model)
+    view.bindOrder(order)
+    for item in items:
+        model.addItem(item)
+    view.resize(900, 500)
+    _host(view)
+    view.show()
+    for _ in range(3):
+        QApplication.processEvents()
+    return view, model, order
+
+
+def _fresh_need_max(view: ContentListView) -> int:
+    """보이는 날짜 카드의 연도 있는 1줄 폭 중 가장 큰 값 — 카드마다 캐시 없이 다시 센다."""
+    return max(
+        card._measureRow1(True)
+        for card in view._widgets.values()
+        if card.isVisible() and card_text.upload_date_text(card.item)
+    )
+
+
+def _settle() -> None:
+    for _ in range(3):
+        QApplication.processEvents()
+
+
+def _rename(model: ContentListModel, item: ContentItem) -> None:
+    item.channel_name = LONG_CHANNEL
+    model.notifyChanged(item)
+
+
+def _give_date(model: ContentListModel, item: ContentItem) -> None:
+    item.live_open_date = "2026-10-26 10:00:00"
+    model.notifyChanged(item)
+
+
+def _restyle_row1(qapp: QApplication) -> None:
+    sheet = theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH))
+    qapp.setStyleSheet(sheet + "\n#channelNameLabel, #dateLabel { font-size: 21px; }")
+
+
+def _space_letters(qapp: QApplication) -> None:
+    font = QFont(qapp.font())
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+    qapp.setFont(font)
+
+
+def _light_theme(qapp: QApplication) -> None:
+    theme.set_color_scheme("light")
+    qapp.setPalette(theme.build_palette())
+    qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
+
+
+def _compact(view: ContentListView) -> None:
+    before = card_display.current()
+    view.applyDisplay(before, dataclasses.replace(before, compact_thumbnail=True))
+
+
+# 1줄 폭 캐시를 비워야 하는 자리 — (이름, 준비, 바꾸기, 가장 큰 폭이 바뀌는지). 카드:
+# 0 「LCK」 대기 · 1 「LCK」 대기 · 2 「Streamer」 실패 · 3 긴 채널명 날짜 없음 대기.
+# 전역 QSS가 1줄 라벨 글 크기를 정하면 실행 중 바꾼 앱 글꼴은 그 라벨에 닿지 않는다(offscreen 실측) — 앱 글꼴은
+# 가장 큰 폭이 그대로인 행이다
+ROW1_CHANGES = [
+    ("channel-renamed", None, lambda q, v, m, o, i: _rename(m, i[0]), True),
+    ("date-appears", None, lambda q, v, m, o, i: _give_date(m, i[3]), True),
+    ("qss-font", None, lambda q, v, m, o, i: _restyle_row1(q), True),
+    ("app-font", None, lambda q, v, m, o, i: _space_letters(q), False),
+    ("theme", None, lambda q, v, m, o, i: _light_theme(q), False),
+    ("compact-thumbnail", None, lambda q, v, m, o, i: _compact(v), False),
+    (
+        "card-added",
+        None,
+        lambda q, v, m, o, i: m.addItem(_item(channel=LONG_CHANNEL + " too")),
+        True,
+    ),
+    ("card-removed", None, lambda q, v, m, o, i: m.removeRows(m.getRow(i[2])), True),
+    (
+        "card-restored",
+        lambda q, v, m, o, i: m.removeRows(m.getRow(i[2]), keep=True),
+        lambda q, v, m, o, i: m.addItem(i[2]),
+        True,
+    ),
+    ("filter-hides", None, lambda q, v, m, o, i: o.setFilter("waiting"), True),
+    (
+        "state-hides",
+        lambda q, v, m, o, i: (_give_date(m, i[3]), o.setFilter("waiting")),
+        lambda q, v, m, o, i: (
+            setattr(i[3], "downloadState", DownloadState.RUNNING),
+            m.notifyChanged(i[3]),
+        ),
+        True,
+    ),
+]
+
+
+class TestYearFitCost:
+    """날짜 연도 판정 비용 — 창 폭이 바뀔 때만 · 그리기 전에 · 1줄 폭 캐시 (#232 관련)."""
+
+    def test_height_only_resize_does_not_fit_dates(self, qapp, monkeypatch) -> None:
+        """목록 높이만 바뀌면 날짜 연도 판정이 돌지 않아야 한다.
+
+        카드 둘, 목록 높이 500 -> 460 · 420 -> `_fitDates` 부름 0번. 이어 폭 900 -> 899 -> 1번
+        """
+        view, _ = _list([_item(channel=LONG_CHANNEL), _item(channel="LCK")])
+        calls: list[int] = []
+        fit = view._fitDates
+        monkeypatch.setattr(view, "_fitDates", lambda: (calls.append(view.width()), fit()))
+        for height in (460, 420):
+            view.resize(view.width(), height)
+            _settle()
+        assert view.height() == 420 and calls == []
+        _list_at(view, 899)
+        assert calls == [899]
+
+    def test_year_change_lands_before_the_paint(self, qapp) -> None:
+        """연도가 빠지고 돌아오는 폭에서 날짜 · 채널명 라벨이 그린 뒤에 다시 옮겨지지 않아야 한다.
+
+        긴 채널명 · 「LCK」 카드, 1px씩 좁혀 연도가 빠질 때까지, 다시 1px씩 넓혀 돌아올 때까지
+        -> 연도가 바뀐 두 걸음 모두 그 창에 Paint가 있었고, 걸음마다 Paint 뒤 1줄 라벨 Move · Resize 0건
+        """
+        view, cards = _list([_item(channel=LONG_CHANNEL), _item(channel="LCK")])
+        recorder = _LateRow1Moves(view.window())
+        qapp.installEventFilter(recorder)
+        late: list[int] = []
+        flips: list[int] = []  # 연도가 바뀐 걸음에 온 Paint 수
+        try:
+            width = view.width()
+            for direction in (-1, 1):
+                year_before = cards[0].dateLabel.text()
+                while cards[0].dateLabel.text() == year_before:
+                    width += direction
+                    assert 200 < width < 1200, "연도가 바뀌지 않았다"
+                    recorder.reset()
+                    _list_at(view, width)
+                    late.append(recorder.late)
+                flips.append(recorder.painted)
+        finally:
+            qapp.removeEventFilter(recorder)
+        assert cards[0].dateLabel.text() == YEAR_DATE
+        assert len(flips) == 2 and all(flips), "전제: 연도가 바뀐 걸음에 그리기가 있었다"
+        assert sum(late) == 0
+
+    def test_channel_rename_takes_the_year_at_the_long_name_width(self, qapp) -> None:
+        """채널명이 길게 바뀐 카드는 처음부터 긴 이름이던 목록이 연도를 뺀 폭에서 연도를 빼야 한다.
+
+        긴 채널명 · 「LCK」 목록이 연도를 뺀 폭 L. 「LCK」 카드 둘 목록을 L까지 좁혀도 연도가 남은 뒤(전제)
+        L+1에서 한 장을 긴 채널명으로 바꾸고 L로 좁힘 -> "10. 26."
+        """
+        reference, ref_cards = _list([_item(channel=LONG_CHANNEL), _item(channel="LCK")])
+        long_drop = _year_drop(reference, ref_cards[0])
+        view, cards = _list([_item(channel="LCK"), _item(channel="LCK")])
+        for width in range(view.width() - 1, long_drop - 1, -1):
+            _list_at(view, width)
+        assert cards[0].dateLabel.text() == YEAR_DATE, "전제: 짧은 채널명은 L에서도 연도와 들어간다"
+        _list_at(view, long_drop + 1)
+        _rename(view._model, cards[0].item)
+        _settle()
+        assert cards[0].dateLabel.text() == YEAR_DATE, "전제: 이름만 바뀌면 판정하지 않는다"
+        _list_at(view, long_drop)
+        assert cards[0].dateLabel.text() == "10. 26."
+
+    def test_list_first_shown_narrow_takes_the_year_away(self, qapp) -> None:
+        """숨은 채 카드를 받고 좁은 폭으로 처음 보인 목록은 보인 뒤 연도를 빼야 한다.
+
+        긴 채널명 · 「LCK」 목록이 연도를 뺀 폭 L. 같은 카드를 숨은 목록에 넣고 폭 L로 정한 뒤 처음 보임
+        -> 두 카드 다 "10. 26."
+        """
+        reference, ref_cards = _list([_item(channel=LONG_CHANNEL), _item(channel="LCK")])
+        long_drop = _year_drop(reference, ref_cards[0])
+        view = ContentListView()
+        model = ContentListModel()
+        view.setModel(model)
+        items = [_item(channel=LONG_CHANNEL), _item(channel="LCK")]
+        for item in items:
+            model.addItem(item)
+        view.resize(long_drop, 500)
+        view.hide()
+        _host(view)
+        _settle()
+        assert not view.isVisible(), "전제: 목록이 숨은 채다"
+        view.show()
+        _settle()
+        assert view.isVisible() and view.width() == long_drop
+        assert [view.widgetFor(item).dateLabel.text() for item in items] == ["10. 26."] * 2
+
+    @pytest.mark.parametrize(
+        ("prepare", "change", "moves_max"),
+        [row[1:] for row in ROW1_CHANGES],
+        ids=[row[0] for row in ROW1_CHANGES],
+    )
+    def test_row1_need_cache_follows_every_change(
+        self,
+        qapp,
+        prepare: Callable | None,
+        change: Callable,
+        moves_max: bool,
+    ) -> None:
+        """1줄 폭이나 보이는 카드가 바뀐 뒤 카드 · 목록이 든 1줄 폭이 다시 센 값과 같아야 한다.
+
+        카드 넷(「LCK」 대기 둘 · 「Streamer」 실패 · 긴 채널명 날짜 없음 대기), 목록 폭을 1px 바꿔 캐시를 채운 뒤
+        `ROW1_CHANGES`의 바꾸기 하나 -> 보이는 카드마다 `row1Need(True)` == 캐시 없이 잰 값,
+        목록이 든 가장 큰 값 == 캐시 없이 잰 가장 큰 값. 가장 큰 폭이 바뀌는 바꾸기는 그 값이 바뀐다
+        """
+        items = [
+            _item(channel="LCK"),
+            _item(channel="LCK"),
+            _item(state=DownloadState.FAILED, channel=MID_CHANNEL),
+            _item(channel=LONG_CHANNEL, created=""),
+        ]
+        sheet = qapp.styleSheet()
+        font = qapp.font()
+        try:
+            view, model, order = _ordered_list(items)
+            if prepare is not None:
+                prepare(qapp, view, model, order, items)
+                _settle()
+            _list_at(view, view.width() - 1)
+            cached = view._row1NeedMax()
+            assert cached == _fresh_need_max(view), "전제: 바꾸기 전 캐시가 맞다"
+            change(qapp, view, model, order, items)
+            _settle()
+            visible = [card for card in view._widgets.values() if card.isVisible()]
+            assert visible, "전제: 보이는 카드가 있다"
+            for card in visible:
+                assert card.row1Need(True) == card._measureRow1(True)
+            fresh = _fresh_need_max(view)
+            assert view._row1NeedMax() == fresh
+            assert (fresh != cached) == moves_max
+        finally:
+            qapp.setFont(font)
+            theme.set_color_scheme("dark")
+            qapp.setPalette(theme.build_palette())
+            qapp.setStyleSheet(sheet)
 
 
 class _PaintCounter(QObject):
