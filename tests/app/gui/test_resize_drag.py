@@ -27,6 +27,7 @@ from tests.app.gui.card_helpers import (
     enter,
     hold_style,
     hover_from_tests_only,
+    send_enter,
     snapshot_top_levels,
 )
 
@@ -299,14 +300,19 @@ class TestHoverWhileDragging:
     """끄는 동안 카드 hover를 끄고, 끝나면 포인터 밑 카드를 다시 맞춘다."""
 
     def test_card_entered_while_dragging_shows_no_hover_buttons(self, qapp) -> None:
-        """끌기 중 포인터가 카드에 들어와도 hover가 아니고 카드 버튼이 보이지 않아야 한다.
+        """끌기 중 포인터가 카드에 들어오면 이벤트 루프를 돌기 전에도 hover가 아니고 카드 버튼이 보이지 않아야 한다.
 
-        카드 40장 · 끌기 시작 · 첫 카드에 들어감 -> isHovered False, 보이는 카드 버튼 없음
+        카드 40장 · 끌기 시작 · 예약된 이벤트 처리 · 첫 카드에 들어감 -> 들어감 직후와 이벤트 처리 뒤 모두
+        isHovered False, 카드 버튼 숨음
         """
         win = _window()
         _begin(win)
+        QApplication.processEvents()
         card = _cards(win)[0]
-        enter(card)
+        send_enter(card)
+        assert not card.isHovered()
+        assert not card.hoverBox.isVisible()
+        QApplication.processEvents()
         assert not card.isHovered()
         assert not card.hoverBox.isVisible()
 
