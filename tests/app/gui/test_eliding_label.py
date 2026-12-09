@@ -6,11 +6,26 @@
 고정한다.
 """
 
+import pytest
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from app.widgets.eliding_label import ElidingLabel
 from tests.app.gui.window_resize import resize_synced
+
+
+@pytest.fixture
+def host(qapp) -> QWidget:
+    """보여 줄 라벨을 넣을 부모 위젯을 띄워 돌려준다.
+
+    라벨을 부모 없이 띄우면 최상위 창이 되고, 창 시스템이 최상위 창의 최소 폭을 정할 수 있다 — Windows에서
+    요청 폭 115인 라벨이 폭 120이 됐다 (#784). 부모 안의 자식 라벨은 창 시스템을 거치지 않아 요청한 폭 그대로다.
+    파괴는 전역 정리 픽스처(`_destroy_top_level_widgets`)가 한다.
+    """
+    widget = QWidget()
+    widget.resize(400, 200)
+    widget.show()
+    return widget
 
 
 class TestSizePolicy:
@@ -67,7 +82,7 @@ class TestElision:
         rendered = ElidingLabel.__mro__[1].text(label)
         assert rendered == full
 
-    def test_resize_recomputes_elision(self, qapp) -> None:
+    def test_resize_recomputes_elision(self, host) -> None:
         """폭이 바뀌면 다시 잘려야 한다 — 창 크기 변경 시나리오.
 
         show() 없이 top-level 위젯에 resize()만 연달아 호출하면 Qt가
@@ -76,7 +91,7 @@ class TestElision:
         보여준 상태에서 검증한다(실제 앱에서 이 경로로 동작함을 스크린샷으로
         이미 확인함).
         """
-        label = ElidingLabel()
+        label = ElidingLabel(host)
         label.show()
         full = "This is a moderately long piece of text for resize testing"
         label.setText(full)
@@ -135,8 +150,8 @@ class TestTipWhenElided:
 
     TEXT = "This is a value that is long enough to need eliding at a narrow width"
 
-    def _label(self, width: int) -> ElidingLabel:
-        label = ElidingLabel(tip_when_elided=True)
+    def _label(self, host: QWidget, width: int) -> ElidingLabel:
+        label = ElidingLabel(host, tip_when_elided=True)
         label.setText(self.TEXT)
         self._resize(label, width)
         return label
@@ -153,46 +168,46 @@ class TestTipWhenElided:
         label.show()
         QApplication.processEvents()
 
-    def test_fitting_text_has_no_tooltip(self, qapp) -> None:
+    def test_fitting_text_has_no_tooltip(self, host) -> None:
         """글이 다 들어가는 폭이면 툴팁이 비어야 한다.
 
         폭 = 글 폭 + 40 -> 잘리지 않음, 툴팁 ""
         """
-        label = ElidingLabel(tip_when_elided=True)
+        label = ElidingLabel(host, tip_when_elided=True)
         label.setText(self.TEXT)
         self._resize(label, self._wide(label))
         assert not label.isElided()
         assert label.toolTip() == ""
 
     def test_elided_text_gets_the_full_text_as_tooltip_and_loses_it_when_widened(
-        self, qapp
+        self, host
     ) -> None:
         """잘린 폭이면 툴팁이 전체 글이고, 다시 넓혀 다 들어가면 툴팁이 비어야 한다.
 
         폭 60 -> 툴팁 = 전체 글, 폭 = 글 폭 + 40 -> 툴팁 ""
         """
-        label = self._label(60)
+        label = self._label(host, 60)
         assert label.isElided() and label.toolTip() == self.TEXT
         self._resize(label, self._wide(label))
         assert label.toolTip() == ""
 
-    def test_detail_tip_is_kept_whether_or_not_the_text_is_elided(self, qapp) -> None:
+    def test_detail_tip_is_kept_whether_or_not_the_text_is_elided(self, host) -> None:
         """정한 툴팁(setDetailTip)은 잘림과 무관하게 남아야 한다.
 
         setDetailTip("자세히") · 폭 60 / 넓은 폭 -> 툴팁 둘 다 "자세히"
         """
-        label = self._label(60)
+        label = self._label(host, 60)
         label.setDetailTip("자세히")
         assert label.toolTip() == "자세히"
         self._resize(label, self._wide(label))
         assert label.toolTip() == "자세히"
 
-    def test_default_label_keeps_the_full_text_tooltip(self, qapp) -> None:
+    def test_default_label_keeps_the_full_text_tooltip(self, host) -> None:
         """옵션 없는 라벨은 다 들어가도 전체 글을 툴팁으로 달아야 한다(기존 동작).
 
         tip_when_elided 없음 · 넓은 폭 -> 툴팁 = 전체 글
         """
-        label = ElidingLabel()
+        label = ElidingLabel(host)
         label.setText(self.TEXT)
         self._resize(label, self._wide(label))
         assert label.toolTip() == self.TEXT
@@ -203,23 +218,23 @@ class TestWithoutTip:
 
     TEXT = TestTipWhenElided.TEXT
 
-    def test_elided_label_without_tip_has_no_tooltip(self, qapp) -> None:
+    def test_elided_label_without_tip_has_no_tooltip(self, host) -> None:
         """with_tip=False 라벨은 잘려도 툴팁이 없어야 한다.
 
         with_tip=False · 폭 60 -> 잘림, 툴팁 ""
         """
-        label = ElidingLabel(with_tip=False)
+        label = ElidingLabel(host, with_tip=False)
         label.setText(self.TEXT)
         TestTipWhenElided._resize(label, 60)
         assert label.isElided()
         assert label.toolTip() == ""
 
-    def test_label_without_tip_ignores_the_detail_tip(self, qapp) -> None:
+    def test_label_without_tip_ignores_the_detail_tip(self, host) -> None:
         """with_tip=False · tip_when_elided=True 라벨은 정한 툴팁(setDetailTip)도 달지 않아야 한다.
 
         setDetailTip("자세히") · 폭 60 -> 툴팁 ""
         """
-        label = ElidingLabel(tip_when_elided=True, with_tip=False)
+        label = ElidingLabel(host, tip_when_elided=True, with_tip=False)
         label.setText(self.TEXT)
         TestTipWhenElided._resize(label, 60)
         label.setDetailTip("자세히")
@@ -232,8 +247,8 @@ class TestMaxLines:
     FIT = 10  # 한 줄에 드는 "W" 수 — 폭을 이 글자 수 + 반 글자로 잡는다
 
     @staticmethod
-    def _label(text: str, max_lines: int = 3) -> ElidingLabel:
-        label = ElidingLabel(tip_when_elided=True, max_lines=max_lines)
+    def _label(host: QWidget, text: str, max_lines: int = 3) -> ElidingLabel:
+        label = ElidingLabel(host, tip_when_elided=True, max_lines=max_lines)
         label.setText(text)
         label.ensurePolished()
         return label
@@ -273,24 +288,24 @@ class TestMaxLines:
         need = metrics.boundingRect(QRect(0, 0, 100000, 100000), flags, QLabel.text(label)).height()
         assert need <= height < need + metrics.lineSpacing(), (height, need)
 
-    def test_short_text_stays_on_one_line(self, qapp) -> None:
+    def test_short_text_stays_on_one_line(self, host) -> None:
         """폭에 드는 글이면 한 줄 · 잘리지 않음 · 툴팁 없음 · 높이 한 줄이어야 한다.
 
         max_lines=3 · "W" × 5 · 폭 W 10.5개 -> 줄 ["WWWWW"], 높이 한 줄
         """
-        label = self._label("W" * 5)
+        label = self._label(host, "W" * 5)
         width = self._width(label)
         assert self._show(label, width) == ["W" * 5]
         assert not label.isElided() and label.toolTip() == ""
         self._assert_fits(label, label.heightForWidth(width))
         self._assert_fits(label, label.sizeHint().height())
 
-    def test_text_without_spaces_wraps_by_character(self, qapp) -> None:
+    def test_text_without_spaces_wraps_by_character(self, host) -> None:
         """띄어쓰기 없는 긴 글이면 글자 단위로 나뉘어 전부 보이고 잘리지 않아야 한다.
 
         max_lines=3 · "W" × 25 · 폭 W 10.5개 -> 줄 [W × 10, W × 10, W × 5], 툴팁 없음, 높이 세 줄
         """
-        label = self._label("W" * 25)
+        label = self._label(host, "W" * 25)
         width = self._width(label)
         lines = self._show(label, width)
         values = self._wrap_values(label, width)
@@ -300,12 +315,12 @@ class TestMaxLines:
         self._assert_fits(label, label.heightForWidth(width))
         self._assert_fits(label, label.minimumSizeHint().height())
 
-    def test_text_with_spaces_wraps_at_the_space(self, qapp) -> None:
+    def test_text_with_spaces_wraps_at_the_space(self, host) -> None:
         """띄어쓰기가 있는 글이면 낱말 가운데가 아니라 띄어쓰기에서 나뉘어야 한다.
 
         max_lines=3 · "WWW WWWWWWWW" · 폭 W 10.5개 -> 줄 ["WWW", "WWWWWWWW"](첫 줄 끝 띄어쓰기 무시), 잘리지 않음
         """
-        label = self._label("WWW " + "W" * 8)
+        label = self._label(host, "WWW " + "W" * 8)
         width = self._width(label)
         lines = self._show(label, width)
         values = self._wrap_values(label, width)
@@ -313,24 +328,24 @@ class TestMaxLines:
         assert [line.rstrip() for line in lines] == ["WWW", "W" * 8], values
         assert not label.isElided()
 
-    def test_text_with_emoji_splits_lines_at_the_right_characters(self, qapp) -> None:
+    def test_text_with_emoji_splits_lines_at_the_right_characters(self, host) -> None:
         """이모지가 든 글을 여러 줄로 나누면 줄마다 제 글자만 들어야 한다.
 
         max_lines=3 · "WWW😀 " + "W" × 8 · 폭 W 10.5개 -> 줄 ["WWW😀", "WWWWWWWW"](첫 줄 끝 띄어쓰기 무시), 잘리지 않음
         """
-        label = self._label("WWW😀 " + "W" * 8)
+        label = self._label(host, "WWW😀 " + "W" * 8)
         lines = self._show(label, self._width(label))
         assert [line.rstrip() for line in lines] == ["WWW😀", "W" * 8]
         assert not label.isElided()
 
-    def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, qapp) -> None:
+    def test_text_over_the_line_limit_elides_the_end_of_the_last_line(self, host) -> None:
         """최대 줄 수를 넘는 글이면 마지막 줄 끝이 말줄임이고 툴팁이 전체 글이어야 한다.
 
         max_lines=3 · "AB" × 30 · 폭 W 10.5개 -> 세 줄, 앞 두 줄 + 셋째 줄 「…」 앞 = 글의 앞부분,
         셋째 줄 끝 「…」, 잘림, 툴팁 = 전체 글, 높이 세 줄
         """
         text = "AB" * 30
-        label = self._label(text)
+        label = self._label(host, text)
         width = self._width(label)
         lines = self._show(label, width)
         assert len(lines) == 3
@@ -339,12 +354,12 @@ class TestMaxLines:
         assert label.isElided() and label.toolTip() == text
         self._assert_fits(label, label.heightForWidth(width))
 
-    def test_line_count_follows_the_width(self, qapp) -> None:
+    def test_line_count_follows_the_width(self, host) -> None:
         """폭을 줄이고 넓히면 보이는 줄 수와 바라는 높이가 따라 바뀌어야 한다.
 
         max_lines=3 · "W" × 20 · 폭 W 20.5개 -> 한 줄, W 10.5개 -> 두 줄, 다시 W 20.5개 -> 한 줄
         """
-        label = self._label("W" * 20)
+        label = self._label(host, "W" * 20)
         wide, narrow = self._width(label, 20), self._width(label)
         assert len(self._show(label, wide)) == 1
         self._assert_fits(label, label.sizeHint().height())
@@ -353,12 +368,12 @@ class TestMaxLines:
         assert len(self._show(label, wide)) == 1
         self._assert_fits(label, label.sizeHint().height())
 
-    def test_new_text_redoes_the_lines_and_the_tooltip(self, qapp) -> None:
+    def test_new_text_redoes_the_lines_and_the_tooltip(self, host) -> None:
         """글을 바꾸면 줄 수 · 잘림 · 툴팁이 새 글로 다시 맞춰져야 한다.
 
         max_lines=3 · 폭 W 10.5개 · "W" × 50(잘림) -> "W" × 3 -> 한 줄, 잘리지 않음, 툴팁 ""
         """
-        label = self._label("W" * 50)
+        label = self._label(host, "W" * 50)
         width = self._width(label)
         self._show(label, width)
         assert label.isElided(), "전제 — 잘림"
@@ -368,12 +383,12 @@ class TestMaxLines:
         assert not label.isElided() and label.toolTip() == ""
         self._assert_fits(label, label.sizeHint().height())
 
-    def test_bigger_font_redoes_the_lines_at_the_same_width(self, qapp) -> None:
+    def test_bigger_font_redoes_the_lines_at_the_same_width(self, host) -> None:
         """폭은 그대로 글꼴만 커지면 줄 수와 바라는 높이가 새 글꼴로 다시 맞춰져야 한다.
 
         max_lines=3 · "W" × 20 · 폭 W 20.5개(한 줄) -> 글꼴 크기 × 2 -> 두 줄 이상, 높이 = 새 글꼴로 그 줄들을 그리는 높이
         """
-        label = self._label("W" * 20)
+        label = self._label(host, "W" * 20)
         assert len(self._show(label, self._width(label, 20))) == 1, "전제 — 한 줄"
         font = label.font()
         font.setPixelSize(2 * label.fontMetrics().height())
@@ -383,12 +398,12 @@ class TestMaxLines:
         assert len(lines) >= 2
         self._assert_fits(label, label.sizeHint().height())
 
-    def test_korean_lines_are_not_cut(self, qapp) -> None:
+    def test_korean_lines_are_not_cut(self, host) -> None:
         """한글 여러 줄이면 바라는 높이가 그 줄들을 다 그릴 만큼이어야 한다.
 
         max_lines=3 · "가나다라마바사" × 6 · 폭 "가나다라마바사" 1.5개 -> 세 줄, 높이 ≥ 그리는 데 드는 높이(대체 글꼴 줄 높이)
         """
-        label = self._label("가나다라마바사" * 6)
+        label = self._label(host, "가나다라마바사" * 6)
         metrics = label.fontMetrics()
         width = metrics.horizontalAdvance("가나다라마바사" * 3) // 2
         lines = self._show(label, width)
@@ -396,12 +411,12 @@ class TestMaxLines:
         self._assert_fits(label, label.sizeHint().height())
         self._assert_fits(label, label.heightForWidth(width))
 
-    def test_one_line_label_does_not_wrap(self, qapp) -> None:
+    def test_one_line_label_does_not_wrap(self, host) -> None:
         """기본(max_lines=1) 라벨이면 넘치는 글이 줄 바꿈 없이 한 줄 말줄임이어야 한다.
 
         "W" × 25 · 폭 W 10.5개 -> 보이는 글에 줄 바꿈 없음 · 「…」 포함, 높이가 폭을 따르지 않음
         """
-        label = self._label("W" * 25, max_lines=1)
+        label = self._label(host, "W" * 25, max_lines=1)
         lines = self._show(label, self._width(label))
         assert len(lines) == 1 and "…" in lines[0]
         assert not label.hasHeightForWidth()
