@@ -18,6 +18,7 @@ from app.widgets.view import ContentListView
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import shown
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
@@ -515,7 +516,7 @@ class TestNoHorizontalOverflow:
         while not widget.directoryLabel.isVisible():
             width += 8
             assert width <= 2000, "저장 위치 이름이 어떤 폭에서도 보이지 않는다"
-            v.resize(width, 400)
+            resize_synced(v, width, 400)
             for _ in range(4):
                 qapp.processEvents()
         assert shown(widget.directoryLabel) == full_path, f"{width}px에서 저장 위치 이름이 잘렸다"

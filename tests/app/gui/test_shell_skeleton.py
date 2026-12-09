@@ -34,6 +34,7 @@ from tests.app.gui.card_helpers import (
 )
 from tests.support.portable_run import pose_as_release_build, set_portable
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
@@ -127,7 +128,7 @@ def _in_window(win, w) -> QRect:
 
 def _at_size(win: VodDownloader, width: int, height: int) -> None:
     """창을 그 크기로 놓고 실제 크기가 요청과 같은지 단언한다 — resize()는 요청이지 결과가 아니다."""
-    win.resize(width, height)
+    resize_synced(win, width, height)
     win.show()
     QApplication.processEvents()
     QApplication.processEvents()

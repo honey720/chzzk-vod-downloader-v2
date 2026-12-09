@@ -327,6 +327,51 @@ def test_cut_stage_line_adds_the_paused_time_only_when_there_was_a_pause(
     assert lines[1].endswith("Cut 1/1 stages - audio: 2.00s, mux: 0.30s = 2.30s")
 
 
+def test_section_frames_line_shows_the_requested_times_the_chosen_frames_and_the_count(
+    tmp_path, monkeypatch
+) -> None:
+    """구간 프레임 줄은 명목 시각 · 고른 첫 · 끝 프레임의 PTS · 계획 프레임 수를 적어야 한다.
+
+    구간 2/3, 요청 3540~3600초, 첫 프레임 3540.0038541666668초, 끝 프레임 3600.0038541666668초,
+    프레임 3601개
+    -> "Section 2/3 frames - requested 00:59:00.000 ~ 01:00:00.000, first frame 3540.003854s,
+       last frame 3600.003854s, 3601 frames planned"
+    """
+    logger = _make_logger(tmp_path, monkeypatch)
+    logger.log_section_frames(2, 3, 3540.0, 3600.0, 3540.0038541666668, 3600.0038541666668, 3601)
+    log_file = Path(logger.log_file)
+    logger.save_and_close()
+
+    assert (
+        "Section 2/3 frames - requested 00:59:00.000 ~ 01:00:00.000, first frame 3540.003854s,"
+        " last frame 3600.003854s, 3601 frames planned"
+    ) in log_file.read_text(encoding="utf-8")
+
+
+def test_section_frames_line_says_the_count_is_unknown_when_it_is_not_given(
+    tmp_path, monkeypatch
+) -> None:
+    """구간 프레임 줄은 프레임 수를 받지 않으면 모른다고 적어야 한다.
+
+    구간 1/1, 요청 1.5~2.25초, 첫 프레임 1.5초, 끝 프레임 2.25초, 프레임 수 None
+    -> "Section 1/1 frames - requested 00:00:01.500 ~ 00:00:02.250, first frame 1.500000s,
+       last frame 2.250000s, frame count unknown"로 끝나는 줄
+    """
+    logger = _make_logger(tmp_path, monkeypatch)
+    logger.log_section_frames(1, 1, 1.5, 2.25, 1.5, 2.25, None)
+    log_file = Path(logger.log_file)
+    logger.save_and_close()
+
+    lines = [
+        line for line in log_file.read_text(encoding="utf-8").splitlines() if "Section" in line
+    ]
+    assert len(lines) == 1
+    assert lines[0].endswith(
+        "Section 1/1 frames - requested 00:00:01.500 ~ 00:00:02.250, first frame 1.500000s,"
+        " last frame 2.250000s, frame count unknown"
+    )
+
+
 def test_stopped_line_names_the_phase(tmp_path, monkeypatch) -> None:
     """중단 줄은 어느 단계에서 중단됐는지 적어야 한다 (#309).
 

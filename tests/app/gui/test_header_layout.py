@@ -26,6 +26,7 @@ from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import hold_style
+from tests.app.gui.window_resize import resize_synced
 
 #: 창 최소폭 / 조금 넓게 / 아주 넓게 — `_at_width`가 창 최소폭에서 유도한다.
 WIDTHS = ("min", "mid", "wide")
@@ -85,7 +86,7 @@ def _at_width(win, width) -> None:
     """
     if isinstance(width, str):
         width = _resolve_width(win, width)
-    win.resize(width, 700)
+    resize_synced(win, width, 700)
     win.show()
     QApplication.processEvents()
     assert win.width() == width, (

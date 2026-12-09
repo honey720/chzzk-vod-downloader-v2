@@ -36,6 +36,7 @@ from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import hold_style, hover_from_tests_only, unfold
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
@@ -285,8 +286,7 @@ class TestSlotColumn:
         widget.item.stateMessage = "Segments look corrupted · download again\nPostprocessing failed because segments were corrupted."
         widget.setData(widget.item, 0)
         # 사유 뒤(조치 안내)는 좁으면 접힌다(#554) — 대체 글꼴에서도 다 들어가는 폭에서 잰다
-        widget.resize(2400, widget.height())
-        QApplication.processEvents()
+        resize_synced(widget, 2400, widget.height())
         assert widget.statusLabel.text() == "Segments look corrupted · download again"
         assert widget.statusLabel.toolTip() == widget.item.stateMessage
 
@@ -373,8 +373,7 @@ class TestSlotColumn:
         )
         widget.item.stateMessage = reason
         widget.setData(widget.item, 0)
-        widget.resize(640, widget.sizeHint().height())
-        QApplication.processEvents()
+        resize_synced(widget, 640, widget.sizeHint().height())
         assert QLabel.text(widget.statusLabel) != widget.statusLabel.text(), (
             "이 폭에서 안 잘렸다 — 전제 확인"
         )
@@ -584,8 +583,7 @@ class TestHeightIsInvariantAcrossFiveStates:
             widget.item.downloadState = state
             widget.item.download_progress = PROGRESS.get(state, 0)
             widget.setData(widget.item, 0)
-            widget.resize(900, widget.sizeHint().height())
-            QApplication.processEvents()
+            resize_synced(widget, 900, widget.sizeHint().height())
             heights[state.name] = widget.height()
         assert len(set(heights.values())) == 1, (
             f"한 카드가 상태를 옮겨갈 때 높이가 변한다: {heights}"
