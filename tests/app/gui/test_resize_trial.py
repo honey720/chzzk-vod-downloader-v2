@@ -357,3 +357,21 @@ class TestTrace:
         system_resize(window, window.width() - 40)
         trial.flushTrace()
         assert os.listdir(tmp_path) == []
+
+    def test_failed_write_keeps_rows_for_next_flush(self, qapp, tmp_path) -> None:
+        """기록 파일을 쓰지 못하면 예외 없이 줄을 남기고, 다음 flushTrace가 그 줄을 써야 한다.
+
+        로그 폴더 자리에 파일 -> flushTrace 예외 없음 · 줄 1개 남음 -> 파일 지움 · flushTrace -> 파일 1줄 · 남은 줄 0개
+        """
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        window = _window()
+        trial = ResizeTrial(window, TrialSwitches(trace=True), str(blocker / "logs"), native=False)
+        system_resize(window, window.width() - 40)
+        trial.flushTrace()
+        assert len(trial.traceRows()) == 1
+        blocker.unlink()
+        trial.flushTrace()
+        assert trial.traceRows() == []
+        with open(trial.tracePath(), encoding="utf-8") as f:
+            assert len(f.readlines()) == 1

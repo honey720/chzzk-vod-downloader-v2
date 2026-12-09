@@ -298,20 +298,29 @@ class ResizeTrial(QObject):
         """모아 둔 기록 줄을 파일에 잇는다 — 끌기가 끝날 때(`WM_EXITSIZEMOVE`) · 창이 사라질 때 부른다.
 
         Windows가 아니면 끌기 끝을 모르므로 테스트 · 창이 사라질 때만 쓴다. 다시 불러도 된다.
+        쓰지 못하면 경고만 남기고 줄을 그대로 둔다 — 다음 호출이 다시 쓴다. 예외를 내지 않는다(창 메시지 필터 안에서 불린다).
         """
         if not self._switches.trace:
             return
         self._closeRow()
-        rows, self._rows = self._rows, []
-        if not rows:
+        if not self._rows:
             return
         if self._trace_path is None:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             self._trace_path = os.path.join(self._log_dir, f"{TRACE_FILE_PREFIX}{stamp}.jsonl")
-        os.makedirs(self._log_dir, exist_ok=True)
-        with open(self._trace_path, "a", encoding="utf-8") as f:
-            for row in rows:
-                f.write(json.dumps({**row, "switches": asdict(self._switches)}) + "\n")
+        switches = asdict(self._switches)
+        # 한 번에 쓴다 — 몇 줄만 쓰고 실패해 다음 호출에서 같은 줄이 겹치는 일을 줄인다
+        text = "".join(json.dumps({**row, "switches": switches}) + "\n" for row in self._rows)
+        try:
+            os.makedirs(self._log_dir, exist_ok=True)
+            with open(self._trace_path, "a", encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            logger.warning(
+                "resize trace write failed — rows kept for the next flush", exc_info=True
+            )
+            return
+        rows, self._rows = self._rows, []
         footer = [r["footer_paint_ms"] for r in rows if "footer_paint_ms" in r]
         logger.info(
             "resize trace: %d sizes, footer paint median %s ms",
@@ -345,9 +354,6 @@ def _remove_filter(native_filter: QAbstractNativeEventFilter) -> None:
 
 
 def _flush_quietly(trial: ResizeTrial) -> None:
-    """창이 사라질 때 남은 기록을 쓴다 — 쓰지 못해도 창 닫기를 막지 않는다."""
-    try:
-        if shiboken6.isValid(trial):
-            trial.flushTrace()
-    except OSError:
-        logger.warning("resize trace write failed", exc_info=True)
+    """창이 사라질 때 남은 기록을 쓴다 — 이미 정리된 객체면 아무것도 하지 않는다."""
+    if shiboken6.isValid(trial):
+        trial.flushTrace()
