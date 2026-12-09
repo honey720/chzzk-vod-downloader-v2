@@ -43,6 +43,7 @@ from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 #: "넓은 창" = 창 최소폭 + 이만큼 — 절대 px 대신 창 최소폭에서 유도한다.
 WIDE_EXTRA = 800
@@ -125,7 +126,7 @@ def _window(cards: int = 0) -> VodDownloader:
 
 def _at_width(win: VodDownloader, width: int) -> None:
     """창을 `width`로 놓고 실제 폭이 요청과 같은지 단언한다 — resize()는 요청이지 결과가 아니다."""
-    win.resize(width, 700)
+    resize_synced(win, width, 700)
     win.show()
     QApplication.processEvents()
     QApplication.processEvents()
@@ -145,7 +146,7 @@ def _os_min_width(win: VodDownloader) -> int:
     assert handle is not None, "전제: 표시된 창이어야 창 핸들 폭을 잴 수 있다"
     readings: list[int] = []
     for _ in range(4):
-        win.resize(1, win.height())
+        resize_synced(win, 1, win.height())
         QApplication.processEvents()
         QApplication.processEvents()
         readings.append(handle.geometry().width())

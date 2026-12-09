@@ -47,6 +47,7 @@ from tests.app.gui.section_input import leave_time, type_clock, type_frame, type
 from tests.app.gui.section_reorder import alt_move, drag_handle
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, shown, snapshot_top_levels
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 HOUR = 3600.0  # 대역이 돌려주는 영상 길이(초) — 60fps · 30fps 모두에서 프레임 경계다
 
@@ -3365,7 +3366,7 @@ def test_rows_keep_their_place_when_the_scroll_bar_appears_and_disappears(
     item = _make_item(str(tmp_path))
     win = open_window(tmp_path, item)
     dialog = open_editor(qtbot, win, item)
-    dialog.resize(560, 420)
+    resize_synced(dialog, 560, 420)
     _pump()
     bar = dialog.scrollArea.verticalScrollBar()
     assert not bar.isVisible(), "전제: 행 하나는 스크롤 없이 보인다"
@@ -3467,7 +3468,7 @@ def test_a_message_too_long_for_the_row_is_elided_on_one_line(qtbot, tmp_path, b
     item = _make_item(str(tmp_path))
     win = open_window(tmp_path, item)
     dialog = open_editor(qtbot, win, item)
-    dialog.resize(dialog.minimumSizeHint().width(), 300)
+    resize_synced(dialog, dialog.minimumSizeHint().width(), 300)
     _pump()
     row = dialog._rows[0]
     plain = row.height()
@@ -4220,11 +4221,11 @@ def test_rows_fit_inside_the_dialog_at_its_narrowest(qtbot, tmp_path, basis, row
         line.minimumSize().width() for line in lines if line.widget() is not dialog.scrollArea
     )
     assert others < dialog._rows[0].minimumSizeHint().width(), "전제: 다른 줄이 행보다 좁다"
-    dialog.resize(1200, 300)
+    resize_synced(dialog, 1200, 300)
     _pump()
     wide = [row.deleteButton.width() for row in dialog._rows]
 
-    dialog.resize(1, 300)
+    resize_synced(dialog, 1, 300)
     _pump()
 
     viewport = dialog.scrollArea.viewport()
@@ -4244,7 +4245,7 @@ def _set_notice_width(dialog, target: int) -> None:
     실제 폭을 확인한다(창의 최소 폭에 걸리면 이 폭에서는 아무것도 재지 않는다).
     """
     label = dialog.totalLabel
-    dialog.resize(dialog.width() - (label.width() - target), 300)
+    resize_synced(dialog, dialog.width() - (label.width() - target), 300)
     _pump()
     assert label.width() == target, (
         f"알림 라벨 {label.width()}px — 요청 {target}px "
@@ -4623,7 +4624,7 @@ def test_dialog_at_its_narrowest_keeps_the_sum_and_both_buttons_inside(
     dialog = open_editor(qtbot, win, item)
     set_rows(dialog, [("00:10:00:00", "00:20:00:00")])
 
-    dialog.resize(1, 300)
+    resize_synced(dialog, 1, 300)
     _pump()
 
     label = dialog.sumLabel

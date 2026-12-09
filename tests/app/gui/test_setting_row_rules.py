@@ -32,6 +32,7 @@ import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style
 from tests.support.settings_db import write_settings
+from tests.app.gui.window_resize import resize_synced
 
 CONTROL = 32  # 컨트롤 높이(px) — 오너 결정(#673)
 PAD = 8  # 행 위아래 여백(px)
@@ -128,7 +129,7 @@ def opened(
         qtbot.addWidget(dialog, before_close_func=lambda widget: widget.hide())
         dialog.show()
         qtbot.waitExposed(dialog)
-        dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.sizeHint().height())
+        resize_synced(dialog, dialog.minimumSizeHint().width() + extra, dialog.sizeHint().height())
         _pump()
         assert dialog.width() == dialog.minimumSizeHint().width() + extra, "전제: 요청한 폭"
         return dialog
@@ -140,7 +141,7 @@ def _resize_past_the_cap(dialog: SettingDialog) -> None:
     """창을 최소폭 + `WIDE`(창 최대 폭보다 넓게) · 다 보이는 높이로 요청한다."""
     hint = dialog.minimumSizeHint()
     assert hint.width() + WIDE > WINDOW_CAP, f"전제 — 요청 폭 {hint.width() + WIDE} > {WINDOW_CAP}"
-    dialog.resize(hint.width() + WIDE, dialog.sizeHint().height())
+    resize_synced(dialog, hint.width() + WIDE, dialog.sizeHint().height())
     _pump()
 
 
@@ -1000,10 +1001,10 @@ def test_height_still_grows_under_the_width_cap(
     taller = least.height() + TALLER
     room = dialog.screen().availableGeometry().height()
     assert taller < room, f"전제 — 요청 높이 {taller} < 화면 높이 {room}"
-    dialog.resize(least)
+    resize_synced(dialog, least)
     _pump()
     assert dialog.height() == least.height(), "전제 — 최소 높이"
-    dialog.resize(least.width() + WIDE, taller)
+    resize_synced(dialog, least.width() + WIDE, taller)
     _pump()
     assert (dialog.width(), dialog.height()) == (WINDOW_CAP, taller)
     assert dialog.maximumHeight() == UNLIMITED

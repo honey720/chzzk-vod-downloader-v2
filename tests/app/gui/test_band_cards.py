@@ -20,6 +20,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.window_resize import resize_synced
 
 OUTER = 12  # 창 바깥 좌우 여백 = 행 안쪽 좌우 여백(px) — 지시 값
 ROW = 80  # 행 높이(px) — 지시 값
@@ -84,7 +85,7 @@ def window(qapp: QApplication) -> Callable[..., VodDownloader]:
             if state in (DownloadState.RUNNING, DownloadState.PAUSED):
                 item.download_progress = 50
             win.contentManager.model.addItem(item)
-        win.resize(900, 600)
+        resize_synced(win, 900, 600)
         _pump()
         return win
 
@@ -168,7 +169,7 @@ class TestBandRows:
         가로 스크롤 없음
         """
         win = window(*[DownloadState.RUNNING] * cards)
-        win.resize(win.minimumWidth(), 600)
+        resize_synced(win, win.minimumWidth(), 600)
         _pump()
         assert win.width() == win.minimumWidth(), "전제: 창이 최소폭이다"
         bar = win.listView.overlayScrollBar()
@@ -651,7 +652,7 @@ class TestDropFields:
         """
         win = window(DownloadState.WAITING)
         target = win.minimumWidth() + (900 if width == "wide" else 0)
-        win.resize(target, 600)
+        resize_synced(win, target, 600)
         _pump()
         assert win.width() == target, "전제: 요청한 폭이다"
         combo = win.statusFilter
@@ -2012,7 +2013,7 @@ def _chosen_control(win: VodDownloader, name: str) -> QWidget:
     """켠 선택 버튼 — 넓은 폭으로 놓고 포인터를 창 왼쪽 위로 옮긴다."""
     from PySide6.QtTest import QTest
 
-    win.resize(win.minimumWidth() + 900, 600)
+    resize_synced(win, win.minimumWidth() + 900, 600)
     QTest.mouseMove(win.windowHandle(), QPoint(1, 1))
     _pump()
     assert name == "selectButton", name
@@ -2161,7 +2162,7 @@ def _tab_pair(win: VodDownloader, case: str) -> tuple[QWidget, QWidget, bool]:
     """Tab 키를 받을 앞 위젯 · 초점이 갈 위젯 · Shift+Tab 여부 — 넓은 폭으로 놓고 포인터는 밖에 둔다."""
     from PySide6.QtTest import QTest
 
-    win.resize(win.minimumWidth() + 900, 600)
+    resize_synced(win, win.minimumWidth() + 900, 600)
     QTest.mouseMove(win.windowHandle(), QPoint(1, 1))
     _pump()
     before_name, target_name, back = TAB_CASES[case]

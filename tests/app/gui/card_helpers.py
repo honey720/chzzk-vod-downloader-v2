@@ -21,6 +21,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
 from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
+from tests.app.gui.window_resize import resize_synced
 
 
 def resize_to(widget: QWidget, width: int) -> None:
@@ -29,7 +30,7 @@ def resize_to(widget: QWidget, width: int) -> None:
     높이는 자연값(sizeHint)을 쓴다 — 임의 고정 높이를 주면 세로 여분이 행 사이로
     분배돼 실제 목록과 다른 조건에서 재게 된다.
     """
-    widget.resize(width, widget.sizeHint().height())
+    resize_synced(widget, width, widget.sizeHint().height())
     widget.show()
     QApplication.processEvents()
     if widget.width() != width:
@@ -37,7 +38,7 @@ def resize_to(widget: QWidget, width: int) -> None:
         # (경로가 텍스트→아이콘으로 바뀌면 몇 px 내려간다). 첫 resize는 옛 최소폭에
         # 걸리고 모드가 바뀐 뒤에야 새 값이 적용된다 — 실제 창 드래그도 두 단계로
         # 진행되므로 한 번 더 시도한다. 그래도 다르면 진짜 클램프다.
-        widget.resize(width, widget.sizeHint().height())
+        resize_synced(widget, width, widget.sizeHint().height())
         QApplication.processEvents()
     assert widget.width() == width, (
         f"요청 폭 {width}px인데 실제 {widget.width()}px — 최소폭({widget.minimumSizeHint().width()}px)에 "

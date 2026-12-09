@@ -63,6 +63,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     press_ok,
     set_rows,
 )
+from tests.app.gui.window_resize import resize_synced
 
 A = ("00:10:00:00", "00:20:00:00")  # 10분 ~ 20분
 B = ("00:30:00:00", "00:31:00:00")  # 30분 ~ 31분
@@ -318,7 +319,7 @@ def test_dragging_near_the_list_edges_scrolls_the_list(qtbot, tmp_path, basis) -
     -> 스크롤 값이 0에서 늘어난다. 이어 목록 위 끝에 둠 -> 스크롤 값이 줄어든다
     """
     dialog = _editor(qtbot, tmp_path, basis, [("", "")] * 10)
-    dialog.resize(dialog.width(), 300)
+    resize_synced(dialog, dialog.width(), 300)
     _pump()
     bar = dialog.scrollArea.verticalScrollBar()
     assert bar.maximum() > 0 and bar.value() == 0, "전제: 목록이 넘치고 맨 위다"
@@ -652,7 +653,7 @@ def test_rows_fit_inside_the_list_at_the_narrowest_window(qtbot, tmp_path, basis
        길이 글("00:10:00:00" · "00:01:00:00")의 폭 >= 그 글자 폭(잘리지 않음)
     """
     dialog = _editor(qtbot, tmp_path, basis, [A, B])
-    dialog.resize(1, 400)
+    resize_synced(dialog, 1, 400)
     _pump()
     viewport = dialog.scrollArea.viewport()
 
@@ -691,7 +692,7 @@ LOW = 300  # 창 높이(px) — 행 8개가 목록에 다 들어가지 않는 �
 def _low_editor(qtbot, tmp_path, basis) -> SectionEditDialog:  # noqa: F811
     """행 8개(EIGHT)의 구간 창을 낮은 창(LOW)으로 연다 — 목록이 넘쳐 스크롤된다."""
     dialog = _editor(qtbot, tmp_path, basis, EIGHT)
-    dialog.resize(dialog.width(), LOW)
+    resize_synced(dialog, dialog.width(), LOW)
     _pump()
     assert dialog.scrollArea.verticalScrollBar().maximum() > 0, "전제: 목록이 넘친다"
     return dialog
@@ -1478,11 +1479,11 @@ def test_the_hint_is_fully_shown_at_the_first_and_the_narrowest_width(
     try:
         dialog = _editor(qtbot, tmp_path, basis, [A])
         text = HINT_KO if language == "ko" else HINT_EN
-        dialog.resize(560, 420)
+        resize_synced(dialog, 560, 420)
         _pump()
         assert dialog.width() == max(560, dialog.minimumWidth()), "전제: 처음 폭"
         _assert_hint_fully_shown(dialog, text)
-        dialog.resize(1, 420)
+        resize_synced(dialog, 1, 420)
         _pump()
         assert dialog.width() == dialog.minimumWidth(), "전제: 최소폭"
         lines = _assert_hint_fully_shown(dialog, text)
@@ -1504,7 +1505,7 @@ def test_the_hint_wraps_without_moving_the_buttons_or_the_minimum_size(
     hint = dialog.hintLabel
     seen = {}
     for width in (2000, 1):
-        dialog.resize(width, 420)
+        resize_synced(dialog, width, 420)
         _pump()
         seen[width] = (
             _hint_wrapped_box(hint, HINT_EN)[0],

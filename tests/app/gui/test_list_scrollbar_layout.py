@@ -27,6 +27,7 @@ from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
 from app.widgets.widget import ContentItemWidget
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.window_resize import resize_synced
 
 #: 뷰포트 높이를 확실히 넘기는 카드 수(카드 하나가 100px 안팎, 창 높이 600)
 MANY = 40
@@ -85,7 +86,7 @@ def make_window(qapp) -> Iterator[Callable[..., VodDownloader]]:
         _pump()
         for i in range(cards):
             win.contentManager.model.addItem(_item(i))
-        win.resize(win.minimumWidth() + width_extra, height)
+        resize_synced(win, win.minimumWidth() + width_extra, height)
         _pump()
         return win
 

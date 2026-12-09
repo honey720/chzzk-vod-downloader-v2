@@ -32,6 +32,7 @@ from tests.app.gui.card_helpers import hold_style
 from tests.qt_platform import NATIVE_SWITCH
 from tests.support import os_key_input
 from tests.support.settings_db import read_rows, read_settings, write_rows
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 테스트가 `opened`로 설정 창을 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -925,7 +926,7 @@ def test_tab_row_fits_inside_the_minimum_width(
     """
     dialog = opened()
     minimum = dialog.minimumSizeHint().width()
-    dialog.resize(minimum, dialog.height())
+    resize_synced(dialog, minimum, dialog.height())
     QApplication.processEvents()
     assert dialog.width() == minimum, "전제: 최소폭으로 줄었다"
     tabs = [dialog.tabs[key] for key in TAB_ORDER]

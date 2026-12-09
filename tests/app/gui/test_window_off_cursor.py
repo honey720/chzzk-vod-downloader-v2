@@ -31,6 +31,7 @@ from tests.app.gui.window_off_cursor import (
     window_off_cursor_wanted,
 )
 from tests.qt_platform import NATIVE_SWITCH
+from tests.app.gui.window_resize import resize_synced
 
 # 감싸기 전 `QWidget.show` — native 실행에서 공용 픽스처가 테스트마다 감싸기 전, 모듈을 읽을 때 잡아 둔다.
 # 테스트의 도우미는 이것을 감싸야 공용 픽스처의 감싸기와 겹치지 않는다
@@ -221,7 +222,7 @@ def test_a_moved_window_can_grow_right_and_down_without_covering_the_cursor(
     """
     _FakeCursor.at = _screen_centre(qapp)
     win = _show(keeper, _window())
-    win.resize(400, 300)
+    resize_synced(win, 400, 300)
     QApplication.processEvents()
     assert win.size().toTuple() == (400, 300)
     assert not covers(win.frameGeometry(), _FakeCursor.at)
