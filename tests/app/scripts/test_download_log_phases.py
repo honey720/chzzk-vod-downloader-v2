@@ -233,6 +233,30 @@ def test_prepare_and_net_transfer_lines_are_added_without_changing_the_transfer_
     assert summarize(log_file)["transfer_seconds"] == 12.34
 
 
+def test_space_check_line_tells_the_reestimate_only_during_transfer(tmp_path, monkeypatch) -> None:
+    """Space check 줄은 전송 중이면 몇 번째 다시 어림인지를 적고, 시작 전이면 지금 글자 그대로여야 한다 (#695).
+
+    start(다시 어림 없음) · transfer(다시 어림 3)를 차례로 로깅, 같은 볼륨 need 10 / free 20
+    -> "Space check (start) - Segments: 100 bytes - ..." ·
+       "Space check (transfer) - Reestimate 3 - Segments: 200 bytes - ..."
+    """
+    logger = _make_logger(tmp_path, monkeypatch)
+    logger.log_space_check("start", 100, 100, (("both", 10, 20),))
+    logger.log_space_check("transfer", 200, 200, (("both", 10, 20),), reestimate=3)
+    log_file = Path(logger.log_file)
+    logger.save_and_close()
+
+    text = log_file.read_text(encoding="utf-8")
+    assert (
+        "Space check (start) - Segments: 100 bytes - Output: 100 bytes - both: need 10 / free 20"
+        in text
+    )
+    assert (
+        "Space check (transfer) - Reestimate 3 - Segments: 200 bytes - Output: 200 bytes"
+        " - both: need 10 / free 20" in text
+    )
+
+
 def test_stored_segments_line_is_added_without_changing_the_transfer_line(
     tmp_path, monkeypatch
 ) -> None:

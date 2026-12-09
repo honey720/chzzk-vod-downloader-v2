@@ -230,7 +230,9 @@ class DownloadLogger:
             f" - Largest file: {largest} bytes"
         )
 
-    def log_space_check(self, stage: str, segments: int, output: int, checks) -> None:
+    def log_space_check(
+        self, stage: str, segments: int, output: int, checks, reestimate: int | None = None
+    ) -> None:
         """받을 크기와 여유 공간을 견준 결과를 로깅합니다 — 세그먼트 다운로드와 구간 없는 mp4 (#309).
 
         구간 없는 mp4는 받기 전에 한 번 남긴다 — segments는 0(세그먼트가 없다), output은 파일
@@ -241,13 +243,17 @@ class DownloadLogger:
         실제 평균으로 어림)다. segments는 받을 세그먼트 전체, output은 산출물의 어림 크기다.
         checks는 본 볼륨마다의 (본 곳, 필요한 여유, 여유 공간) — 본 곳은 both(임시 폴더와 저장
         폴더가 같은 볼륨) · temp · output이다. 어림이 실제와 얼마나 다른지는 이 줄의 segments를
-        "Transfer completed"의 Bytes와 견주면 된다.
+        "Transfer completed"의 Bytes와 견주면 된다. reestimate는 전송 중 몇 번째 다시 어림인지
+        (1부터)다 — 20개째와 세그먼트 수의 25 · 50 · 75%에서 다시 어림한다 (#695). 시작 전에는
+        None이다.
         """
+        round_note = f" - Reestimate {reestimate}" if reestimate is not None else ""
         volumes = ", ".join(
             f"{where}: need {needed} / free {free}" for where, needed, free in checks
         )
         self.info(
-            f"Space check ({stage}) - Segments: {segments} bytes - Output: {output} bytes"
+            f"Space check ({stage}){round_note} - Segments: {segments} bytes"
+            f" - Output: {output} bytes"
             f" - {volumes or 'free space unknown'}"
         )
 
