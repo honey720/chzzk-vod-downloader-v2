@@ -7,7 +7,9 @@
 2. **전송 중**: 처음 ``REESTIMATE_AFTER``개를 받은 뒤, 그리고 받은 수가 세그먼트 수의
    ``REESTIMATE_PROGRESS``(25 · 50 · 75%)에 이를 때마다 그때까지의 실제 평균(바이트/초) × 남은
    길이. 받은 세그먼트는 실제 크기로 센다. 한 번만 다시 어림하면 앞부분 크기에 묶인다 — 앞이
-   작고 뒤가 큰 다시보기에서 어림이 실제의 약 1/12였다 (#695)
+   작고 뒤가 큰 다시보기에서 어림이 실제의 약 1/12였다 (#695). 25% 지점보다 앞의 다시 어림은
+   로그만 남기고 멈춤 판정에 쓰지 않는다 — 앞 20개가 큰 다시보기는 20개째 어림이 실제보다 훨씬
+   커서, 여유 공간이 충분해도 멈출 수 있다 (#695)
 
 필요한 여유는 (더 쓸 양) × ``MARGIN_RATIO`` + ``MARGIN_BYTES``다. 임시 폴더와 산출물 폴더가
 같은 볼륨이면 한 번, 다르면 각각 본다.
@@ -38,6 +40,8 @@ REESTIMATE_AFTER = 20  # 세그먼트를 이만큼 받으면 실제 평균으로
 # 받은 세그먼트 수가 전체의 이 몫에 이를 때도 다시 어림한다 — REESTIMATE_AFTER보다 앞이면 그때와
 # 합친다(평균을 내기에 적은 수로 어림하지 않는다) (#695)
 REESTIMATE_PROGRESS = (0.25, 0.5, 0.75)
+# 받은 세그먼트 수가 전체의 이 몫 이상일 때의 다시 어림만 멈춤 판정에 쓴다 — 그 앞은 로그만 (#695)
+DECIDE_FROM_PROGRESS = REESTIMATE_PROGRESS[0]
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,11 @@ class SegmentSpace:
         self._due_points = _reestimate_points(len(self._durations))
         self._points_passed = 0  # 지난 다시 어림 지점의 수
         self._reestimates = 0  # 다시 어림할 때가 된 횟수
+        # 이 수 이상을 받은 뒤의 다시 어림만 멈춤 판정에 쓴다 — 20개째보다 앞이면 20개째
+        self._decide_from = max(
+            REESTIMATE_AFTER, math.ceil(len(self._durations) * DECIDE_FROM_PROGRESS)
+        )
+        self._decides = False  # 마지막으로 참이 된 다시 어림이 멈춤 판정에 쓰이는지
 
     def received(self, index: int, size: int) -> None:
         """세그먼트 하나를 다 받았다 — 디스크에 놓인 크기(바이트)를 적는다."""
@@ -141,6 +150,16 @@ class SegmentSpace:
         """지금까지 다시 어림할 때가 된 횟수 — 로그에 몇 번째 다시 어림인지 남기는 데 쓴다 (#695)."""
         with self._lock:
             return self._reestimates
+
+    @property
+    def decides(self) -> bool:
+        """마지막으로 참이 된 다시 어림을 멈춤 판정에 쓰는지 — 거짓이면 로그만 남긴다 (#695).
+
+        받은 수가 세그먼트 수의 ``DECIDE_FROM_PROGRESS``(25%) 이상일 때 참이다. 25%가
+        ``REESTIMATE_AFTER``보다 앞인 다운로드는 20개째부터 참이다.
+        """
+        with self._lock:
+            return self._decides
 
     def reestimate_due(self) -> bool:
         """실제 평균으로 다시 어림할 때가 됐는지 — 지점마다 한 번 참이다.
@@ -158,6 +177,7 @@ class SegmentSpace:
                 return False
             self._points_passed = passed
             self._reestimates += 1
+            self._decides = known >= self._decide_from
             return True
 
     def need(self, measured: bool) -> SpaceNeed | None:

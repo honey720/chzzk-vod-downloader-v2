@@ -898,13 +898,17 @@ class BaseDownloader(ABC):
             return None
         return stream.average_bandwidth or stream.bandwidth
 
-    def _require_space(self, stage: str) -> None:
+    def _require_space(self, stage: str, decide: bool = True) -> None:
         """받을 양을 어림해 여유 공간에 들어가는지 확인한다.
 
         시작 전(``start``)에는 선언된 비트레이트로, 전송 중(``transfer``)에는 받은 세그먼트의
         실제 평균으로 어림한다. 어림할 수 없으면 확인하지 않는다. 어림한 값과 결과는 로그 한
         줄로 남긴다 — 어림이 실제와 얼마나 다른지 로그로 견줄 수 있다. 전송 중의 줄에는 몇
         번째 다시 어림인지도 남긴다 (#695).
+
+        Args:
+            decide: 거짓이면 어림과 결과를 로그로만 남기고 멈추지 않는다 — 25% 지점보다 앞의
+                다시 어림이다 (#695). 로그 줄에 로그만이라고 적는다
 
         Raises:
             DiskSpaceError: 여유 공간이 모자란 경우
@@ -917,7 +921,8 @@ class BaseDownloader(ABC):
             return
         # 저장 폴더가 FAT 계열이면 4GiB를 넘는 파일을 담지 못한다 — 공간보다 먼저 본다(공간이
         # 넉넉해도 그 파일은 만들 수 없다). 받기 전 어림이 없는 다운로드는 전송 중 어림에서 걸린다
-        self._require_file_size_fits(need.largest)
+        if decide:
+            self._require_file_size_fits(need.largest)
         checks = check_space(need, *self._space_folders())
         logged = (
             stage,
@@ -925,6 +930,11 @@ class BaseDownloader(ABC):
             int(need.output),
             tuple((check.where, check.needed, check.free) for check in checks),
         )
+        if stage == "transfer" and not decide:
+            self._log_if_supported(
+                "log_space_check", *logged, reestimate=self._space.reestimates, log_only=True
+            )
+            return
         if stage == "transfer":
             self._log_if_supported("log_space_check", *logged, reestimate=self._space.reestimates)
         else:
@@ -945,12 +955,13 @@ class BaseDownloader(ABC):
 
         지점은 20개째와 세그먼트 수의 25 · 50 · 75%다(``SegmentSpace.reestimate_due``, #695).
         실행 루프가 돌 때마다 부른다. 모자라면 전송을 멈추고 실패로 알린다 — 받던 세그먼트의
-        정리는 run()의 중단 경로가 한다.
+        정리는 run()의 중단 경로가 한다. 25% 지점보다 앞의 다시 어림은 로그만 남긴다
+        (``SegmentSpace.decides``, #695).
         """
         if self._space is None or not self._space.reestimate_due():
             return
         try:
-            self._require_space("transfer")
+            self._require_space("transfer", decide=self._space.decides)
         except DiskSpaceError as e:
             self._fail_fatally(e, "Not enough disk space — transfer stopped")
         except FileSizeLimitError as e:
