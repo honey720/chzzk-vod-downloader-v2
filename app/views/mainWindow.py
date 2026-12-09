@@ -34,6 +34,7 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QResizeEvent
 from app.system.free_space import FreeSpaceProbe
 from app.system.log_setup import apply_verbose
 from app.system.process_memory import log_process_memory, resident_bytes
+from app.system.resize_trial import install_resize_trial
 from app.system.window_resize import WindowResizeWatch
 from app.viewmodels import card_display
 from app.viewmodels.download_viewmodel import DownloadViewModel
@@ -260,6 +261,12 @@ class VodDownloader(QMainWindow):
         # 창 크기를 끄는 동안 목록은 화면 밖 카드 배치를 미루고 카드 hover를 끈다 — 끄는지는 OS마다 다르게 안다
         self.resizeWatch = WindowResizeWatch(self)
         self.resizeWatch.resizingChanged.connect(self.listView.setResizing)
+        # 아주 빠르게 좁힐 때 옛 화면이 보이는 문제의 고침 후보 시험(#783) — 환경 변수가 없으면 None이고 아무것도 걸지 않는다
+        self.resizeTrial = install_resize_trial(
+            self,
+            settings.logs_dir(),
+            watched={"footer": self.infoFrame, "list": self.listView.viewport()},
+        )
         # 앱이 다시 활성이 되면 OS 애니메이션 설정을 다시 본다(#645, 설계 §14.4). 창 메시지(WM_SETTINGCHANGE)는
         # 받지 않는다. 비교할 값은 카드에 마지막으로 건 OS 값이다(card_display.os_value_changed)
         QGuiApplication.instance().applicationStateChanged.connect(self._onApplicationState)
@@ -947,6 +954,10 @@ class VodDownloader(QMainWindow):
             self._applyFooterShape()
             if self.listView.isSelecting():
                 self._scheduleSelectBar()  # 선택 버튼이 창 오른쪽 끝을 따라 움직였다(#561)
+        # 시험 후보 A(#783) — 켜졌을 때만 배치가 끝난 지금 바로 칠한다. 생성 중 크기 변경에는 아직 속성이 없다
+        trial = getattr(self, "resizeTrial", None)
+        if trial is not None:
+            trial.afterResize(event.spontaneous())
 
     def _contentMinimumHeight(self) -> int:
         """메뉴바 · 헤더바 · 하단바가 다 보이고 목록에 카드 한 장이 다 보이는 높이 (#492).
