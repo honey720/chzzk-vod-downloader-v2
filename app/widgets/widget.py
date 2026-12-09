@@ -48,7 +48,7 @@ from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import card_file_name
 from app.widgets.contentItemWidget import HoverShade, Ui_ContentItemWidget
 from app.widgets.focus_ring import HANDOVER
-from app.widgets.narrow_steps import step_level
+from app.widgets.narrow_steps import RETURN_SLACK, step_level
 from app.widgets.tip_bubble import install_tips
 from core.engine.session import get_thread_session
 from core.media.representations import pick_preferred
@@ -412,6 +412,8 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self._needs: list[int] | None = None  # 단계마다 3줄 필요 폭 — 글이 바뀌면 다시 센다
         self._level = 0  # 지금 3줄 접는 단계
         self._appliedLevel = -1  # 라벨에 놓은 단계 — 다르면 글을 다시 놓는다
+        # `followWidth`가 단계를 다시 셀 필요 없는 카드 폭 범위 [아래, 위) — 3줄을 맞추면 비운다(#774)
+        self._followKeep: tuple[float, float] | None = None
         self._showYear = True  # 날짜에 연도를 적는지 — 목록이 정한다
         # 연도 있는 1줄 폭과 그때의 장치 화소 배율 — 채널명 · 날짜 · 글꼴이 바뀌면 비운다(`_forgetRow1Need`)
         self._row1NeedYear: tuple[int, float] | None = None
@@ -504,7 +506,11 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
 
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
-        self.setHovered(True)
+        # 창 크기를 끄는 동안은 커서가 가장자리보다 앞서 가 카드에 들어온다 — hover를 켜지 않고, 끝나면 목록이
+        # 포인터 밑 카드를 다시 맞춘다
+        owner = self._listOwner()
+        if owner is None or not owner.isResizing():
+            self.setHovered(True)
 
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)
@@ -1151,6 +1157,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         라벨에 최소폭을 걸지 않는다 — 최소폭은 카드 최소폭이 되어 카드가 목록보다 넓게 굳는다(줄 폭이 카드
         폭에서 나오므로 되먹임, #550). 표시 전(줄 폭 0)이면 넓은 모양으로 두고 showEvent에서 다시 온다.
         """
+        self._followKeep = None
         if not self._levelTexts:
             return
         row_width = self._rowWidth()
@@ -1208,10 +1215,47 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """
         if not self.isVisible():
             return 0
+        return self._rowWidthAt(self.width())
+
+    def _rowWidthAt(self, width: int) -> int:
+        """카드 폭이 `width`일 때의 3줄 폭."""
         inset = self._frameInset()
         if not self.compactThumbnail:
             inset += self._thumbColumn()
-        return max(self.width() - inset, 0)
+        return max(width - inset, 0)
+
+    def followWidth(self, width: int) -> None:
+        """다시 놓이지 않은 채 카드 폭 `width`를 지난 것으로 3줄 접는 단계만 따라간다 (#774).
+
+        창 크기를 끄는 동안 옛 폭으로 남은 화면 밖 카드에 목록이 걸음마다 부른다. 접는 단계는 이전 단계에서
+        출발해 정해지므로(되돌아갈 때 +8) 지나온 폭에 따라 다르다 — 걸음을 건너뛰면 같은 폭에서 화면 안 카드와
+        다른 모양이 된다. 글은 놓지 않는다 — 새 폭으로 놓일 때(`resizeEvent`)나 `settleRow3`에서 놓는다.
+        """
+        keep = self._followKeep
+        if keep is not None and keep[0] <= width < keep[1]:
+            return  # 걸음마다 카드 수만큼 부른다 — 단계가 그대로인 폭이면 셈하지 않는다
+        if not self._levelTexts or not self.isVisible():
+            return
+        row_width = self._rowWidthAt(width)
+        if row_width <= 0:
+            return
+        needs = self._levelNeeds()
+        level = step_level(needs, row_width, self._level)
+        self._level = level
+        # step_level이 단계를 그대로 두는 폭 — 모자라지 않고(위로) 되돌아갈 여유가 없다(아래로)
+        inset = width - row_width
+        low = needs[level] + inset if level < len(needs) - 1 else -math.inf
+        high = needs[level - 1] + RETURN_SLACK + inset if level > 0 else math.inf
+        self._followKeep = (low, high)
+
+    def settleRow3(self) -> None:
+        """따라간 접는 단계와 놓인 글이 다르면 지금 폭으로 다시 맞춘다 (#774).
+
+        `followWidth`로 단계만 따라간 카드가 끄기 전과 같은 폭으로 돌아오면 `resizeEvent`가 오지 않는다 —
+        목록이 그 카드를 놓을 때 부른다.
+        """
+        if self._level != self._appliedLevel:
+            self._fitRow3()
 
     def setCompactThumbnail(self, compact: bool) -> None:
         """썸네일 줄이기를 바꾼다 — 썸네일 크기 · 격자 자리 · 3줄 폭을 새 모양으로 맞춘다 (#645).

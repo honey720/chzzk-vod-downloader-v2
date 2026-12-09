@@ -20,6 +20,7 @@ from contextlib import contextmanager
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
 from tests.app.gui.window_resize import resize_synced
 
@@ -304,3 +305,22 @@ def shows_at_delay_end() -> Iterator[list[DelayedShow]]:
         yield shows
     finally:
         timer.timeout.disconnect(record)
+
+
+#: 창 시스템 크기 변경이 창에 닿기를 기다리는 한도(ms)
+SYSTEM_RESIZE_TIMEOUT_MS = 3000
+
+
+def system_resize(window: QWidget, width: int) -> None:
+    """창 시스템을 거쳐(spontaneous 크기 변경) 창 폭을 바꾸고 창이 그 폭이 될 때까지 기다린다 (#774).
+
+    X 서버(xvfb)는 크기 변경을 나중에 알린다 — `processEvents()` 한 번으로는 아직 오지 않았거나 여러 걸음이
+    한 번으로 합쳐진다. Windows · offscreen은 바로 바뀐다.
+    """
+    window.windowHandle().resize(width, window.height())
+    QApplication.processEvents()
+    waited = 0
+    while window.width() != width:
+        assert waited < SYSTEM_RESIZE_TIMEOUT_MS, f"창 폭이 {width}가 되지 않았다({window.width()})"
+        QTest.qWait(5)
+        waited += 5

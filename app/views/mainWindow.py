@@ -34,6 +34,7 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QResizeEvent
 from app.system.free_space import FreeSpaceProbe
 from app.system.log_setup import apply_verbose
 from app.system.process_memory import log_process_memory, resident_bytes
+from app.system.window_resize import WindowResizeWatch
 from app.viewmodels import card_display
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.footer_monitor import MonitorSnapshot, RunResult, combine_readings
@@ -256,6 +257,9 @@ class VodDownloader(QMainWindow):
 
         self.contentManager = ContentViewModel(parent=self)
         self.listView.bind(self.contentManager)
+        # 창 크기를 끄는 동안 목록은 화면 밖 카드 배치를 미루고 카드 hover를 끈다 — 끄는지는 OS마다 다르게 안다
+        self.resizeWatch = WindowResizeWatch(self)
+        self.resizeWatch.resizingChanged.connect(self.listView.setResizing)
         # 앱이 다시 활성이 되면 OS 애니메이션 설정을 다시 본다(#645, 설계 §14.4). 창 메시지(WM_SETTINGCHANGE)는
         # 받지 않는다. 비교할 값은 카드에 마지막으로 건 OS 값이다(card_display.os_value_changed)
         QGuiApplication.instance().applicationStateChanged.connect(self._onApplicationState)
