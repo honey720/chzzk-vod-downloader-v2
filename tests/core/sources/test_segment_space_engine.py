@@ -87,10 +87,12 @@ class SpaceLogger(RunLogger):
     def __init__(self, release: threading.Event) -> None:
         super().__init__()
         self.space: list[tuple] = []
+        self.reestimates: list[tuple[str, int | None]] = []  # 줄마다 (stage, 몇 번째 다시 어림)
         self._release = release
 
-    def log_space_check(self, stage, segments, output, checks) -> None:
+    def log_space_check(self, stage, segments, output, checks, reestimate=None) -> None:
         self.space.append((stage, segments, output, checks))
+        self.reestimates.append((stage, reestimate))
         if stage == "transfer":
             self._release.set()
 
@@ -244,6 +246,19 @@ def test_transfer_check_uses_the_real_average_not_the_declared_bitrate(
     assert run.logger.transfer_completes[0][1] == TRANSFER_ESTIMATE
 
 
+def test_transfer_line_tells_which_reestimate_it_is(tmp_path, monkeypatch) -> None:
+    """전송 중 줄에는 몇 번째 다시 어림인지가, 시작 전 줄에는 None이 넘어가야 한다 (#695).
+
+    선언 8,000,000 bit/s, 세그먼트 24개(다시 어림 지점은 20개째 하나), 여유 넉넉
+    -> 줄 2개: ("start", None) · ("transfer", 1)
+    """
+    run = _Run(tmp_path, monkeypatch, free=10**12, bandwidth=BANDWIDTH, hold=True)
+
+    run.start()
+
+    assert (run.finished, run.logger.reestimates) == (1, [("start", None), ("transfer", 1)])
+
+
 def test_volumes_apart_are_checked_one_by_one(tmp_path, monkeypatch) -> None:
     """임시 폴더와 저장 폴더가 다른 볼륨이면 볼륨마다 따로 견줘야 한다.
 
@@ -377,7 +392,7 @@ def test_encrypted_vod_transfer_check_counts_the_decrypted_segments(
     engine._slow_speed_threshold_kb_s = 0
     checked: list[tuple] = []
 
-    def log_space_check(stage, segments, output, checks) -> None:
+    def log_space_check(stage, segments, output, checks, reestimate=None) -> None:
         checked.append((stage, segments, checks))
         session.release.set()
 

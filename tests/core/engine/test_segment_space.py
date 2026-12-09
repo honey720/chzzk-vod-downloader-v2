@@ -124,8 +124,8 @@ def test_segments_outside_the_download_are_ignored() -> None:
     assert space.need(measured=True) is None
 
 
-def test_reestimate_is_due_once_when_twenty_segments_are_known() -> None:
-    """다시 어림할 때는 크기를 아는 세그먼트가 20개에 이른 뒤 한 번만이어야 한다.
+def test_reestimate_is_due_once_at_twenty_until_the_next_point() -> None:
+    """다시 어림할 때는 크기를 아는 세그먼트가 20개에 이를 때 한 번이고 다음 지점 전까지는 아니어야 한다.
 
     2초 세그먼트 40개 — 19개 받음 -> 거짓, 20개째 -> 참, 다시 물으면 거짓, 21개째 -> 거짓
     """

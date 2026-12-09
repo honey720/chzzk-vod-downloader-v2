@@ -903,7 +903,8 @@ class BaseDownloader(ABC):
 
         시작 전(``start``)에는 선언된 비트레이트로, 전송 중(``transfer``)에는 받은 세그먼트의
         실제 평균으로 어림한다. 어림할 수 없으면 확인하지 않는다. 어림한 값과 결과는 로그 한
-        줄로 남긴다 — 어림이 실제와 얼마나 다른지 로그로 견줄 수 있다.
+        줄로 남긴다 — 어림이 실제와 얼마나 다른지 로그로 견줄 수 있다. 전송 중의 줄에는 몇
+        번째 다시 어림인지도 남긴다 (#695).
 
         Raises:
             DiskSpaceError: 여유 공간이 모자란 경우
@@ -918,13 +919,16 @@ class BaseDownloader(ABC):
         # 넉넉해도 그 파일은 만들 수 없다). 받기 전 어림이 없는 다운로드는 전송 중 어림에서 걸린다
         self._require_file_size_fits(need.largest)
         checks = check_space(need, *self._space_folders())
-        self._log_if_supported(
-            "log_space_check",
+        logged = (
             stage,
             int(need.temp),
             int(need.output),
             tuple((check.where, check.needed, check.free) for check in checks),
         )
+        if stage == "transfer":
+            self._log_if_supported("log_space_check", *logged, reestimate=self._space.reestimates)
+        else:
+            self._log_if_supported("log_space_check", *logged)
         # 구간 파일을 만들지 않는 다운로드는 안내가 구간 파일을 말하지 않는 키를 쓴다
         key = DISK_SPACE_SHORT if self.s.content.selections else DISK_SPACE_SHORT_WHOLE
         for check in checks:
@@ -937,8 +941,9 @@ class BaseDownloader(ABC):
             self._space.received(index, size)
 
     def _watch_space(self) -> None:
-        """전송 중 한 번, 받은 세그먼트의 실제 평균으로 다시 어림해 여유 공간을 본다.
+        """전송 중 다시 어림할 지점마다 받은 세그먼트의 실제 평균으로 다시 어림해 여유 공간을 본다.
 
+        지점은 20개째와 세그먼트 수의 25 · 50 · 75%다(``SegmentSpace.reestimate_due``, #695).
         실행 루프가 돌 때마다 부른다. 모자라면 전송을 멈추고 실패로 알린다 — 받던 세그먼트의
         정리는 run()의 중단 경로가 한다.
         """
@@ -1305,14 +1310,14 @@ class BaseDownloader(ABC):
             result.plan.last - result.plan.first + 1,
         )
 
-    def _log_if_supported(self, name: str, *args) -> None:
+    def _log_if_supported(self, name: str, *args, **kwargs) -> None:
         """로거에 그 메서드가 있을 때만 부른다.
 
         나중에 더한 로그 줄에 쓴다 — 그 메서드가 없는 로거(기존 대역 등)를 깨뜨리지 않는다.
         """
         method = getattr(self.logger, name, None)
         if callable(method):
-            method(*args)
+            method(*args, **kwargs)
 
     def _postprocess_output_size(self) -> int:
         """후처리 종료 로그에 남길 산출물 크기(바이트) (기본: output_path의 크기)."""

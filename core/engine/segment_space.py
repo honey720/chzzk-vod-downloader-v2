@@ -4,8 +4,10 @@
 
 1. **시작 전**: 플레이리스트의 비트레이트(BANDWIDTH) × 받을 세그먼트 길이의 합. 비트레이트를
    모르면 이 단계는 없다
-2. **전송 중**: 처음 ``REESTIMATE_AFTER``개를 받은 뒤 실제 평균(바이트/초) × 남은 길이. 받은
-   세그먼트는 실제 크기로 센다
+2. **전송 중**: 처음 ``REESTIMATE_AFTER``개를 받은 뒤, 그리고 받은 수가 세그먼트 수의
+   ``REESTIMATE_PROGRESS``(25 · 50 · 75%)에 이를 때마다 그때까지의 실제 평균(바이트/초) × 남은
+   길이. 받은 세그먼트는 실제 크기로 센다. 한 번만 다시 어림하면 앞부분 크기에 묶인다 — 앞이
+   작고 뒤가 큰 다시보기에서 어림이 실제의 약 1/12였다 (#695)
 
 필요한 여유는 (더 쓸 양) × ``MARGIN_RATIO`` + ``MARGIN_BYTES``다. 임시 폴더와 산출물 폴더가
 같은 볼륨이면 한 번, 다르면 각각 본다.
@@ -19,6 +21,7 @@
 이 모듈은 어림과 비교만 한다. 언제 부를지와 모자랄 때 무엇을 할지는 엔진(base.py)이 정한다.
 """
 
+import math
 import os
 import shutil
 import threading
@@ -32,6 +35,9 @@ MARGIN_RATIO = 1.1  # 어림의 오차 몫 — 더 쓸 양의 10%를 더 본다
 # 산출물의 머리(moov) · 경계 조각 · 오디오 임시 파일 몫으로 늘 더 보는 양 — 256MiB
 MARGIN_BYTES = 256 * 1024 * 1024
 REESTIMATE_AFTER = 20  # 세그먼트를 이만큼 받으면 실제 평균으로 다시 어림한다
+# 받은 세그먼트 수가 전체의 이 몫에 이를 때도 다시 어림한다 — REESTIMATE_AFTER보다 앞이면 그때와
+# 합친다(평균을 내기에 적은 수로 어림하지 않는다) (#695)
+REESTIMATE_PROGRESS = (0.25, 0.5, 0.75)
 
 
 @dataclass(frozen=True)
@@ -121,26 +127,37 @@ class SegmentSpace:
         self._sections = tuple(sections)
         self._sizes: dict[int, int] = dict(on_disk or {})  # 실제 크기를 아는 세그먼트
         self._lock = threading.Lock()
-        self._reestimated = False
+        self._due_points = _reestimate_points(len(self._durations))
+        self._points_passed = 0  # 지난 다시 어림 지점의 수
+        self._reestimates = 0  # 다시 어림할 때가 된 횟수
 
     def received(self, index: int, size: int) -> None:
         """세그먼트 하나를 다 받았다 — 디스크에 놓인 크기(바이트)를 적는다."""
         with self._lock:
             self._sizes[index] = size
 
-    def reestimate_due(self) -> bool:
-        """실제 평균으로 다시 어림할 때가 됐는지 — 한 번만 참이다.
+    @property
+    def reestimates(self) -> int:
+        """지금까지 다시 어림할 때가 된 횟수 — 로그에 몇 번째 다시 어림인지 남기는 데 쓴다 (#695)."""
+        with self._lock:
+            return self._reestimates
 
-        크기를 아는 세그먼트가 ``REESTIMATE_AFTER``개에 이르렀고 아직 받을 것이 남았을 때다.
-        받을 것이 남지 않았으면 다시 어림할 것이 없다.
+    def reestimate_due(self) -> bool:
+        """실제 평균으로 다시 어림할 때가 됐는지 — 지점마다 한 번 참이다.
+
+        지점은 크기를 아는 세그먼트가 ``REESTIMATE_AFTER``개에 이를 때와 세그먼트 수의
+        ``REESTIMATE_PROGRESS``에 이를 때다 (#695). 물은 사이에 지점 여럿을 지났으면 한 번만
+        참이다. 받을 것이 남지 않았으면 다시 어림할 것이 없다.
         """
         with self._lock:
-            if self._reestimated:
-                return False
             known = sum(1 for index in self._sizes if index in self._durations)
-            if known < REESTIMATE_AFTER or known >= len(self._durations):
+            if known >= len(self._durations):
                 return False
-            self._reestimated = True
+            passed = sum(1 for point in self._due_points if point <= known)
+            if passed <= self._points_passed:
+                return False
+            self._points_passed = passed
+            self._reestimates += 1
             return True
 
     def need(self, measured: bool) -> SpaceNeed | None:
@@ -204,6 +221,13 @@ class SegmentSpace:
     def _declared_rate(self) -> float | None:
         """선언된 비트레이트로 본 바이트/초. 선언이 없으면 None."""
         return self._bandwidth / 8 if self._bandwidth is not None else None
+
+
+def _reestimate_points(count: int) -> tuple[int, ...]:
+    """세그먼트 count개를 받을 때 다시 어림할 지점(받은 수) — 작은 것부터, 겹치지 않게."""
+    points = {REESTIMATE_AFTER}
+    points.update(max(REESTIMATE_AFTER, math.ceil(count * share)) for share in REESTIMATE_PROGRESS)
+    return tuple(sorted(points))
 
 
 def check_space(need: SpaceNeed, temp_dir: str, output_dir: str) -> tuple[SpaceCheck, ...]:
