@@ -39,7 +39,6 @@ def resize_to(widget: QWidget, width: int) -> None:
         # 걸리고 모드가 바뀐 뒤에야 새 값이 적용된다 — 실제 창 드래그도 두 단계로
         # 진행되므로 한 번 더 시도한다. 그래도 다르면 진짜 클램프다.
         resize_synced(widget, width, widget.sizeHint().height())
-        QApplication.processEvents()
     assert widget.width() == width, (
         f"요청 폭 {width}px인데 실제 {widget.width()}px — 최소폭({widget.minimumSizeHint().width()}px)에 "
         "클램프됐다. 이 폭에서는 게이트가 아무것도 재지 않는다 — 폭을 카드 기하로 유도할 것"

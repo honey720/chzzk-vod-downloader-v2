@@ -223,7 +223,6 @@ def test_a_moved_window_can_grow_right_and_down_without_covering_the_cursor(
     _FakeCursor.at = _screen_centre(qapp)
     win = _show(keeper, _window())
     resize_synced(win, 400, 300)
-    QApplication.processEvents()
     assert win.size().toTuple() == (400, 300)
     assert not covers(win.frameGeometry(), _FakeCursor.at)
     win.hide()

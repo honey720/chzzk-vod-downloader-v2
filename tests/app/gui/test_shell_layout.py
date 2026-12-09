@@ -148,7 +148,6 @@ def _os_min_width(win: VodDownloader) -> int:
     for _ in range(4):
         resize_synced(win, 1, win.height())
         QApplication.processEvents()
-        QApplication.processEvents()
         readings.append(handle.geometry().width())
         if len(readings) >= 2 and readings[-1] == readings[-2]:
             return readings[-1]

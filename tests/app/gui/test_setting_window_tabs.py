@@ -927,7 +927,6 @@ def test_tab_row_fits_inside_the_minimum_width(
     dialog = opened()
     minimum = dialog.minimumSizeHint().width()
     resize_synced(dialog, minimum, dialog.height())
-    QApplication.processEvents()
     assert dialog.width() == minimum, "전제: 최소폭으로 줄었다"
     tabs = [dialog.tabs[key] for key in TAB_ORDER]
     assert all(tab.isVisible() for tab in tabs), "전제: 탭이 보인다"

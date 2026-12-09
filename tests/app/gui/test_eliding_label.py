@@ -82,11 +82,9 @@ class TestElision:
         label.setText(full)
 
         resize_synced(label, 2000, 20)
-        qapp.processEvents()
         wide_rendered = ElidingLabel.__mro__[1].text(label)
 
         resize_synced(label, 40, 20)
-        qapp.processEvents()
         narrow_rendered = ElidingLabel.__mro__[1].text(label)
 
         assert wide_rendered == full

@@ -17,7 +17,9 @@ def resize_synced(widget: QWidget, *size: int | QSize) -> None:
     """`widget.resize(*size)` 뒤 창 시스템과 맞추고 이벤트를 처리한다.
 
     보이는 최상위 창의 크기를 바꾸고 바로 폭 · 레이아웃 · 글을 단언하는 자리에서 `resize()` 대신 부른다.
-    인자는 `QWidget.resize`와 같다(폭 · 높이 또는 `QSize`). 부른 쪽이 따로 하던 이벤트 처리는 그대로 둬도 된다.
+    인자는 `QWidget.resize`와 같다(폭 · 높이 또는 `QSize`). 바로 뒤에 `processEvents()`를 한 번 더 부르지 않는다 —
+    두 번째 처리가 늦게 온 크기 알림을 받아 되돌림을 가리면, `sync()`를 빼도 테스트가 통과해 결함 주입이 아무것도
+    재지 못한다(#780).
     """
     widget.resize(*size)
     QGuiApplication.sync()

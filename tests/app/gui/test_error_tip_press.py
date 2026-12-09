@@ -139,7 +139,6 @@ def test_pressing_the_url_error_over_the_filter_dropdown_does_not_open_it(
     -> isShowing 거짓 · 선택 칸 누름 0 · 메뉴 aboutToShow 0 · 고른 줄 그대로
     """
     resize_synced(window, window.minimumWidth(), window.height())
-    QApplication.processEvents()
     assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
     window.onFetchError(LONG_URL + "\nVideo not found")
     QApplication.processEvents()

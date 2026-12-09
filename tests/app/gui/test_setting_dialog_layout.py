@@ -158,7 +158,6 @@ def dialog(qapp) -> Iterator[SettingDialog]:
 def _at_width(dlg: SettingDialog, extra: int) -> None:
     """창을 최소폭 + extra 로 놓고 레이아웃을 정착시킨다."""
     resize_synced(dlg, dlg.minimumSizeHint().width() + extra, dlg.height())
-    QApplication.processEvents()
     assert dlg.width() == dlg.minimumSizeHint().width() + extra, "폭이 요청대로 안 잡혔다 — 전제"
 
 
@@ -174,7 +173,6 @@ def _past_cap(dlg: SettingDialog, extra: int) -> None:
     requested = dlg.minimumSizeHint().width() + extra
     assert requested > WINDOW_CAP, f"전제 — 요청 폭 {requested} > {WINDOW_CAP}"
     resize_synced(dlg, requested, dlg.height())
-    QApplication.processEvents()
     assert dlg.width() == WINDOW_CAP, f"창 폭 {dlg.width()} ≠ {WINDOW_CAP}"
 
 
@@ -458,12 +456,10 @@ def test_extra_height_stays_below_the_rows(dialog) -> None:
     그 몇 px은 이 게이트가 재려는 것이 아니다 — sizeHint에서 시작하면 그 단계가 없다.
     """
     resize_synced(dialog, dialog.sizeHint())
-    QApplication.processEvents()
     at_hint = _rows_top_left(dialog)
     box_heights = {name: _show_page(dialog, name).height() for name in ROWS}
 
     resize_synced(dialog, dialog.sizeHint().width(), dialog.sizeHint().height() + 240)
-    QApplication.processEvents()
     for name in ROWS:
         assert _show_page(dialog, name).height() > box_heights[name], (
             f"{name}: 탭 쪽이 같이 안 늘어났다 — 전제"

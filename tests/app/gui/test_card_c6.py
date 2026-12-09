@@ -805,7 +805,6 @@ class TestCardTextTipsAfterDelay:
         item = _make_item(str(tmp_path))
         win = open_window(tmp_path, item)
         resize_synced(win, card_helpers.ROOMY_WIDTH, win.height())
-        QApplication.processEvents()
         card = _hovered_card(win, item)
         title = card.titleLabel
         assert title.isVisible() and not title.isElided(), "전제: 제목이 보이고 다 보인다"
@@ -826,14 +825,12 @@ class TestCardTextTipsAfterDelay:
         item.title = "넓히면 다 보이는 제목 " * 6
         win = open_window(tmp_path, item)
         resize_synced(win, win.minimumSizeHint().width(), win.height())
-        QApplication.processEvents()
         card = _hovered_card(win, item)
         title = card.titleLabel
         assert title.isVisible() and title.isElided(), "전제: 좁은 창에서 제목이 잘린다"
         # 기본 템플릿 "{video_id} {channel} {title} {resolution}" — 영상 id는 주소 끝 "제목"이다
         assert title.toolTip() == "제목 채널 " + item.title.rstrip() + " 1080p.mp4"
         resize_synced(win, card_helpers.ROOMY_WIDTH, win.height())
-        QApplication.processEvents()
         assert not title.isElided(), "전제: 넓힌 창에서 제목이 다 보인다"
         assert title.toolTip() == ""
         enter(title)

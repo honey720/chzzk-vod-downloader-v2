@@ -326,7 +326,6 @@ def _notice_over_save_location(window: VodDownloader) -> QPoint:
     창을 최소폭으로 둔다 — 알림이 드롭다운 위에 겹치는지가 창 폭에 달리지 않게(#713).
     """
     resize_synced(window, window.minimumWidth(), window.height())
-    QApplication.processEvents()
     assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
 
     def act(dialog: SettingDialog) -> None:

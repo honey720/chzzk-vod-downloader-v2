@@ -311,7 +311,6 @@ def test_version_text_is_the_whole_version(
     dialog = opened()
     dialog.showTab(4)
     resize_synced(dialog, dialog.maximumWidth(), dialog.height())
-    QApplication.processEvents()
     assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
     assert dialog.versionText.text() == "9.8.7+dev.1-gabc"
 
@@ -362,7 +361,6 @@ def test_a_portable_run_keeps_the_version_text(
     dialog = opened()
     dialog.showTab(4)
     resize_synced(dialog, dialog.maximumWidth(), dialog.height())
-    QApplication.processEvents()
     assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
     assert dialog.versionText.text() == "2.12.0"
 
@@ -621,7 +619,6 @@ def test_window_record_stays_deleted_until_the_window_moves(
     if moved:
         before = window.size()
         resize_synced(window, before.width() - 20, before.height() + 20)
-        QApplication.processEvents()
         assert window.size() != before, "전제 — 크기가 바뀌었다"
     window._rememberWindowState()
     assert set(read_rows()) == ({"window"} if moved else set())
