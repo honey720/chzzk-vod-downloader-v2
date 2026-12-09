@@ -152,6 +152,84 @@ def test_reestimate_is_not_due_when_nothing_is_left_to_receive() -> None:
     assert space.reestimate_due() is False
 
 
+def _transfer_estimates(sizes: list[int]) -> list[tuple[int, float]]:
+    """2초 세그먼트를 차례로 하나씩 받으며 다시 어림할 때마다 (받은 수, 어림한 전체 크기)를 모은다."""
+    space = SegmentSpace(_two_seconds(len(sizes)))
+    estimates = []
+    for index, size in enumerate(sizes):
+        space.received(index, size)
+        if space.reestimate_due():
+            estimates.append((index + 1, space.need(measured=True).temp))
+    return estimates
+
+
+@pytest.mark.parametrize(
+    ("count", "due_at"),
+    [(1000, [20, 250, 500, 750]), (40, [20, 30]), (24, [20])],
+    ids=["long", "short", "shorter-than-the-quarters"],
+)
+def test_reestimate_is_due_at_twenty_and_at_each_quarter_of_the_segments(count, due_at) -> None:
+    """다시 어림은 20개째와 세그먼트 수의 25 · 50 · 75% 지점에서여야 한다 — 20개보다 앞 지점은 20개째와 합친다 (#695).
+
+    2초 세그먼트를 하나씩 받음
+    -> 1000개: 20 · 250 · 500 · 750 / 40개: 20 · 30(75%) / 24개: 20(6 · 12 · 18은 20과 합침)
+    """
+    due = [received for received, _estimate in _transfer_estimates([MEGA] * count)]
+
+    assert due == due_at
+
+
+def test_reestimates_are_counted_in_order() -> None:
+    """reestimates는 다시 어림할 때가 된 횟수여야 한다 (#695).
+
+    2초 세그먼트 1000개, 하나씩 받음 -> 받기 전 0, 20개 뒤 1, 250개 뒤 2, 999개 뒤 4
+    """
+    space = SegmentSpace(_two_seconds(1000))
+    counts = [space.reestimates]
+    for index in range(999):
+        space.received(index, MEGA)
+        space.reestimate_due()
+        if index + 1 in (20, 250):
+            counts.append(space.reestimates)
+    counts.append(space.reestimates)
+
+    assert counts == [0, 1, 2, 4]
+
+
+def test_reestimate_passing_several_points_at_once_is_due_once() -> None:
+    """한 번 물을 사이에 지점 여럿을 지나면 다시 어림은 한 번만이어야 한다 (#695).
+
+    2초 세그먼트 1000개, 500개를 받은 뒤 처음 물음 -> 참 한 번, 다시 물으면 거짓, reestimates 1
+    """
+    space = SegmentSpace(_two_seconds(1000))
+    for index in range(500):
+        space.received(index, MEGA)
+
+    assert (space.reestimate_due(), space.reestimate_due(), space.reestimates) == (True, False, 1)
+
+
+SMALL = 60_000  # 앞부분 세그먼트 크기(바이트) — 다시보기 720p 앞 20개 실측 약 59KB
+LARGE = 700_000  # 뒷부분 세그먼트 크기(바이트) — 같은 다시보기 1,000번부터 실측 620 ~ 825KB
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [[SMALL] * 200 + [LARGE] * 800, [LARGE] * 200 + [SMALL] * 800],
+    ids=["small-then-large", "large-then-small"],
+)
+def test_last_transfer_estimate_is_near_the_real_total(sizes) -> None:
+    """앞부분과 뒷부분의 크기가 다르면 마지막 전송 중 어림이 실제 전체 크기의 0.75 ~ 1.3배 안이어야 한다 (#695).
+
+    2초 세그먼트 1000개, 하나씩 받음
+    작게 시작: 0~199번 60,000 · 200~999번 700,000바이트 -> 실제 572,000,000
+    크게 시작: 0~199번 700,000 · 200~999번 60,000바이트 -> 실제 188,000,000
+    -> 마지막 어림 ÷ 실제가 0.75 ~ 1.3 (20개 뒤 어림만 쓰면 약 0.10 · 3.7배)
+    """
+    _received, last = _transfer_estimates(sizes)[-1]
+
+    assert 0.75 <= last / sum(sizes) <= 1.3, f"last={last:,.0f} real={sum(sizes):,}"
+
+
 def test_sections_that_share_nothing_peak_at_the_segment_total() -> None:
     """겹치지 않는 구간들의 같은 볼륨 최대는 세그먼트의 합이어야 한다.
 
