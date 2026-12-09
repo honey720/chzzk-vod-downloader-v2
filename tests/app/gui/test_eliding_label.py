@@ -254,6 +254,15 @@ class TestMaxLines:
         return QLabel.text(label).split("\n")
 
     @staticmethod
+    def _wrap_values(label: ElidingLabel, width: int) -> str:
+        """줄 바꿈 단언의 실패 메시지에 남길 요청 폭 · 실제 폭 · 화면 · 배율 · "W" 폭을 돌려준다 (#784)."""
+        screen = label.screen()
+        return (
+            f"요청 폭={width} 실제 폭={label.width()} 화면={screen.name()} "
+            f"배율={screen.devicePixelRatio()} W 폭={label.fontMetrics().horizontalAdvance('W')}"
+        )
+
+    @staticmethod
     def _assert_fits(label: ElidingLabel, height: int) -> None:
         """`height`가 보이는 글을 다 그릴 만큼이고 한 줄을 더 남기지 않는지 단언한다.
 
@@ -283,7 +292,10 @@ class TestMaxLines:
         """
         label = self._label("W" * 25)
         width = self._width(label)
-        assert self._show(label, width) == ["W" * 10, "W" * 10, "W" * 5]
+        lines = self._show(label, width)
+        values = self._wrap_values(label, width)
+        assert label.width() == width, f"전제 — 라벨 폭이 요청 폭과 같음: {values}"
+        assert lines == ["W" * 10, "W" * 10, "W" * 5], values
         assert not label.isElided() and label.toolTip() == ""
         self._assert_fits(label, label.heightForWidth(width))
         self._assert_fits(label, label.minimumSizeHint().height())
@@ -294,8 +306,11 @@ class TestMaxLines:
         max_lines=3 · "WWW WWWWWWWW" · 폭 W 10.5개 -> 줄 ["WWW", "WWWWWWWW"](첫 줄 끝 띄어쓰기 무시), 잘리지 않음
         """
         label = self._label("WWW " + "W" * 8)
-        lines = self._show(label, self._width(label))
-        assert [line.rstrip() for line in lines] == ["WWW", "W" * 8]
+        width = self._width(label)
+        lines = self._show(label, width)
+        values = self._wrap_values(label, width)
+        assert label.width() == width, f"전제 — 라벨 폭이 요청 폭과 같음: {values}"
+        assert [line.rstrip() for line in lines] == ["WWW", "W" * 8], values
         assert not label.isElided()
 
     def test_text_with_emoji_splits_lines_at_the_right_characters(self, qapp) -> None:
