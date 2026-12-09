@@ -40,6 +40,7 @@ from tests.app.gui.test_setting_page_scroll import (  # noqa: F401 — 픽스처
     opened,
     styled,
 )
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 설정 창 테스트가 대화상자를 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -529,7 +530,7 @@ def test_card_list_range_change_during_a_touchpad_gesture_waits_for_the_end(
     for _ in range(3):
         _touch(win, PHASE.ScrollUpdate, -10)
     maximum = bar.maximum()
-    win.resize(win.width(), win.height() - 10)
+    resize_synced(win, win.width(), win.height() - 10)
     _pump()
     assert bar.maximum() != maximum, "전제 — 스크롤 범위가 바뀌었다"
     assert bar.value() == 30
@@ -551,7 +552,7 @@ def test_card_list_range_growth_at_the_end_during_a_touchpad_gesture_keeps_the_n
     _touch(win, PHASE.ScrollUpdate, -bar.maximum())
     assert bar.value() == bar.maximum(), "전제 — 맨 끝에 있다"
     maximum = bar.maximum()
-    win.resize(win.width(), win.height() - 10)
+    resize_synced(win, win.width(), win.height() - 10)
     _pump()
     assert bar.maximum() > maximum, "전제 — 스크롤 범위가 늘었다"
     assert bar.value() == bar.maximum()

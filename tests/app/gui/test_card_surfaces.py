@@ -24,6 +24,7 @@ from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 STATES = (
     DownloadState.WAITING,
@@ -119,7 +120,7 @@ def make_card(
 
 
 def resize_window(window, widget, width) -> None:
-    window.resize(width, widget.sizeHint().height() + 40)
+    resize_synced(window, width, widget.sizeHint().height() + 40)
     _pump()
     assert widget.width() == width, f"요청 폭 {width}px인데 실제 {widget.width()}px — 클램프"
 

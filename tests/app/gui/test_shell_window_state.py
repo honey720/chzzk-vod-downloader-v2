@@ -40,6 +40,7 @@ from tests.app.gui.card_helpers import (
     snapshot_top_levels,
 )
 from tests.support.settings_db import read_settings, write_settings
+from tests.app.gui.window_resize import resize_synced
 
 #: 테스트가 주입하는 작업 영역 — 주 화면.
 AVAILABLE = QRect(0, 0, 1920, 1040)
@@ -148,7 +149,7 @@ class TestRoundTrip:
         # 옮길 y(90)까지 더해도 실제 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
         height = min(650, room_on_screen(first).height() - 90)
         assert height != first.height(), "전제: 높이가 실제로 바뀐다"
-        first.resize(first.width(), height)
+        resize_synced(first, first.width(), height)
         first.move(QPoint(120, 90))
         QApplication.processEvents()
         assert first.height() == height, f"요청 높이 {height} · 실제 {first.height()}"
@@ -386,7 +387,7 @@ class TestMaximized:
     def test_maximized_state_is_saved_with_the_normal_geometry_and_restored(self) -> None:
         """최대화한 채 닫으면 플래그와 보통 크기가 함께 기록되고, 다음 창은 최대화로 뜬다."""
         first = _open()
-        first.resize(first.width(), 600)
+        resize_synced(first, first.width(), 600)
         first.move(QPoint(100, 80))
         QApplication.processEvents()
         normal = (first.pos().toTuple(), first.size().toTuple())

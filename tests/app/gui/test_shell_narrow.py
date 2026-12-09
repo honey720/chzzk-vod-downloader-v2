@@ -26,6 +26,7 @@ from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
 from typing import Never
 from tests.app.gui.filter_pick import pick_status
+from tests.app.gui.window_resize import resize_synced
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -74,7 +75,7 @@ def _pump() -> None:
 
 def _at_width(win: VodDownloader, width: int) -> None:
     """창을 `width`로 놓고 실제 폭이 요청과 같은지 단언한다 — resize()는 요청이지 결과가 아니다."""
-    win.resize(width, 700)
+    resize_synced(win, width, 700)
     win.show()
     _pump()
     assert win.width() == width, (

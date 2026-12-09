@@ -37,6 +37,7 @@ from tests.app.gui.card_helpers import (
     snapshot_top_levels,
 )
 from tests.app.gui.mouse_buttons import double_click
+from tests.app.gui.window_resize import resize_synced
 
 DEFAULT_DIR = "C:/dl"  # 전역 저장 위치 — 카드의 저장 위치가 이것이면 3줄에 보이지 않는다
 # 대체 글꼴(빈 글꼴 폴더)에서도 3줄이 접히지 않는 카드 폭(px) — 저장 위치 이름이 보여야 하는 테스트가 쓴다(#554)
@@ -350,8 +351,7 @@ class TestRows:
         card.item.downloadState = DownloadState.FAILED
         card.item.stateMessage = "실패"
         card.setData(card.item, 0)
-        card.resize(900, card.height())
-        QApplication.processEvents()
+        resize_synced(card, 900, card.height())
         label = card.directoryLabel
         assert label.isVisible()
         assert label.width() >= label.fontMetrics().horizontalAdvance("lck")
@@ -375,8 +375,7 @@ class TestRows:
         card = view.widgetFor(item)
         around = view.width() - card.width()  # 목록 폭 − 카드 폭(바깥 여백 · 테두리)
         # 카드 최소폭보다 좁은 창은 없다 — 카드가 최소폭을 받는 폭에서 잰다(글꼴과 무관)
-        view.resize(card.minimumSizeHint().width() + around, 400)
-        QApplication.processEvents()
+        resize_synced(view, card.minimumSizeHint().width() + around, 400)
         assert card.width() == card.minimumSizeHint().width(), "전제: 카드가 최소폭을 받았다"
         info = card.fileSizeLabel
         assert info.isVisible()
@@ -406,18 +405,16 @@ class TestRows:
         card.item.total_size = ""
         card.item.download_size = 3_400_000_000  # 3.17 GB
         card.setData(card.item, 0)
-        card.resize(300, card.height())
-        QApplication.processEvents()
+        resize_synced(card, 300, card.height())
         info, status = card.fileSizeLabel, card.statusLabel
         assert not card.pathIcon.isVisible(), "전제: 다 접혀 저장 위치가 빠졌다"
         info_full = info.fontMetrics().horizontalAdvance(info.text()) + 4
         # 상태 원 16 · 간격 4 · 줄여도 남는 상태 글(앞 세 글자 + 「…」, #554)
         kept = status.fontMetrics().horizontalAdvance(status.text()[:3] + "…") + 4
         row = 16 + 4 + kept + 4 + info_full + 10
-        card.resize(
-            row + 2 * 12 + 110 + 12, card.height()
+        resize_synced(
+            card, row + 2 * 12 + 110 + 12, card.height()
         )  # 행 안쪽 좌우 12(띠 행 — 테두리 없음, #611)
-        QApplication.processEvents()
         assert card.statusRow.width() == row, "전제: 3줄 폭이 계산한 폭이다"
         assert not info.isElided(), "정보 글이 상태 글보다 먼저 잘렸다"
         assert status.width() >= kept, "상태 글이 앞 세 글자와 「…」 몫보다 좁아졌다"
