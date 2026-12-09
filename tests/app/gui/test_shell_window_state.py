@@ -146,12 +146,16 @@ class TestRoundTrip:
         """실제 배선: 창을 옮기고 줄인 뒤 닫으면 기록되고, 다음 창이 같은 값으로 뜬다."""
         first = _open()
         resize_to(first, _record_width())  # 초기 규칙과 다른 값이어야 복원을 가를 수 있다
-        # 옮길 y(90)까지 더해도 실제 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
+        # 기록할 자리로 먼저 옮긴다 — 첫 창은 OS가 다른 화면에 띄울 수 있고, 화면을 넘으면 OS가 그 화면
+        # 배율에 맞춰 자리를 고친다. 그래서 한 번 더 옮겨 같은 화면 안에서 자리를 정한다(#784)
+        for _ in range(2):
+            first.move(QPoint(120, 90))
+            QApplication.processEvents()
+        # 옮긴 y(90)까지 더해도 옮긴 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
         height = min(650, room_on_screen(first).height() - 90)
         assert height != first.height(), "전제: 높이가 실제로 바뀐다"
         resize_synced(first, first.width(), height)
-        first.move(QPoint(120, 90))
-        QApplication.processEvents()
+        assert first.pos() == QPoint(120, 90), f"전제: 기록할 자리 · 실제 {first.pos().toTuple()}"
         assert first.height() == height, f"요청 높이 {height} · 실제 {first.height()}"
         expected = (first.pos().toTuple(), first.size().toTuple())
         assert first.close(), "closeEvent가 닫기를 거부했다"
