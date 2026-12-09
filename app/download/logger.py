@@ -231,7 +231,13 @@ class DownloadLogger:
         )
 
     def log_space_check(
-        self, stage: str, segments: int, output: int, checks, reestimate: int | None = None
+        self,
+        stage: str,
+        segments: int,
+        output: int,
+        checks,
+        reestimate: int | None = None,
+        log_only: bool = False,
     ) -> None:
         """받을 크기와 여유 공간을 견준 결과를 로깅합니다 — 세그먼트 다운로드와 구간 없는 mp4 (#309).
 
@@ -245,9 +251,12 @@ class DownloadLogger:
         폴더가 같은 볼륨) · temp · output이다. 어림이 실제와 얼마나 다른지는 이 줄의 segments를
         "Transfer completed"의 Bytes와 견주면 된다. reestimate는 전송 중 몇 번째 다시 어림인지
         (1부터)다 — 20개째와 세그먼트 수의 25 · 50 · 75%에서 다시 어림한다 (#695). 시작 전에는
-        None이다.
+        None이다. log_only는 그 어림을 멈춤 판정에 쓰지 않았다는 뜻이다 — 25% 지점보다 앞의
+        다시 어림이다 (#695).
         """
         round_note = f" - Reestimate {reestimate}" if reestimate is not None else ""
+        if log_only:
+            round_note += " (log only)"
         volumes = ", ".join(
             f"{where}: need {needed} / free {free}" for where, needed, free in checks
         )

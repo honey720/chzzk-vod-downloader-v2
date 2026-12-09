@@ -257,6 +257,24 @@ def test_space_check_line_tells_the_reestimate_only_during_transfer(tmp_path, mo
     )
 
 
+def test_space_check_line_marks_a_log_only_reestimate(tmp_path, monkeypatch) -> None:
+    """멈춤 판정에 쓰지 않은 다시 어림의 Space check 줄에는 "(log only)"가 붙어야 한다 (#695).
+
+    transfer(다시 어림 1, log_only 참), 같은 볼륨 need 30 / free 20
+    -> "Space check (transfer) - Reestimate 1 (log only) - Segments: 200 bytes - ..."
+    """
+    logger = _make_logger(tmp_path, monkeypatch)
+    logger.log_space_check("transfer", 200, 200, (("both", 30, 20),), reestimate=1, log_only=True)
+    log_file = Path(logger.log_file)
+    logger.save_and_close()
+
+    text = log_file.read_text(encoding="utf-8")
+    assert (
+        "Space check (transfer) - Reestimate 1 (log only) - Segments: 200 bytes"
+        " - Output: 200 bytes - both: need 30 / free 20" in text
+    )
+
+
 def test_stored_segments_line_is_added_without_changing_the_transfer_line(
     tmp_path, monkeypatch
 ) -> None:

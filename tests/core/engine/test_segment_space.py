@@ -208,6 +208,43 @@ def test_reestimate_passing_several_points_at_once_is_due_once() -> None:
     assert (space.reestimate_due(), space.reestimate_due(), space.reestimates) == (True, False, 1)
 
 
+@pytest.mark.parametrize(
+    ("count", "decides_at"),
+    [
+        (1000, [(20, False), (250, True), (500, True), (750, True)]),
+        (40, [(20, True), (30, True)]),
+        (24, [(20, True)]),
+    ],
+    ids=["1000", "40", "24"],
+)
+def test_reestimate_decides_only_from_a_quarter_of_the_segments(count, decides_at) -> None:
+    """다시 어림은 받은 수가 세그먼트 수의 25% 이상일 때만 멈춤 판정에 쓰여야 한다 (#695).
+
+    2초 세그먼트를 하나씩 받으며 다시 어림할 때마다 decides를 봄
+    -> 1000개: 20개째만 거짓 / 40개 · 24개: 25%가 20개보다 앞이라 20개째부터 참
+    """
+    space = SegmentSpace(_two_seconds(count))
+    seen = []
+    for index in range(count):
+        space.received(index, MEGA)
+        if space.reestimate_due():
+            seen.append((index + 1, space.decides))
+
+    assert seen == decides_at
+
+
+def test_reestimate_passing_a_quarter_at_once_decides() -> None:
+    """처음 물을 때 이미 25% 지점을 지났으면 그 다시 어림은 멈춤 판정에 쓰여야 한다 (#695).
+
+    2초 세그먼트 1000개, 300개를 받은 뒤 처음 물음 -> 참, decides 참
+    """
+    space = SegmentSpace(_two_seconds(1000))
+    for index in range(300):
+        space.received(index, MEGA)
+
+    assert (space.reestimate_due(), space.decides) == (True, True)
+
+
 SMALL = 60_000  # 앞부분 세그먼트 크기(바이트) — 다시보기 720p 앞 20개 실측 약 59KB
 LARGE = 700_000  # 뒷부분 세그먼트 크기(바이트) — 같은 다시보기 1,000번부터 실측 620 ~ 825KB
 

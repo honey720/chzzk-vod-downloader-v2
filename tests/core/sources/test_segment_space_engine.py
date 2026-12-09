@@ -259,6 +259,159 @@ def test_transfer_line_tells_which_reestimate_it_is(tmp_path, monkeypatch) -> No
     assert (run.finished, run.logger.reestimates) == (1, [("start", None), ("transfer", 1)])
 
 
+# ================================================================ 앞이 크고 뒤가 작은 다시보기 (#695)
+
+LONG_COUNT = 400  # 세그먼트 수 — 20개째(5%)가 25% 지점(100개째)보다 앞에 온다
+BIG_COUNT = 20  # 앞의 큰 세그먼트 수 — 20개째 어림은 큰 것만으로 낸다
+BIG_BYTES = CHUNK * 4  # 앞 세그먼트 하나의 크기 — 32,768바이트
+SMALL_BYTES = CHUNK  # 뒤 세그먼트 하나의 크기 — 8,192바이트
+QUARTER = 100  # 25% 지점 — 세그먼트 400개의 25%
+# 실제 전체 = 20 x 32,768 + 380 x 8,192 = 3,768,320바이트
+LONG_TOTAL = BIG_COUNT * BIG_BYTES + (LONG_COUNT - BIG_COUNT) * SMALL_BYTES
+
+
+def _long_sizes() -> list[int]:
+    """앞 20개는 32,768바이트, 뒤 380개는 8,192바이트인 크기 열."""
+    return [BIG_BYTES if index < BIG_COUNT else SMALL_BYTES for index in range(LONG_COUNT)]
+
+
+class StagedSession:
+    """크기 열을 정해 받는 m3u8 가짜 세션 — 문턱마다 세그먼트 요청을 붙잡았다가 차례로 푼다.
+
+    문턱 20 · 100을 두면 0~19번을 받은 뒤 20번부터, 0~99번을 받은 뒤 100번부터 요청이 멈춘다.
+    전송 중 줄이 하나 적힐 때마다 다음 문턱을 푼다 — 20개째와 25% 지점의 확인이 정확히 그 받은
+    수에서 돈다.
+    """
+
+    def __init__(self, sizes: list[int], holds: tuple[int, ...]) -> None:
+        self.sizes = sizes
+        self.holds = [(start, threading.Event()) for start in holds]
+        self.segments: list[int] = []  # 청한 세그먼트의 인덱스
+
+    def release_next(self) -> None:
+        """아직 붙잡고 있는 문턱 가운데 첫 것을 푼다."""
+        for _start, event in self.holds:
+            if not event.is_set():
+                event.set()
+                return
+
+    def release_all(self) -> None:
+        """모든 문턱을 푼다 — 실패 뒤 받는 스레드가 끝나게 한다."""
+        for _start, event in self.holds:
+            event.set()
+
+    def get(self, url: str, **kwargs: object) -> TextResponse | StreamResponse:
+        if url.endswith(".m3u8"):
+            lines = ["#EXTM3U", "#EXT-X-VERSION:7", '#EXT-X-MAP:URI="init.m4s"']
+            for index in range(len(self.sizes)):
+                lines += [f"#EXTINF:{SECONDS:.3f},", f"seg_{index}.m4v"]
+            lines.append("#EXT-X-ENDLIST")
+            return TextResponse(text="\n".join(lines))
+        if url.endswith("init.m4s"):
+            return TextResponse(content=INIT_CONTENT)
+        index = int(url.rsplit("seg_", 1)[1].removesuffix(".m4v"))
+        self.segments.append(index)
+        for start, event in self.holds:
+            if index >= start:
+                event.wait(timeout=30)
+        return StreamResponse(media_segment(self.sizes[index], bytes([index % 250 + 1])), 0.0)
+
+
+class StagedLogger(RunLogger):
+    """전송 중 여유 공간 줄을 적는 로거 — 줄 하나마다 세션의 다음 문턱을 푼다."""
+
+    def __init__(self, session: StagedSession) -> None:
+        super().__init__()
+        # 전송 중 줄마다 (몇 번째 다시 어림, 로그만인지, 본 볼륨들)
+        self.transfer: list[tuple[int | None, bool, tuple]] = []
+        self._session = session
+
+    def log_space_check(
+        self,
+        stage: str,
+        segments: int,
+        output: int,
+        checks: tuple,
+        reestimate: int | None = None,
+        log_only: bool = False,
+    ) -> None:
+        if stage == "transfer":
+            self.transfer.append((reestimate, log_only, checks))
+            self._session.release_next()
+
+
+def _run_long(
+    tmp_path, monkeypatch, free: int
+) -> tuple[list[BaseException], list[int], StagedLogger]:
+    """앞 큼 · 뒤 작음 400개를 여유 공간 free로 받는다 — (실패 목록, 완료 목록, 로거)."""
+    data = DownloadData(
+        base_url=BASE_URL,
+        vod_url="https://chzzk.naver.com/video/1",
+        output_path=str(tmp_path / "out.mp4"),
+        resolution=1080,
+        content_type="m3u8",
+    )
+    session = StagedSession(_long_sizes(), (BIG_COUNT, QUARTER))
+    logger = StagedLogger(session)
+    monkeypatch.setattr(m3u8_module, "get_thread_session", lambda: session)
+    monkeypatch.setattr(base_module, "remux_stream", _passthrough_remux_stream)
+    monkeypatch.setattr(space_module, "same_volume", lambda a, b: True)
+    monkeypatch.setattr(space_module, "free_bytes", lambda folder: free)
+    monkeypatch.setattr(space_module, "MARGIN_BYTES", 0)  # 여유분은 비율 몫만 — 크기 열로 가른다
+    failures: list[BaseException] = []
+    finished: list[int] = []
+
+    def on_failed(exc: BaseException) -> None:
+        failures.append(exc)
+        session.release_all()
+
+    engine = M3U8Downloader(
+        data, logger, on_finished=lambda: finished.append(1), on_failed=on_failed
+    )
+    engine._slow_speed_threshold_kb_s = 0  # 러너 속도와 무관하게 — 저속 재큐를 끈다
+    data.model.start()
+    thread = threading.Thread(target=engine.run, daemon=True)
+    thread.start()
+    thread.join(timeout=60)
+    assert not thread.is_alive(), "엔진이 끝나지 않았다"
+    return failures, finished, logger
+
+
+def test_early_reestimate_does_not_stop_a_vod_whose_front_is_bigger(tmp_path, monkeypatch) -> None:
+    """앞이 큰 다시보기는 여유 공간이 실제 전체의 1.5배면 20개째 어림이 커도 끝까지 받아야 한다.
+
+    세그먼트 400개(2초), 0~19번 32,768바이트 · 20~399번 8,192바이트, 실제 전체 3,768,320,
+    여유 = 실제 전체 x 1.5, 여유분 256MiB 몫 0, 시작 전 확인 없음(비트레이트 선언 없음)
+    20개째 어림 = 400 x 32,768 -> 필요 = 380 x 32,768 x 1.1 = 13,697,024 > 여유 5,652,480
+    -> 완료 1회, 실패 0건, 전송 중 줄: 1번째는 로그만, 2번째(25% 지점)부터는 로그만이 아님
+    """
+    failures, finished, logger = _run_long(tmp_path, monkeypatch, free=LONG_TOTAL * 3 // 2)
+
+    assert (finished, failures) == ([1], [])
+    assert [(n, log_only) for n, log_only, _checks in logger.transfer[:2]] == [
+        (1, True),
+        (2, False),
+    ]
+
+
+def test_quarter_reestimate_stops_when_the_vod_does_not_fit(tmp_path, monkeypatch) -> None:
+    """여유 공간이 실제 전체보다 작으면 25% 지점의 어림으로 전송을 멈추고 실패해야 한다.
+
+    세그먼트 400개(2초), 0~19번 32,768바이트 · 20~399번 8,192바이트, 실제 전체 3,768,320,
+    여유 = 실제 전체 x 0.9, 여유분 256MiB 몫 0
+    25% 지점(100개 받음) 어림: 받은 1,310,720 + 300개 x 13,107.2 = 5,242,880
+    -> 실패 1건(DiskSpaceError, needed = 남은 3,932,160 x 1.1 = 4,325,376, free = 여유), 완료 0회,
+       전송 중 줄 2개: (1, 로그만) · (2, 로그만 아님)
+    """
+    free = LONG_TOTAL * 9 // 10
+
+    failures, finished, logger = _run_long(tmp_path, monkeypatch, free=free)
+
+    assert [(type(e), e.needed, e.free) for e in failures] == [(DiskSpaceError, 4_325_376, free)]
+    assert finished == []
+    assert [(n, log_only) for n, log_only, _checks in logger.transfer] == [(1, True), (2, False)]
+
+
 def test_volumes_apart_are_checked_one_by_one(tmp_path, monkeypatch) -> None:
     """임시 폴더와 저장 폴더가 다른 볼륨이면 볼륨마다 따로 견줘야 한다.
 
