@@ -15,6 +15,7 @@ from app.widgets import tip_bubble
 from tests.app.gui.card_helpers import bubble_text_for, enter, leave, send_enter, send_leave
 from tests.app.gui.test_card_edit_dialog import _open
 from tests.app.gui.window_switch import activate_other_window
+from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _apply_production_qss,
     _destroy_windows,
@@ -191,8 +192,7 @@ class TestTextTipDelay:
         """
         widget = _target(qtbot, tmp_path, where, name)
         dialog = widget.window()
-        dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, dialog, 3000)
         send_enter(widget)
         assert tip_bubble.tip_filter().pending() is widget, "전제: 글 위젯을 기다린다"
         other = activate_other_window(dialog)

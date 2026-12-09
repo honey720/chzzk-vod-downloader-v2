@@ -27,6 +27,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     basis,
     open_window,
 )
+from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.test_setting_check_rows import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     OFF_ROW,
     _box_edge,
@@ -65,8 +66,7 @@ def selecting(
 ) -> Iterator[VodDownloader]:
     """대기 카드 하나를 둔 메인 창 — 선택 모드 · 선택 줄 보임 · 창 활성 · 포인터는 왼쪽 위. 끝나면 숨긴다."""
     win = open_window(tmp_path, _make_item(str(tmp_path)))
-    win.activateWindow()
-    qtbot.waitUntil(win.isActiveWindow, timeout=WAIT_MS)
+    activate_and_wait(qtbot, win, WAIT_MS)
     win.selectButton.click()
     bar = win.selectBar
     qtbot.waitUntil(lambda: bar.isVisible() and bar.graphicsEffect() is None, timeout=WAIT_MS)

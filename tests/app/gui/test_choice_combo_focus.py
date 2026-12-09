@@ -29,6 +29,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     open_window,
 )
 from tests.support.settings_db import write_settings
+from tests.app.gui.active_wait import activate_and_wait
 
 # 모든 테스트가 대화상자를 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -65,8 +66,7 @@ def scheme(qapp: QApplication, request: pytest.FixtureRequest) -> Iterator[str]:
 def _ready(qtbot: QtBot, dialog: QWidget) -> None:
     """창을 활성으로 만들고 포인터를 왼쪽 위 귀퉁이에 둔다(합성 이동)."""
     qtbot.waitExposed(dialog)
-    dialog.activateWindow()
-    qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+    activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
     _park(dialog)
 
 
@@ -135,8 +135,7 @@ def _leave(qtbot: QtBot, dialog: QWidget, combo: ChoiceCombo) -> None:
     칸을 한 번 거쳐야 Qt가 나감을 보낸다(메뉴가 열린 동안 마지막으로 받은 위젯이 메뉴다). 키를 메뉴의 `QWindow`에 보내면
     offscreen에서 창 활성이 메뉴에 남으므로 다시 활성으로 만든다.
     """
-    dialog.activateWindow()
-    qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+    activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
     middle = combo.mapTo(dialog, combo.rect().center())
     for step in (0, 3):  # 누른 자리와 같은 자리로 가는 이동은 무시될 수 있다 — 두 점을 지난다
         QTest.mouseMove(dialog.windowHandle(), middle + QPoint(step, 0))

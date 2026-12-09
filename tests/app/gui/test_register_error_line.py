@@ -28,6 +28,7 @@ import app.views.mainWindow as mw_mod
 from app.views.mainWindow import VodDownloader
 from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.error_tip_helpers import PressCounter, click_bubble
+from tests.app.gui.active_wait import activate_and_wait
 
 
 class _ControlledFetchJob(QObject):
@@ -233,8 +234,7 @@ class TestErrorLine:
 
 def _focus_url(qtbot: QtBot, win: VodDownloader) -> None:
     """창을 활성으로 하고 URL 칸에 Tab 초점을 준다."""
-    win.activateWindow()
-    qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+    activate_and_wait(qtbot, win, 3000)
     win.urlInput.setFocus(Qt.FocusReason.TabFocusReason)
     qtbot.waitUntil(win.urlInput.hasFocus, timeout=3000)
 

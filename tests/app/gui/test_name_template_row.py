@@ -43,6 +43,7 @@ from tests.app.gui.test_section_editor import _make_item
 from tests.app.gui.test_dialog_tip_delay import _hide_bubble  # noqa: F401 — 픽스처
 from tests.app.gui.test_setting_check_rows import language  # noqa: F401 — 픽스처
 from tests.support.settings_db import read_rows, read_settings, write_settings
+from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.window_resize import resize_synced
 
 # 설정 창을 활성으로 만드는 테스트가 있다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
@@ -97,8 +98,7 @@ def opened(qtbot: QtBot) -> Opener:
         qtbot.addWidget(dialog, before_close_func=lambda widget: widget.hide())
         dialog.show()
         qtbot.waitExposed(dialog)
-        dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=WAIT_MS)
+        activate_and_wait(qtbot, dialog, WAIT_MS)
         dialog.showTab(TAB_KEYS.index("download"))
         _pump()
         bar = dialog.pageScroll["download"].verticalScrollBar()

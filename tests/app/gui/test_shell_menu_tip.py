@@ -21,6 +21,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.window_resize import resize_synced
 
 
@@ -292,8 +293,7 @@ def test_moving_from_the_add_tip_onto_the_select_button_shows_the_select_tip(
         # 화면 안에 들어오는 폭 — offscreen 화면은 배율 1.5면 논리 533px라 넓은 창의 말풍선은 화면 안으로 밀린다
         window.resize(window.minimumWidth() + 100, 500)
         window.urlInput.setText("https://chzzk.naver.com/video/1")
-        window.activateWindow()
-        qtbot.waitUntil(window.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, window, 3000)
         _move_in_window(window, QPoint(1, 1))
         add, select = window.fetchButton, window.selectButton
         _move_in_window(window, add.mapTo(window, add.rect().center()))

@@ -25,6 +25,7 @@ from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from tests.app.gui import card_helpers
 from tests.app.gui.card_helpers import enter, resize_to, shown, unfold
+from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _apply_production_qss,
     _destroy_windows,
@@ -131,8 +132,7 @@ def _off_grid_end(win: VodDownloader) -> None:
 
 def _focus_card(qtbot: QtBot, win: VodDownloader, card: ContentItemWidget) -> None:
     """창이 활성이 된 뒤 카드에 Tab 초점을 준다(#561 — 활성 전 초점은 사유가 바뀐다)."""
-    win.activateWindow()
-    qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+    activate_and_wait(qtbot, win, 3000)
     card.setFocus(Qt.FocusReason.TabFocusReason)
     qtbot.waitUntil(card.hasFocus, timeout=3000)
 
@@ -690,8 +690,7 @@ class TestCardTextTipDelay:
         """
         item = _make_item(str(tmp_path))
         win = open_window(tmp_path, item)
-        win.activateWindow()
-        qtbot.waitUntil(win.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, win, 3000)
         card = _hovered_card(win, item)
         card_helpers.send_enter(card.editButton)
         assert tip_bubble.tip_filter().pending() is card.editButton, "전제: ✎를 기다린다"
