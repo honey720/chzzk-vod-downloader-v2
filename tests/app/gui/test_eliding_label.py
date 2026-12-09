@@ -10,6 +10,7 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from app.widgets.eliding_label import ElidingLabel
+from tests.app.gui.window_resize import resize_synced
 
 
 class TestSizePolicy:
@@ -80,12 +81,10 @@ class TestElision:
         full = "This is a moderately long piece of text for resize testing"
         label.setText(full)
 
-        label.resize(2000, 20)
-        qapp.processEvents()
+        resize_synced(label, 2000, 20)
         wide_rendered = ElidingLabel.__mro__[1].text(label)
 
-        label.resize(40, 20)
-        qapp.processEvents()
+        resize_synced(label, 40, 20)
         narrow_rendered = ElidingLabel.__mro__[1].text(label)
 
         assert wide_rendered == full
@@ -150,7 +149,7 @@ class TestTipWhenElided:
     @staticmethod
     def _resize(label: ElidingLabel, width: int) -> None:
         """폭을 바꾸고 보인다 — 숨은 위젯은 resizeEvent가 표시 때까지 미뤄진다."""
-        label.resize(width, 20)
+        resize_synced(label, width, 20)
         label.show()
         QApplication.processEvents()
 
@@ -249,7 +248,7 @@ class TestMaxLines:
     @staticmethod
     def _show(label: ElidingLabel, width: int) -> list[str]:
         """폭을 바꾸고 보인 뒤 보이는 줄 목록을 돌려준다."""
-        label.resize(width, 20)
+        resize_synced(label, width, 20)
         label.show()
         QApplication.processEvents()
         return QLabel.text(label).split("\n")

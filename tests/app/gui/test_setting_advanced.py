@@ -33,6 +33,7 @@ from tests.app.gui.test_header_layout import _waiting_item
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.test_theme_switch import theme_sandbox
 from tests.support.settings_db import read_rows, read_settings, write_settings
+from tests.app.gui.window_resize import resize_synced
 
 QSS_PATH = main_module.resource_path(theme.QSS_RELATIVE_PATH)
 PROMPT_WAIT_MS = 3000  # 확인 대화상자가 뜨기를 기다리는 한도(ms)
@@ -309,8 +310,7 @@ def test_version_text_is_the_whole_version(
     monkeypatch.setattr(dialog_module.config, "get_app_version", lambda: "9.8.7+dev.1-gabc")
     dialog = opened()
     dialog.showTab(4)
-    dialog.resize(dialog.maximumWidth(), dialog.height())
-    QApplication.processEvents()
+    resize_synced(dialog, dialog.maximumWidth(), dialog.height())
     assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
     assert dialog.versionText.text() == "9.8.7+dev.1-gabc"
 
@@ -360,8 +360,7 @@ def test_a_portable_run_keeps_the_version_text(
     set_portable(monkeypatch, True)
     dialog = opened()
     dialog.showTab(4)
-    dialog.resize(dialog.maximumWidth(), dialog.height())
-    QApplication.processEvents()
+    resize_synced(dialog, dialog.maximumWidth(), dialog.height())
     assert dialog.versionText.isVisible(), "전제 — 글이 보인다"
     assert dialog.versionText.text() == "2.12.0"
 
@@ -619,8 +618,7 @@ def test_window_record_stays_deleted_until_the_window_moves(
     assert read_rows() == {}, "전제 — 초기화됐다"
     if moved:
         before = window.size()
-        window.resize(before.width() - 20, before.height() + 20)
-        QApplication.processEvents()
+        resize_synced(window, before.width() - 20, before.height() + 20)
         assert window.size() != before, "전제 — 크기가 바뀌었다"
     window._rememberWindowState()
     assert set(read_rows()) == ({"window"} if moved else set())

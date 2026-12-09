@@ -20,6 +20,7 @@ from app.views.dialog import DISPLAY_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
 from tests.support.settings_db import write_settings
 from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 테스트가 설정 창을 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -111,7 +112,7 @@ def opened(qtbot: QtBot) -> Callable[[int], SettingDialog]:
         dialog.show()
         qtbot.waitExposed(dialog)
         dialog.showTab(DISPLAY_TAB)
-        dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.height())
+        resize_synced(dialog, dialog.minimumSizeHint().width() + extra, dialog.height())
         _pump()
         assert dialog.width() == dialog.minimumSizeHint().width() + extra, "전제: 요청한 폭"
         activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)

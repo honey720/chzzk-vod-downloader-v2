@@ -44,6 +44,7 @@ from tests.app.gui.test_dialog_tip_delay import _hide_bubble  # noqa: F401 — �
 from tests.app.gui.test_setting_check_rows import language  # noqa: F401 — 픽스처
 from tests.support.settings_db import read_rows, read_settings, write_settings
 from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 # 설정 창을 활성으로 만드는 테스트가 있다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -144,7 +145,7 @@ def test_chips_share_one_width_and_the_edges_of_the_field(opened: Opener, extra:
     폭 차 ≤ 1(나머지 px), 칸 ↔ 칩 · 칩 줄 사이 · 칩 열 사이 · 칩 ↔ 미리 보기 = 4
     """
     dialog = opened()
-    dialog.resize(dialog.minimumSizeHint().width() + extra, dialog.height())
+    resize_synced(dialog, dialog.minimumSizeHint().width() + extra, dialog.height())
     _pump()
     assert dialog.width() == dialog.minimumSizeHint().width() + extra, "전제 — 요청한 폭"
     box = dialog.nameTemplateBox
@@ -468,7 +469,7 @@ def test_error_bubble_follows_the_field_when_the_page_scrolls(qtbot: QtBot, open
     최소 높이 창, 끝에서 10 위로 -> 말풍선 ↔ 칸 세로 거리 그대로, 맨 위로 -> 말풍선 닫힘
     """
     dialog = opened()
-    dialog.resize(dialog.minimumSizeHint())
+    resize_synced(dialog, dialog.minimumSizeHint())
     _pump()
     bar = dialog.pageScroll["download"].verticalScrollBar()
     bar.setValue(bar.maximum() - 20)
@@ -610,7 +611,7 @@ def _just_over(dialog: SettingDialog, unit: str, width: int) -> str:
 
 def _width_to(dialog: SettingDialog, width: int) -> None:
     """창 폭을 바꾸고 실제 폭이 요청과 같은지 단언한다."""
-    dialog.resize(width, dialog.height())
+    resize_synced(dialog, width, dialog.height())
     _pump()
     assert dialog.width() == width, f"전제 — 요청 폭 {width}, 실제 {dialog.width()}"
 

@@ -38,6 +38,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     press_ok,
     set_rows,
 )
+from tests.app.gui.window_resize import resize_synced
 
 CARD_LEFT = 0  # 카드 행 왼쪽 끝 ↔ 목록 왼쪽 끝(px) — 띠 목록(설계 §13, #611)
 CARD_GAP = 0  # 카드 사이(px) — 띠 목록은 행 사이 구분선 하나(#611)
@@ -124,7 +125,7 @@ def _off_grid_end(win: VodDownloader) -> None:
     for _ in range(9):
         if bar.maximum() % CELL:
             return
-        win.resize(win.width(), win.height() - 10)
+        resize_synced(win, win.width(), win.height() - 10)
         _pump()
     raise AssertionError("맨 끝이 칸 경계가 아닌 창 높이를 찾지 못했다")
 
@@ -409,9 +410,9 @@ class TestListScroll:
             "제목 내림차순": lambda: order.setSort("title", True),
             "지움": lambda: win.contentManager.removeItems(items[10:12]),
             "맨 끝": lambda: bar.setValue(bar.maximum()),
-            "창 +37": lambda: win.resize(win.width(), win.height() + 37),
-            "창 −53": lambda: win.resize(win.width(), win.height() - 53),
-            "창 +101": lambda: win.resize(win.width(), win.height() + 101),
+            "창 +37": lambda: resize_synced(win, win.width(), win.height() + 37),
+            "창 −53": lambda: resize_synced(win, win.width(), win.height() - 53),
+            "창 +101": lambda: resize_synced(win, win.width(), win.height() + 101),
         }
         for name, step in steps.items():
             step()
@@ -432,8 +433,8 @@ class TestListScroll:
         bar.setValue(bar.maximum())
         _pump()
         steps = {
-            "창 −53": lambda: win.resize(win.width(), win.height() - 53),
-            "창 +37": lambda: win.resize(win.width(), win.height() + 37),
+            "창 −53": lambda: resize_synced(win, win.width(), win.height() - 53),
+            "창 +37": lambda: resize_synced(win, win.width(), win.height() + 37),
             "카드 더함": lambda: win.contentManager.model.addItem(
                 _make_item(str(tmp_path), title="더한 카드")
             ),
@@ -447,7 +448,7 @@ class TestListScroll:
             assert bar.value() == bar.maximum(), f"{name} 뒤 {bar.value()}(맨 끝 {bar.maximum()})"
         bar.setValue(3 * CELL)
         _pump()
-        win.resize(win.width(), win.height() - 53)
+        resize_synced(win, win.width(), win.height() - 53)
         _pump()
         assert bar.value() == 3 * CELL
 
@@ -802,8 +803,7 @@ class TestCardTextTipsAfterDelay:
         """
         item = _make_item(str(tmp_path))
         win = open_window(tmp_path, item)
-        win.resize(card_helpers.ROOMY_WIDTH, win.height())
-        QApplication.processEvents()
+        resize_synced(win, card_helpers.ROOMY_WIDTH, win.height())
         card = _hovered_card(win, item)
         title = card.titleLabel
         assert title.isVisible() and not title.isElided(), "전제: 제목이 보이고 다 보인다"
@@ -823,15 +823,13 @@ class TestCardTextTipsAfterDelay:
         item = _make_item(str(tmp_path))
         item.title = "넓히면 다 보이는 제목 " * 6
         win = open_window(tmp_path, item)
-        win.resize(win.minimumSizeHint().width(), win.height())
-        QApplication.processEvents()
+        resize_synced(win, win.minimumSizeHint().width(), win.height())
         card = _hovered_card(win, item)
         title = card.titleLabel
         assert title.isVisible() and title.isElided(), "전제: 좁은 창에서 제목이 잘린다"
         # 기본 템플릿 "{video_id} {channel} {title} {resolution}" — 영상 id는 주소 끝 "제목"이다
         assert title.toolTip() == "제목 채널 " + item.title.rstrip() + " 1080p.mp4"
-        win.resize(card_helpers.ROOMY_WIDTH, win.height())
-        QApplication.processEvents()
+        resize_synced(win, card_helpers.ROOMY_WIDTH, win.height())
         assert not title.isElided(), "전제: 넓힌 창에서 제목이 다 보인다"
         assert title.toolTip() == ""
         enter(title)

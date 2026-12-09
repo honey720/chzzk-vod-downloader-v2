@@ -44,6 +44,7 @@ import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style
 from tests.support.settings_db import write_settings
+from tests.app.gui.window_resize import resize_synced
 
 #: 각 탭 쪽의 (라벨, 필드) 짝 — objectName. 도움말 버튼은 라벨 열에 홀로 있다.
 ROWS = {
@@ -156,8 +157,7 @@ def dialog(qapp) -> Iterator[SettingDialog]:
 
 def _at_width(dlg: SettingDialog, extra: int) -> None:
     """창을 최소폭 + extra 로 놓고 레이아웃을 정착시킨다."""
-    dlg.resize(dlg.minimumSizeHint().width() + extra, dlg.height())
-    QApplication.processEvents()
+    resize_synced(dlg, dlg.minimumSizeHint().width() + extra, dlg.height())
     assert dlg.width() == dlg.minimumSizeHint().width() + extra, "폭이 요청대로 안 잡혔다 — 전제"
 
 
@@ -172,8 +172,7 @@ def _past_cap(dlg: SettingDialog, extra: int) -> None:
     """창을 최소폭 + extra(창 최대 폭보다 넓게)로 요청하고 창 폭이 최대 폭에서 멈췄는지 본다."""
     requested = dlg.minimumSizeHint().width() + extra
     assert requested > WINDOW_CAP, f"전제 — 요청 폭 {requested} > {WINDOW_CAP}"
-    dlg.resize(requested, dlg.height())
-    QApplication.processEvents()
+    resize_synced(dlg, requested, dlg.height())
     assert dlg.width() == WINDOW_CAP, f"창 폭 {dlg.width()} ≠ {WINDOW_CAP}"
 
 
@@ -456,13 +455,11 @@ def test_extra_height_stays_below_the_rows(dialog) -> None:
     창이 커지면 먼저 제 sizeHint까지 펴진다(구 폼의 `min(행 높이, ×7/4)` 규칙 그대로).
     그 몇 px은 이 게이트가 재려는 것이 아니다 — sizeHint에서 시작하면 그 단계가 없다.
     """
-    dialog.resize(dialog.sizeHint())
-    QApplication.processEvents()
+    resize_synced(dialog, dialog.sizeHint())
     at_hint = _rows_top_left(dialog)
     box_heights = {name: _show_page(dialog, name).height() for name in ROWS}
 
-    dialog.resize(dialog.sizeHint().width(), dialog.sizeHint().height() + 240)
-    QApplication.processEvents()
+    resize_synced(dialog, dialog.sizeHint().width(), dialog.sizeHint().height() + 240)
     for name in ROWS:
         assert _show_page(dialog, name).height() > box_heights[name], (
             f"{name}: 탭 쪽이 같이 안 늘어났다 — 전제"

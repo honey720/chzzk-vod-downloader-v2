@@ -29,6 +29,7 @@ from tests.app.gui.test_setting_row_rules import styled  # noqa: F401 — 픽스
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.support.settings_db import read_settings, write_settings
 from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 NOTICE_EN = "The language changes after you restart the app."  # 본 창 알림 원문
 RESTART_WORDS = ("restart", "다시 시작")  # 다시 시작 버튼이 있다면 글에 들 낱말
@@ -324,8 +325,7 @@ def _notice_over_save_location(window: VodDownloader) -> QPoint:
 
     창을 최소폭으로 둔다 — 알림이 드롭다운 위에 겹치는지가 창 폭에 달리지 않게(#713).
     """
-    window.resize(window.minimumWidth(), window.height())
-    QApplication.processEvents()
+    resize_synced(window, window.minimumWidth(), window.height())
     assert window.width() == window.minimumWidth(), "전제: 창이 최소폭이다"
 
     def act(dialog: SettingDialog) -> None:

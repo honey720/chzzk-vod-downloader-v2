@@ -41,6 +41,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     basis,
     open_window,
 )
+from tests.app.gui.window_resize import resize_synced
 
 SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합
 WAIT_MS = 3000  # 초점 · 활성을 기다리는 한도(ms) — X11 · xvfb는 활성이 비동기로 온다
@@ -202,7 +203,7 @@ def main_window(tmp_path: Path, basis: type) -> Iterator[VodDownloader]:  # noqa
     """대기 카드 하나를 둔 메인 창 — 바 버튼이 모두 보이는 폭. 끝나면 숨긴다."""
     item = _make_item(str(tmp_path))
     win = open_window(tmp_path, item)
-    win.resize(win.minimumWidth() + WIDE, 700)
+    resize_synced(win, win.minimumWidth() + WIDE, 700)
     _pump()
     yield win
     win.hide()

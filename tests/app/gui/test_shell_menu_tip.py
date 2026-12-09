@@ -22,6 +22,7 @@ from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
 from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
@@ -916,7 +917,7 @@ def test_the_save_location_folder_is_muted_and_the_caret_is_a_chevron(
     theme.set_color_scheme(scheme)
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
-    window.resize(window.minimumWidth() + 900, 600)
+    resize_synced(window, window.minimumWidth() + 900, 600)
     _pump()
     button = window.saveLocationButton
     assert not button.isCompact(), "전제: 글 모양"

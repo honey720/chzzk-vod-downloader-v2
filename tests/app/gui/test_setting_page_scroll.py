@@ -30,6 +30,7 @@ from app.views.dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
 from tests.support.settings_db import write_settings
 from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 테스트가 대화상자를 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -124,7 +125,7 @@ def opened(qtbot: QtBot, styled: None, language: Callable[[str], None]) -> Opene
 
 def _shrink(dialog: SettingDialog) -> None:
     """창을 최소 크기로 줄인다."""
-    dialog.resize(dialog.minimumSizeHint())
+    resize_synced(dialog, dialog.minimumSizeHint())
     _pump()
     assert dialog.height() == dialog.minimumSizeHint().height(), "전제 — 최소 높이"
 

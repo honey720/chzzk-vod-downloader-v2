@@ -37,6 +37,7 @@ from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import resize_to, shown, hold_style
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 #: 좁게(요소가 꽉 참)·기본·아주 넓게(실기 와이드 모니터 — 결함이 실제로
 #: 발견된 조건).
@@ -134,7 +135,7 @@ def _at_width(widget, width) -> None:
     # 높이는 자연값(sizeHint)을 쓴다 — 임의 고정 높이를 강제하면 세로 여분이
     # 행 사이로 분배돼 실제 목록(카드가 자기 hint 높이를 받는)과 다른
     # 조건에서 재게 된다.
-    widget.resize(width, widget.sizeHint().height())
+    resize_synced(widget, width, widget.sizeHint().height())
     widget.show()
     QApplication.processEvents()
 
