@@ -4,10 +4,12 @@
 키보드 초점은 실제 Tab 키로 낸다. 기대색은 토큰이다.
 """
 
+import gc
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import shiboken6
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor
@@ -193,6 +195,20 @@ def _tab_to(qtbot: QtBot, dialog: QWidget, target: QWidget) -> None:
             _pump()
     qtbot.waitUntil(target.hasFocus, timeout=ACTIVE_WAIT_MS)
     _pump()
+
+
+# ---- 픽스처 ----
+
+
+def test_field_survives_cyclic_gc(field: tuple[QWidget, ChoiceCombo]) -> None:
+    """`field`가 돌려준 창 · 선택 칸은 본문 앞에서 순환 GC가 돌아도 C++ 객체가 살아 있어야 한다.
+
+    설정 창 · 편집 창, 다크 · 라이트, 본문 첫 줄 `gc.collect()` -> 창 · 칸 모두 `shiboken6.isValid` 참 (#788)
+    """
+    dialog, combo = field
+    gc.collect()
+    assert shiboken6.isValid(dialog), "창이 파괴됐다"
+    assert shiboken6.isValid(combo), "선택 칸이 파괴됐다"
 
 
 # ---- 선택 칸 강조 테두리 ----
