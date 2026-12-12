@@ -92,6 +92,8 @@ def test_bench_thread_control_replay(
 
     changes = _decisions(times, targets)
     seconds = [now - before for before, now in zip([times[0] - 1.0, *times], times, strict=False)]
+    # sample 하나가 대표하는 구간 동안 연결 수는 그 sample을 처리하기 전의 목표다
+    held = [START_TARGET, *targets[:-1]]
     record_property(
         "bench",
         json.dumps(
@@ -105,12 +107,12 @@ def test_bench_thread_control_replay(
                 "threads_max": max(targets),
                 "threads_min": min(targets),
                 "threads_avg": round(
-                    sum(t * s for t, s in zip(targets, seconds, strict=True)) / sum(seconds), 2
+                    sum(t * s for t, s in zip(held, seconds, strict=True)) / sum(seconds), 2
                 ),
                 "below_4_s": round(
-                    sum(s for t, s in zip(targets, seconds, strict=True) if t < LOW_THREADS), 1
+                    sum(s for t, s in zip(held, seconds, strict=True) if t < LOW_THREADS), 1
                 ),
-                "at_1_s": round(sum(s for t, s in zip(targets, seconds, strict=True) if t == 1), 1),
+                "at_1_s": round(sum(s for t, s in zip(held, seconds, strict=True) if t == 1), 1),
                 "flip_flops": _flip_flops(changes),
                 "halvings": controller.halvings,
             },

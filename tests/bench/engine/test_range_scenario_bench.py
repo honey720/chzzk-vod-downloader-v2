@@ -212,33 +212,49 @@ def _passthrough_remux_stream(chunks: Iterator[bytes], dst_path: str, **_wait: o
             handle.write(chunk)
 
 
-def _thread_summary(samples: list[tuple[float, int]]) -> dict:
-    """목표 연결 수 시계열 요약 — 최고 · 최저 · 평균 · 4 아래 · 1인 시간."""
-    if not samples:
-        return {}
+def _thread_summary(samples: list[tuple[float, int]], ended: float) -> dict:
+    """목표 연결 수 시계열 요약 — 최고 · 최저 · 시간 가중 평균 · 4 아래 · 1인 시간.
+
+    sample 하나의 목표는 다음 sample(마지막이면 `ended`)까지 이어진 것으로 본다 — sample 간격이 스케줄링으로
+    늘어도 시간이 그대로 실린다.
+
+    Args:
+        samples: (시작부터 지난 초, 목표 연결 수) 열 — 첫 항목은 시작 시각(0초)
+        ended: 받기가 끝난 시각(시작부터 지난 초)
+    """
     targets = [target for _, target in samples]
+    ends = [at for at, _ in samples[1:]] + [ended]
+    spans = [end - at for (at, _), end in zip(samples, ends, strict=True)]
+    held = list(zip(targets, spans, strict=True))
     return {
         "threads_max": max(targets),
         "threads_min": min(targets),
-        "threads_avg": round(sum(targets) / len(targets), 2),
-        "below_4_s": round(sum(SAMPLE_SECONDS for t in targets if t < LOW_THREADS), 2),
-        "at_1_s": round(sum(SAMPLE_SECONDS for t in targets if t == 1), 2),
+        "threads_avg": round(sum(t * s for t, s in held) / max(sum(spans), 1e-9), 2),
+        "below_4_s": round(sum(s for t, s in held if t < LOW_THREADS), 2),
+        "at_1_s": round(sum(s for t, s in held if t == 1), 2),
         "changes": sum(1 for a, b in zip(targets, targets[1:], strict=False) if a != b),
     }
 
 
-def _run(engine: object, data: DownloadData, finished: threading.Event) -> list[tuple[float, int]]:
-    """엔진을 워커 스레드로 끝까지 돌리며 목표 연결 수를 읽는다."""
-    samples: list[tuple[float, int]] = []
+def _run(
+    engine: object, data: DownloadData, done: threading.Event
+) -> tuple[list[tuple[float, int]], float]:
+    """엔진을 워커 스레드로 끝까지(완료 · 실패) 돌리며 목표 연결 수를 읽는다.
+
+    Returns:
+        (시작부터 지난 초, 목표 연결 수) 열과 끝난 시각(시작부터 지난 초)
+    """
     data.model.start()
     worker = threading.Thread(target=engine.run, daemon=True)
     started = time.monotonic()
+    samples: list[tuple[float, int]] = [(0.0, data.adjust_threads)]
     worker.start()
-    while not finished.wait(SAMPLE_SECONDS):
+    while not done.wait(SAMPLE_SECONDS):
         samples.append((time.monotonic() - started, data.adjust_threads))
         assert time.monotonic() - started < FINISH_TIMEOUT, "받기가 끝나지 않았다"
+    ended = time.monotonic() - started
     worker.join(timeout=30)
-    return samples
+    return samples, ended
 
 
 def _engine_callbacks(data: DownloadData) -> tuple[threading.Event, list[BaseException], dict]:
@@ -249,7 +265,11 @@ def _engine_callbacks(data: DownloadData) -> tuple[threading.Event, list[BaseExc
         data.model.finish()
         finished.set()
 
-    return finished, failures, {"on_finished": on_finished, "on_failed": failures.append}
+    def on_failed(error: BaseException) -> None:
+        failures.append(error)
+        finished.set()  # 실패도 대기를 끝낸다 — 시간 초과까지 기다리지 않고 실패 원인을 단언한다
+
+    return finished, failures, {"on_finished": on_finished, "on_failed": on_failed}
 
 
 def _record(
@@ -278,7 +298,7 @@ def _record(
                 "warnings": len(logger.warnings),
                 "errors": len(logger.errors),
                 "transfer_s": round(elapsed, 2),
-                **_thread_summary(samples),
+                **_thread_summary(samples, elapsed),
             },
             sort_keys=True,
         ),
@@ -312,9 +332,7 @@ def test_bench_file_range_scenario(
     finished, failures, callbacks = _engine_callbacks(data)
     engine = FileDownloader(data, logger, **callbacks)
 
-    started = time.monotonic()
-    samples = _run(engine, data, finished)
-    elapsed = time.monotonic() - started
+    samples, elapsed = _run(engine, data, finished)
     same = output.read_bytes() == content
     _record(record_property, "file", scenario, session, logger, samples, elapsed, same)
 
@@ -350,9 +368,7 @@ def test_bench_m3u8_scenario(
     finished, failures, callbacks = _engine_callbacks(data)
     engine = M3U8Downloader(data, logger, **callbacks)
 
-    started = time.monotonic()
-    samples = _run(engine, data, finished)
-    elapsed = time.monotonic() - started
+    samples, elapsed = _run(engine, data, finished)
     same = output.read_bytes() == INIT + b"".join(segments)
     _record(record_property, "m3u8", scenario, session, logger, samples, elapsed, same)
 

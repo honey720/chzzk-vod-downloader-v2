@@ -379,6 +379,7 @@ def test_bench_resize(
                 _begin_drag(win)
             placements.reset()
             calls.counts.clear()
+            events.counts.clear()
             for width in STEPS:
                 _step(win, width, mode)
             step_counts = Counter(calls.counts) + events.counts
