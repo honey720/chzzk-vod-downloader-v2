@@ -143,11 +143,13 @@ def _settle() -> None:
 
 
 def _window_filled_before_show(cards: int) -> VodDownloader:
-    """카드를 먼저 넣고 띄운 창."""
+    """카드를 먼저 넣고 띄운 창 — 메인 창은 만들 때 스스로 뜨므로 숨긴 뒤 넣는다."""
     win = VodDownloader()
+    win.hide()
     for index in range(cards):
         win.contentManager.model.addItem(_item(index))
     win.resize(START_WIDTH, HEIGHT)
+    assert win.isHidden()
     win.show()
     _settle()
     return win
