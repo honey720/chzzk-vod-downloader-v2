@@ -157,6 +157,12 @@ class _CardColumn(QVBoxLayout):
 
     옛 폭으로 남은 카드도 걸음마다 3줄 접는 단계는 따라간다(`ContentItemWidget.followWidth`) — 단계는 지나온 폭에
     따라 달라서, 끝 폭 하나만 받으면 같은 폭의 화면 안 카드와 모양이 다를 수 있다.
+
+    카드를 놓는 동안 들어오는 무효화는 그 자리에서 받지 않고 놓기가 끝난 뒤 한 번만 낸다(#791). 카드가 새 폭에서
+    3줄 접는 단계를 바꾸며 라벨을 보이게 하면 Qt가 보이는 조상 레이아웃을 그 자리에서 `activate()`한다 — 그때 이
+    레이아웃이 무효화돼 있으면 놓기가 처음부터 다시 돌고 다음 카드에서 또 들어가, 중첩이 카드 수에 비례해 카드
+    1000장에서 Python 재귀 한도를 넘었다. 무효화되지 않은 레이아웃의 `activate()`는 바로 돌아온다. 카드 높이는
+    고정이라 놓는 중에 바뀐 크기 힌트가 다른 카드의 자리를 바꾸지 않는다 — 끝난 뒤 한 번 다시 놓으면 된다.
     """
 
     def __init__(self, parent: QWidget, band: Callable[[], tuple[int, int]]) -> None:
@@ -169,6 +175,26 @@ class _CardColumn(QVBoxLayout):
         # 비워져 쓸 수 없다
         self._placed = QRect()
         self._cardRect = QRect()  # 끄는 중 카드가 가질 가로 자리(x · 폭만 쓴다)
+        self._placing = 0  # 카드를 놓는 중인 겹 수 — 0보다 크면 무효화를 미룬다(#791)
+        self._missedInvalidate = False  # 놓는 중에 미룬 무효화가 있는지
+
+    def invalidate(self) -> None:
+        """레이아웃을 무효화한다 — 카드를 놓는 중이면 미뤘다가 놓기가 끝난 뒤 한 번 낸다(#791)."""
+        if self._placing:
+            self._missedInvalidate = True
+            return
+        super().invalidate()
+
+    def _beginPlacing(self) -> None:
+        """카드 놓기를 시작한다 — 끝나면 반드시 `_endPlacing`을 부른다."""
+        self._placing += 1
+
+    def _endPlacing(self) -> None:
+        """카드 놓기를 끝낸다 — 바깥 겹이면 미룬 무효화를 낸다(다음 이벤트 루프 턴에 한 번 다시 놓인다)."""
+        self._placing -= 1
+        if not self._placing and self._missedInvalidate:
+            self._missedInvalidate = False
+            super().invalidate()
 
     def isDeferring(self) -> bool:
         """화면 밖 카드 배치를 미루는 중인지."""
@@ -186,6 +212,14 @@ class _CardColumn(QVBoxLayout):
             self.activate()  # setGeometry가 모두 놓고 글을 맞춘다
 
     def setGeometry(self, rect: QRect) -> None:  # noqa: N802 — Qt의 이름
+        self._beginPlacing()
+        try:
+            self._setGeometry(rect)
+        finally:
+            self._endPlacing()
+
+    def _setGeometry(self, rect: QRect) -> None:
+        """`setGeometry`의 몸통 — 끄는 중 폭만 바뀌었으면 범위 안 카드만, 아니면 모두 놓는다."""
         if self._deferring and self._fitInPlace(rect):
             return
         was_stale = self._stale
@@ -211,15 +245,19 @@ class _CardColumn(QVBoxLayout):
         if not self._stale:
             return
         top, bottom = self._band()
-        for index in range(self.count()):
-            widget = self.itemAt(index).widget()
-            if widget is None or widget.isHidden():
-                continue
-            y = widget.y()
-            if y >= bottom:
-                break
-            if y + widget.height() > top:
-                self._place(widget)
+        self._beginPlacing()
+        try:
+            for index in range(self.count()):
+                widget = self.itemAt(index).widget()
+                if widget is None or widget.isHidden():
+                    continue
+                y = widget.y()
+                if y >= bottom:
+                    break
+                if y + widget.height() > top:
+                    self._place(widget)
+        finally:
+            self._endPlacing()
 
     def _fitInPlace(self, rect: QRect) -> bool:
         """폭만 바뀌었으면 범위 안 카드만 놓고 True — 그 밖의 변화면 아무것도 하지 않고 False."""
