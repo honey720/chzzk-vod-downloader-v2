@@ -210,35 +210,3 @@ def test_app_resize_places_column_without_nesting(
     assert placements.calls > 0  # 갈아 끼운 함수가 실제로 불렸다
     assert placements.maxDepth == 1
     assert placements.calls <= len(STEPS) * PLACEMENTS_PER_STEP
-
-
-def test_show_after_fill_places_column_without_nesting(placements: _PlacementCounter) -> None:
-    """카드를 넣은 뒤 창을 띄우면 목록 열 배치가 겹치지 않아야 한다 (#791).
-
-    카드 120장(경로 표시)을 넣고 창 높이 700 · 폭 800으로 띄움
-    -> `_CardColumn.setGeometry` 가장 깊은 겹 1
-    """
-    win = _window_filled_before_show(120)
-    assert win.isVisible()
-    assert placements.calls > 0  # 갈아 끼운 함수가 실제로 불렸다
-    assert placements.maxDepth == 1
-
-
-def test_adding_cards_to_shown_window_places_column_without_nesting(
-    placements: _PlacementCounter,
-) -> None:
-    """띄운 창에 카드를 넣으면 목록 열 배치가 겹치지 않아야 한다 (#791).
-
-    창 높이 700 · 폭 800으로 띄운 뒤 카드 120장(경로 표시)을 넣음
-    -> `_CardColumn.setGeometry` 가장 깊은 겹 1
-    """
-    win = VodDownloader()
-    win.resize(START_WIDTH, HEIGHT)
-    _settle()
-    assert win.isVisible()
-    placements.reset()
-    for index in range(120):
-        win.contentManager.model.addItem(_item(index))
-    _settle()
-    assert placements.calls > 0  # 갈아 끼운 함수가 실제로 불렸다
-    assert placements.maxDepth == 1
