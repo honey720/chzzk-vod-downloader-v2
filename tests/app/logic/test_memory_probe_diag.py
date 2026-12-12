@@ -51,11 +51,19 @@ def _vm_info() -> dict[str, int]:
     kr = libc.task_info(libc.mach_task_self(), 22, ctypes.byref(info), ctypes.byref(count))
     assert kr == 0
     assert count.value * 4 >= ctypes.sizeof(_TaskVmInfo)
+    try:
+        from app.system.process_memory import read_process_memory
+
+        app_rss = read_process_memory().get("RSS", 0)
+    except ImportError:
+        app_rss = 0
     return {
+        "app_rss": app_rss,
         "rss": info.resident_size,
         "phys": info.phys_footprint,
         "internal": info.internal,
         "compressed": info.compressed,
+        "reusable": info.reusable,
     }
 
 
@@ -66,24 +74,51 @@ def _relief() -> None:
     libc.malloc_zone_pressure_relief(None, 0)
 
 
-@pytest.mark.parametrize("relief", [True, False])
-def test_probe_rss_and_phys_footprint(relief: bool) -> None:
-    """진단 — macOS에서 늘어난 값을 표로 내려고 일부러 실패한다."""
-    if sys.platform != "darwin":
-        return
+def _row(before: dict[str, int], after: dict[str, int]) -> str:
+    return " ".join(
+        f"{k}={before[k] / MB:.1f}->{after[k] / MB:.1f}(+{(after[k] - before[k]) / MB:.1f})"
+        for k in before
+    )
+
+
+def _probe(accumulate: bool, rounds: int) -> list[str]:
+    """128 MiB를 rounds번 쥐며 전후 값을 잰다 — accumulate면 놓지 않고 쌓는다."""
     rows = []
-    for _ in range(ROUNDS):
-        if relief:
-            _relief()
+    kept = []
+    for _ in range(rounds):
+        _relief()
         before = _vm_info()
         held = bytearray(b"\x01") * (128 * MB)
         after = _vm_info()
-        rows.append(
-            " ".join(
-                f"{key}={before[key] / MB:.1f}->{after[key] / MB:.1f}(+{(after[key] - before[key]) / MB:.1f})"
-                for key in before
-            )
-        )
-        assert len(held) == 128 * MB
+        rows.append(_row(before, after))
+        if accumulate:
+            kept.append(held)
         del held
-    pytest.fail("PROBE relief=%s\n" % relief + "\n".join(rows))
+    return rows
+
+
+def test_probe_in_worker_accumulating() -> None:
+    """진단 — 같은 worker에서 128 MiB를 놓지 않고 다섯 번 쌓아 쥔다. 값을 내려고 일부러 실패한다."""
+    if sys.platform != "darwin":
+        return
+    pytest.fail("PROBE worker-accumulate\n" + "\n".join(_probe(True, 5)))
+
+
+@pytest.mark.parametrize("accumulate", [False, True])
+def test_probe_in_fresh_process(accumulate: bool) -> None:
+    """진단 — 새 파이썬 프로세스에서 128 MiB 쥐기를 다섯 번 잰다. 값을 내려고 일부러 실패한다."""
+    if sys.platform != "darwin":
+        return
+    import subprocess
+
+    out = subprocess.run(
+        [sys.executable, __file__, "1" if accumulate else "0"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    pytest.fail(f"PROBE fresh-process accumulate={accumulate}\n{out}")
+
+
+if __name__ == "__main__":
+    print("\n".join(_probe(sys.argv[1] == "1", 5)))
