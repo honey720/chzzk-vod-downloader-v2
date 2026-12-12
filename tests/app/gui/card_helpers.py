@@ -115,18 +115,14 @@ _STYLE_REFS: list = []
 
 
 def hold_style(style) -> QStyle:
-    """`qapp.setStyle()`에 넘길 스타일 객체의 파이썬 참조를 **앱 수명 동안** 붙든다 (#243 우회).
+    """`setStyle()`에 넘길 스타일 객체의 파이썬 참조를 **앱 수명 동안** 붙든다 (#243).
 
-    `setStyle()`로 소유권이 Qt C++ 쪽으로 넘어간 스타일의 파이썬 래퍼가 먼저
-    죽으면, 다음 `setStyle()`이 이전 스타일을 지우는 시점에 이중 해제로
-    SIGSEGV가 난다(macOS offscreen CI에서 2/2 결정적 재현 — `_apply_dark_card_qss`
-    setup의 `setStyle`에서 exit 139). 파이썬 참조를 여기 리스트에 살려두면
-    지우는 쪽이 Qt 하나뿐이라 이중 해제가 성립하지 않는다.
+    `theme.build_style()` 결과는 제품이 스스로 보관하므로 이 헬퍼를 거치지 않는다. 여기는 그 밖의 스타일
+    (`QStyleFactory.create()`로 되돌리는 스타일 · 테스트가 만든 프록시 스타일)만 거친다.
 
-    ⚠️ 폭탄이 심기는 곳은 "래퍼가 죽는 모든 setStyle 지점"이고 터지는 곳은
-    "그다음 setStyle"이다 — 그래서 지명 픽스처 하나가 아니라 **앱 수준
-    `setStyle(theme.build_style())` 지점 전부**가 이 헬퍼를 거쳐야 한다.
-    근본 원인(#243)의 수정이 아니라 테스트 쪽 우회다. 제품 코드는 불변.
+    `setStyle()`로 Qt가 소유한 앱 스타일은 다른 파이썬 참조가 없으면 다음 `setStyle()`이 C++ 객체를 지우는
+    소멸자 안에서 래퍼까지 해제된다. macOS에서는 이 경우에 `setStyle()` 지점 SIGSEGV(exit 139)가 재현됐다.
+    `build_style()` 밖의 스타일도 같은 경로를 타는지는 재지 않았으므로 보관을 남긴다.
     """
     _STYLE_REFS.append(style)
     return style
