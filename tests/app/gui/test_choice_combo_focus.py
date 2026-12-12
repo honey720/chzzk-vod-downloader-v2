@@ -4,10 +4,12 @@
 키보드 초점은 실제 Tab 키로 낸다. 기대색은 토큰이다.
 """
 
+import gc
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import shiboken6
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor
@@ -90,17 +92,23 @@ def setting(qtbot: QtBot) -> SettingDialog:
 @pytest.fixture(params=["setting", "edit"])
 def field(
     request: pytest.FixtureRequest, qtbot: QtBot, tmp_path: Path
-) -> tuple[QWidget, ChoiceCombo]:
-    """설정 창(언어) · 카드 편집 창(해상도)의 선택 칸 — 창은 보이고 활성이다."""
+) -> Iterator[tuple[QWidget, ChoiceCombo]]:
+    """설정 창(언어) · 카드 편집 창(해상도)의 선택 칸 — 창은 보이고 활성이다.
+
+    편집 창 쪽은 부모인 메인 창 `win`을 테스트가 끝날 때까지 붙잡는다. 지역 변수로만 두고 돌려주면 `win`에는
+    순환 참조만 남아, 본문 중에 도는 순환 GC가 `win`을 거둘 때 편집 창 · 선택 칸도 함께 파괴된다(#788).
+    정리는 `_destroy_windows`가 한다.
+    """
     if request.param == "setting":
         dialog: QWidget = request.getfixturevalue("setting")
-        return dialog, dialog.language
+        yield dialog, dialog.language
+        return
     item = _make_item(str(tmp_path))
     win = open_window(tmp_path, item)
     edit = open_edit_dialog(win, item)
     _apply(QApplication.instance(), request.getfixturevalue("scheme"))
     _ready(qtbot, edit)
-    return edit, edit.resolutionCombo
+    yield edit, edit.resolutionCombo
 
 
 def _edge_token(widget: QWidget, names: tuple[str, ...]) -> str:
@@ -193,6 +201,20 @@ def _tab_to(qtbot: QtBot, dialog: QWidget, target: QWidget) -> None:
             _pump()
     qtbot.waitUntil(target.hasFocus, timeout=ACTIVE_WAIT_MS)
     _pump()
+
+
+# ---- 픽스처 ----
+
+
+def test_field_survives_cyclic_gc(field: tuple[QWidget, ChoiceCombo]) -> None:
+    """`field`가 돌려준 창 · 선택 칸은 본문 앞에서 순환 GC가 돌아도 C++ 객체가 살아 있어야 한다.
+
+    설정 창 · 편집 창, 다크 · 라이트, 본문 첫 줄 `gc.collect()` -> 창 · 칸 모두 `shiboken6.isValid` 참 (#788)
+    """
+    dialog, combo = field
+    gc.collect()
+    assert shiboken6.isValid(dialog), "창이 파괴됐다"
+    assert shiboken6.isValid(combo), "선택 칸이 파괴됐다"
 
 
 # ---- 선택 칸 강조 테두리 ----
