@@ -122,3 +122,28 @@ def test_probe_in_fresh_process(accumulate: bool) -> None:
 
 if __name__ == "__main__":
     print("\n".join(_probe(sys.argv[1] == "1", 5)))
+
+
+def test_probe_mmap_after_freeing_a_bytearray() -> None:
+    """진단 — 128 MiB bytearray를 놓은 직후 익명 mmap 128 MiB를 다섯 번 쥔다. 일부러 실패한다."""
+    if sys.platform != "darwin":
+        return
+    import mmap
+
+    freed = bytearray(b"\x01") * (128 * MB)
+    del freed
+    rows = []
+    for _ in range(5):
+        before = _vm_info()
+        pages = mmap.mmap(-1, 128 * MB, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        for offset in range(0, 128 * MB, mmap.PAGESIZE):
+            pages[offset] = 1
+        after = _vm_info()
+        rows.append(_row(before, after))
+        pages.close()
+    before = _vm_info()
+    reused = bytearray(b"\x01") * (128 * MB)
+    after = _vm_info()
+    rows.append("bytearray " + _row(before, after))
+    del reused
+    pytest.fail("PROBE mmap-after-free\n" + "\n".join(rows))
