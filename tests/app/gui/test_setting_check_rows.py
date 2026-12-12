@@ -17,7 +17,7 @@ import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
 from app.views.dialog import DISPLAY_KEYS, SettingDialog
-from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
+from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.support.settings_db import write_settings
 from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.window_resize import resize_synced
@@ -51,7 +51,7 @@ def _pump() -> None:
 
 def _apply(qapp: QApplication, name: str) -> None:
     theme.set_color_scheme(name)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -63,7 +63,7 @@ def scheme(qapp: QApplication, request: pytest.FixtureRequest) -> Iterator[str]:
     yield request.param
     qapp.setStyleSheet("")
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 
@@ -73,7 +73,7 @@ def dark(qapp: QApplication) -> Iterator[str]:
     _apply(qapp, "dark")
     yield "dark"
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

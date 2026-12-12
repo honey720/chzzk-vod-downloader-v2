@@ -22,7 +22,7 @@ import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from typing import Never
 from tests.app.gui.window_resize import resize_synced
 
@@ -42,7 +42,7 @@ OTHER_PATH = "D:/vod/archive/2026/summer/finals/T1-vs-GEN-full-set-highlights-an
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS(호버 바탕 규칙 포함)를 태운다 — scope=function 유지(test_widget_theme 참고)."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

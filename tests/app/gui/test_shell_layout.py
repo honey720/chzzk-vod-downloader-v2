@@ -41,7 +41,7 @@ from app.widgets.footer_bar import ICON_GAP, SPEED_SAMPLE
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from typing import Never
 from tests.app.gui.window_resize import resize_synced
 
@@ -53,7 +53,7 @@ WIDE_EXTRA = 800
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS·스타일을 태운다(폭은 QSS padding·폰트에 좌우된다). ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

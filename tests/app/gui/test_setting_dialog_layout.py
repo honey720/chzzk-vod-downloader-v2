@@ -42,7 +42,6 @@ import app.theme as theme
 import app.system.settings as settings
 import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
-from tests.app.gui.card_helpers import hold_style
 from tests.support.settings_db import write_settings
 from tests.app.gui.window_resize import resize_synced
 
@@ -138,7 +137,7 @@ def _apply_production_qss(qapp) -> None:
     앞서 돈 파일이 남긴 전역 스타일에 기대지 않는다. ⚠️ function scope 유지.
     """
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

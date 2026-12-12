@@ -26,7 +26,7 @@ import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
 from app.widgets.widget import ContentItemWidget
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.app.gui.window_resize import resize_synced
 
 #: 뷰포트 높이를 확실히 넘기는 카드 수(카드 하나가 100px 안팎, 창 높이 600)
@@ -38,7 +38,7 @@ def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS·스타일을 태운다 — QSS 없이는 목록에 프레임(1~2px)과 Fusion 스크롤바(14px)가
     붙어 제품(프레임 0, 스크롤바 scrollBarWidth)과 다른 기하가 나온다. ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

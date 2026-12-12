@@ -44,7 +44,7 @@ ACTIVE_STEP_MS = 10  # 창 활성을 다시 보는 간격(ms)
 def _environment(qapp: QApplication) -> Iterator[None]:
     """실제 QSS(다크). 테스트가 띄운 창은 끝에 파괴한다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     before = snapshot_top_levels()

@@ -28,7 +28,6 @@ from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
-    hold_style,
     room_on_screen,
     snapshot_top_levels,
 )
@@ -41,7 +40,7 @@ from tests.app.gui.window_resize import resize_synced
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS · 스타일을 태운다(폭 · 높이는 QSS 여백 · 글꼴에 좌우된다). ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

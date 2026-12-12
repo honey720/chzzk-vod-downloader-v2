@@ -49,7 +49,6 @@ from core.utils.ffmpeg import RemuxError
 from core.sections.hybrid import CUT_FAILED, CutError
 from core.utils.paths import release_output_paths
 from tests.mocks.engine_side import engine_side
-from tests.app.gui.card_helpers import hold_style
 from typing import Never
 
 MB = 1024 * 1024
@@ -94,7 +93,7 @@ def paused_clock(monkeypatch) -> type[_Clock]:
 def _apply_dark_card_qss(qapp) -> None:
     """카드를 제품의 스타일로 그린다 — 테스트 하나의 수명 동안만 건다(tests/app/gui/test_failure_display.py와 같은 규칙)."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

@@ -30,7 +30,6 @@ import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
-from tests.app.gui.card_helpers import hold_style
 from tests.support.settings_db import write_settings
 from tests.app.gui.window_resize import resize_synced
 
@@ -83,12 +82,12 @@ def _pump() -> None:
 def styled(qapp: QApplication) -> Iterator[None]:
     """앱 스타일 · 실제 QSS(다크)를 건다. 끝에 빈 QSS로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 
@@ -691,7 +690,7 @@ def _bands(page: QWidget) -> list[QFrame]:
 def _apply_scheme(qapp: QApplication, name: str) -> None:
     """앱 스타일 · 팔레트 · 실제 QSS를 그 테마로 건다."""
     theme.set_color_scheme(name)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
