@@ -34,7 +34,6 @@ import app.theme as theme
 from app.views.mainWindow import VodDownloader, clamp_to_available
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
-    hold_style,
     resize_to,
     room_on_screen,
     snapshot_top_levels,
@@ -53,7 +52,7 @@ BROKEN_WIDTH = 1500
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS·스타일을 태운다(최소폭이 QSS padding·폰트에 좌우된다). ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

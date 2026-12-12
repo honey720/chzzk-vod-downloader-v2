@@ -41,7 +41,6 @@ from core.models.section_resume import SectionResume
 from core.utils.paths import build_output_path, temp_dir_for
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
-    hold_style,
     snapshot_top_levels,
 )
 from typing import Never
@@ -51,7 +50,7 @@ from typing import Never
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS·스타일(호버 규칙 포함)을 태운다. ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

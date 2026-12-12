@@ -23,7 +23,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.narrow_steps import RETURN_SLACK, step_level
 from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from typing import Never
 from tests.app.gui.filter_pick import pick_status
 from tests.app.gui.window_resize import resize_synced
@@ -37,7 +37,7 @@ WIDE_EXTRA = 900  # 「넓은 창」 = 창 최소폭 + 이만큼(px) — 창 최
 def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """실제 QSS · 네트워크 · 안내 창 · 로그 파일 차단. 테스트가 띄운 창은 끝에 파괴한다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

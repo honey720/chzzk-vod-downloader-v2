@@ -24,7 +24,7 @@ from core.chzzk.playback_tracks import list_streams, playback_tracks
 from core.models.content import StreamKey
 from core.models.download_state import DownloadState
 from scripts.headless_download import _format_resolutions, _rep_label
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, shown, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, shown, snapshot_top_levels
 from tests.app.gui.test_section_editor import _pump, open_window
 from tests.support.stream_samples import S1, S2, S4, S11, Sample
 from typing import Never
@@ -36,7 +36,7 @@ WIDE = 1600  # 정보 글이 줄지 않는 카드 폭
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS를 태운 상태에서 잰다(scope=function 유지 — test_widget_theme 참고)."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

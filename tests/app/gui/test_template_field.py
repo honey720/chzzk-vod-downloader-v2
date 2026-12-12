@@ -17,7 +17,6 @@ from pytestqt.qtbot import QtBot
 import app.theme as theme
 import CVDv2 as main_module
 from app.widgets.template_field import TemplateField
-from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.active_wait import activate_and_wait
 
 KNOWN = (
@@ -34,7 +33,7 @@ EDGE = 2  # 픽셀을 보지 않는 위아래 줄 수 — 테두리 1px + 여유
 
 def _apply(qapp: QApplication, scheme: str) -> None:
     theme.set_color_scheme(scheme)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -46,7 +45,7 @@ def _production_style(qapp: QApplication) -> Iterator[None]:
     yield
     theme.set_color_scheme("dark")
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

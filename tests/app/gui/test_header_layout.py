@@ -25,7 +25,6 @@ import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.views.mainWindow import VodDownloader
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.window_resize import resize_synced
 
 #: 창 최소폭 / 조금 넓게 / 아주 넓게 — `_at_width`가 창 최소폭에서 유도한다.
@@ -63,9 +62,7 @@ def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS를 태운다. ⚠️ `scope="function"` 유지(macOS 종료 크래시 —
     `test_widget_theme.py`의 `_apply_dark_card_qss` 문서 참고)."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(
-        hold_style(theme.build_style())
-    )  # 참조 보관 — 이중 해제 우회 (#243, card_helpers.hold_style)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

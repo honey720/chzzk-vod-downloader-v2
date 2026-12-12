@@ -27,7 +27,6 @@ from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
     enter,
-    hold_style,
     hover_from_tests_only,
     send_enter,
     snapshot_top_levels,
@@ -51,7 +50,7 @@ TEST_QUIET_MS = 1000
 def _apply_production_qss(qapp) -> Iterator[None]:
     """실제 전역 QSS · 다크 테마로 잰다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield

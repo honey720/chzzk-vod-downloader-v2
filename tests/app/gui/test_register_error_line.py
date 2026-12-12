@@ -54,7 +54,7 @@ def app_style(qapp: QApplication) -> Iterator[None]:
     macOS 기본 스타일은 layout item 여백을 위젯보다 크게 잡아 헤더 줄 높이가 달라진다.
     """
     before = qapp.style().name()
-    product = hold_style(theme.build_style())
+    product = theme.build_style()
     qapp.setStyle(product)
     yield
     if before != product.name():

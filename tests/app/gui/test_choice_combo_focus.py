@@ -21,7 +21,7 @@ import app.theme as theme
 import CVDv2 as main_module
 from app.views.dialog import DISPLAY_KEYS, TAB_KEYS, SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
-from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
+from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_card_edit_dialog import _open as open_edit_dialog
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _destroy_windows,
@@ -49,7 +49,7 @@ def _pump() -> None:
 
 def _apply(qapp: QApplication, name: str) -> None:
     theme.set_color_scheme(name)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -61,7 +61,7 @@ def scheme(qapp: QApplication, request: pytest.FixtureRequest) -> Iterator[str]:
     yield request.param
     qapp.setStyleSheet("")
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

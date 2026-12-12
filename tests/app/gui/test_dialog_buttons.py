@@ -28,7 +28,7 @@ from app.views.mainWindow import VodDownloader
 from app.views.section_dialog import SectionDeleteButton
 from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
+from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _destroy_windows,
     _make_item,
@@ -54,13 +54,13 @@ def scheme(qapp: QApplication, request: pytest.FixtureRequest) -> Iterator[str]:
     """앱 스타일 · 실제 QSS를 그 테마로 건다. 끝에 다크 · 빈 QSS로 되돌린다."""
     name = request.param
     theme.set_color_scheme(name)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield name
     qapp.setStyleSheet("")
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

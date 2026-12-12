@@ -20,7 +20,6 @@ from app.system import settings
 from app.views.dialog import SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.header_controls import ChoiceMenu
-from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.active_wait import activate_and_wait
 
 
@@ -55,12 +54,12 @@ SAVED = {
 def _app_style(qapp: QApplication) -> Iterator[None]:
     """앱 스타일(`build_style`) · 실제 QSS(다크). 끝에 Fusion 기본 · 빈 QSS로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

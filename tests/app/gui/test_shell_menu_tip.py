@@ -20,7 +20,7 @@ import CVDv2 as main_module
 from app.views.mainWindow import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.app.gui.active_wait import activate_and_wait
 from tests.app.gui.window_resize import resize_synced
 
@@ -29,7 +29,7 @@ from tests.app.gui.window_resize import resize_synced
 def _environment(qapp: QApplication) -> Iterator[None]:
     """실제 QSS(다크). 테스트가 띄운 창은 끝에 파괴하고, 테스트가 테마를 바꿨으면 다크로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     before = snapshot_top_levels()
