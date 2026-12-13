@@ -459,3 +459,52 @@ def test_abandon_attached_after_the_job_was_forgotten_never_runs() -> None:
     handover.abandon(key)
 
     assert calls == []
+
+
+def test_host_ends_once_and_keeps_nothing_when_the_worker_ends_before_abandon_attaches() -> None:
+    """워커가 회수 함수를 붙이기 전에 끝나면 ended를 한 번 보내고 옆 넘기기에 남는 것이 없어야 한다.
+
+    옆 넘기기가 있는 호스트, 서비스 abandon이 True, 핸들의 engine None
+    → hand · abandon(함수 없음) → 제출 → 회수 함수를 붙이기 직전에 다른 스레드가 on_done을 부름
+    -> 그 스레드가 1초 안에 끝난다, ended 1개(how="skipped"), 서비스 abandon 0회, 옆 넘기기 항목 없음
+    """
+    service = _Service()
+    service.dequeue = True
+    service.handle.engine = None
+    abandon_calls: list[object] = []
+    worker_finished: list[bool] = []
+
+    def abandon(handle) -> bool:
+        abandon_calls.append(handle)
+        return True
+
+    service.abandon = abandon
+
+    class _WorkerEndsFirst(InProcessHandover):
+        def set_abandon(self, key, abandon) -> None:
+            worker = threading.Thread(target=service.calls["on_done"])
+            worker.start()
+            worker.join(1.0)  # 제출 완료 신호 전이면 _end가 그 신호를 기다려 이 한도를 넘긴다
+            worker_finished.append(not worker.is_alive())
+            super().set_abandon(key, abandon)
+
+    lines = _Lines()
+    commands: queue.Queue[str | None] = queue.Queue()
+    handover = _WorkerEndsFirst()
+    engine_host = EngineHost(
+        service, read_command=commands.get, write_line=lines.write, handover=handover
+    )
+    engine_host.start()
+    handover.hand((JOB, 1), mp4_head=None, mp4_pending=None, task_logger=None)
+    handover.abandon((JOB, 1))
+
+    _submit(service, commands)
+    lines.wait_for(_ended)
+    commands.put(None)
+
+    assert engine_host.join(WAIT)
+    ended = [notice for notice in lines.notices if isinstance(notice, EndedNotice)]
+    assert worker_finished == [True]
+    assert [notice.how for notice in ended] == ["skipped"]
+    assert abandon_calls == []
+    assert (JOB, 1) not in handover._items
