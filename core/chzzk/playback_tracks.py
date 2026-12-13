@@ -36,6 +36,11 @@ class StreamSelectionError(ValueError):
         super().__init__(detail)
         self.message_key = STREAM_NOT_FOUND
 
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key`` 그대로다 (#802)."""
+        return self.message_key
+
 
 @dataclass(frozen=True)
 class PlaybackTrack:

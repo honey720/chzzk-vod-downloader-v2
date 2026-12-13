@@ -60,8 +60,18 @@ class FFmpegError(Exception):
     """ffmpeg 관련 실패의 공통 상위 예외 — 실패 처리 판단은 이것 하나로 잡는다."""
 
 
+# 실패 키 — ffmpeg 실행 파일을 찾지 못해 후처리 · 컷을 하지 못했다
+FFMPEG_NOT_FOUND = "Postprocessing failed - ffmpeg not found"
+
+
 class FFmpegNotFoundError(FFmpegError):
-    """ffmpeg 실행 파일을 찾지 못했다 — 배포(의존성 설치·번들링) 문제 신호."""
+    """ffmpeg 실행 파일을 찾지 못했다 — 배포(의존성 설치·번들링) 문제 신호.
+
+    ``failure_key``는 다운로드 실패 안내 키다(#802). 후처리 · 컷 실패가 이 예외를 원인으로
+    이으면 그 실패의 키가 된다.
+    """
+
+    failure_key = FFMPEG_NOT_FOUND  # 다운로드 실패 안내 키(번역하지 않은 원문)
 
 
 class RemuxError(FFmpegError):

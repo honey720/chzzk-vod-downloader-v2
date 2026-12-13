@@ -29,6 +29,8 @@ class DecryptionError(Exception):
     ``core.sources.hls_aes_downloader.DecryptionError``로도 import된다.
     """
 
+    failure_key = "Decryption failed"  # 다운로드 실패 안내 키(번역하지 않은 원문, #802)
+
 
 def sequence_iv(sequence_number: int) -> bytes:
     """미디어 시퀀스 번호를 IV로 변환한다 (RFC 8216 §5.2).

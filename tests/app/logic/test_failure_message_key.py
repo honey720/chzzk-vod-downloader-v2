@@ -17,8 +17,10 @@ from core.engine.base import (
     DISK_SPACE_SHORT_WHOLE,
     DiskSpaceError,
     FileSizeLimitError,
+    NetworkLostError,
     PostprocessError,
 )
+from core.engine.integrity import TruncatedSegmentError
 from core.sources.hls_aes_downloader import DecryptionError
 from core.utils.ffmpeg import FFmpegNotFoundError, RemuxError
 from core.sections.hybrid import CUT_FAILED, CUT_TIMEOUT, CUT_UNSUPPORTED, CutError
@@ -195,3 +197,24 @@ class TestFailureMessageKey:
         error.__cause__ = cut
 
         assert _failure_message_key(error) == "Postprocessing failed - ffmpeg not found"
+
+    def test_network_lost_error_maps_to_its_own_key_not_the_connection_error(self) -> None:
+        """NetworkLostError는 연결 오류의 하위지만 일반 연결 오류 키가 아니라 제 키로 매핑돼야 한다 (#329).
+
+        NetworkLostError(10.0), 원인 ConnectionError
+        -> "Network connection lost"("Network connection error"가 아니다)
+        """
+        error = NetworkLostError(10.0)
+        error.__cause__ = requests.ConnectionError("끊김")
+
+        assert _failure_message_key(error) == "Network connection lost"
+
+    def test_truncated_segment_error_maps_to_its_own_key(self) -> None:
+        """TruncatedSegmentError는 그 예외의 키로 매핑돼야 한다 (#321).
+
+        TruncatedSegmentError("세그먼트 3 잘림")
+        -> "Segment was received truncated"
+        """
+        error = TruncatedSegmentError("세그먼트 3 잘림")
+
+        assert _failure_message_key(error) == "Segment was received truncated"

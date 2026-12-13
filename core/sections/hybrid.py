@@ -67,6 +67,7 @@ from core.media.sample_column import float_column
 from core.utils.ffmpeg import (
     FFmpegCancelledError,
     FFmpegError,
+    FFmpegNotFoundError,
     FFmpegTimeoutError,
     error_lines,
     error_tail,
@@ -78,6 +79,8 @@ from core.utils.ffmpeg import (
 CUT_FAILED = "Failed to cut the video"  # ffmpeg가 실패했거나 결과가 어긋났다
 CUT_TIMEOUT = "Cutting the video timed out"  # ffmpeg가 제한 시간 안에 끝나지 않았다
 CUT_UNSUPPORTED = "This video cannot be cut"  # MPEG-TS · H.264가 아닌 코덱 · 맞출 수 없는 파라미터
+# 다운로드 실패 안내 키 — 구간을 자르다 실패했다. 받은 데이터가 손상된 것은 아니다 (#309)
+SECTION_CUT_FAILED = "Section cut failed"
 
 # 탐색·길이 경계에 두는 여유(초)의 상한 — 4ms. ffmpeg는 시각을 마이크로초로 받으므로
 # 프레임 경계에 딱 맞추면 반올림 방향에 따라 한 프레임이 더 들어오거나 빠진다.
@@ -149,6 +152,17 @@ class CutError(Exception):
     def __init__(self, message_key: str, detail: str = "") -> None:
         super().__init__(f"{message_key}: {detail}" if detail else message_key)
         self.message_key = message_key
+
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key``(``CUT_*``)가 아니다 (#309 · #802).
+
+        컷은 ffmpeg의 실패를 이 예외로 바꿔 올린다. 그 원인이 "실행 파일 없음"이면 ffmpeg를
+        찾지 못했다는 키를, 아니면 컷 실패의 키를 준다.
+        """
+        if isinstance(self.__cause__, FFmpegNotFoundError):
+            return self.__cause__.failure_key
+        return SECTION_CUT_FAILED
 
 
 def io_failure(what: str, path: str, error: OSError, log: logging.Logger) -> CutError:
