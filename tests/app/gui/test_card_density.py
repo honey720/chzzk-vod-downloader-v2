@@ -22,7 +22,6 @@ import app.theme as theme
 from app.views.mainWindow import VodDownloader
 from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hold_style
 from typing import Never
 
 
@@ -37,9 +36,7 @@ def _apply_production_qss(qapp) -> None:
     `_apply_dark_card_qss` 문서 참고, 같은 `theme.build_style()` 수명 문제).
     """
     theme.set_color_scheme("dark")
-    qapp.setStyle(
-        hold_style(theme.build_style())
-    )  # 참조 보관 — 이중 해제 우회 (#243, card_helpers.hold_style)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

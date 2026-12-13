@@ -1004,13 +1004,28 @@ class _DropDownComboBoxStyle(QProxyStyle):
         paint_check_box(painter, box, names, mark)
 
 
+#: `build_style()`이 만든 스타일 객체 전부 — 파이썬 참조를 프로세스가 끝날 때까지 놓지 않는다(#243)
+_BUILT_STYLES: list[QProxyStyle] = []
+
+
 def build_style() -> QProxyStyle:
-    """Fusion을 감싼 앱 전체 스타일 객체를 만든다.
+    """Fusion을 감싼 앱 전체 스타일 객체를 만들고, 그 파이썬 참조를 프로세스 수명 동안 보관한다.
 
     `QProxyStyle`은 오버라이드 안 한 모든 호출을 감싼 베이스 스타일로 넘긴다 — 체크박스 네모(#673) 밖의 그리기는
     전부 Fusion 그대로다.
+
+    보관하는 까닭(#243): `QApplication.setStyle()`에 넘긴 스타일은 Qt가 소유하고, 새 스타일이 들어오거나 앱이
+    끝날 때 Qt가 지운다. PySide6는 그동안 앱 객체를 부모로 삼아 래퍼를 살려 두지만 다른 파이썬 참조가 없으면
+    Qt가 C++ 객체를 지우는 소멸자 안에서 래퍼까지 해제된다. macOS에서는 이 경우에만 `setStyle()` 지점 SIGSEGV가
+    재현됐고, 참조를 보관하면 재현되지 않았다. 여기서 보관하면 래퍼 해제는 C++ 객체가 지워진 뒤 프로세스 끝으로
+    밀린다.
+
+    규칙: 앞 객체도 놓지 않는다 — 테마 전환(`apply_theme_choice`)은 `setStyle()`을 부르지 않으므로 앱은 시작 때
+    한 번만 만든다. 여러 번 부르는 쪽(테스트 픽스처)은 한 번에 객체 하나만큼 메모리를 더 쓴다.
     """
-    return _DropDownComboBoxStyle(QStyleFactory.create("Fusion"))
+    style = _DropDownComboBoxStyle(QStyleFactory.create("Fusion"))
+    _BUILT_STYLES.append(style)
+    return style
 
 
 def scheme_name(scheme) -> str | None:

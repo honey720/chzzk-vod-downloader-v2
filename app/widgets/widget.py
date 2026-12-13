@@ -48,7 +48,7 @@ from app.viewmodels.data import ContentItem
 from app.viewmodels.name_template import card_file_name
 from app.widgets.contentItemWidget import HoverShade, Ui_ContentItemWidget
 from app.widgets.focus_ring import HANDOVER
-from app.widgets.narrow_steps import step_level
+from app.widgets.narrow_steps import RETURN_SLACK, step_level
 from app.widgets.tip_bubble import install_tips
 from core.engine.session import get_thread_session
 from core.media.representations import pick_preferred
@@ -379,6 +379,8 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     # 편집 창이 해상도 목록의 크기를 고친다. 창이 닫혀 지워진 뒤에 와도 연결이 함께 끊긴다
     repSizeChanged = Signal(int, str)
     hoverChanged = Signal(bool)  # 호버가 켜지고 꺼졌다 — 목록이 포인터 밑 카드를 기억한다(#550)
+    # 연도 있는 1줄 폭(`row1Need(True)`) 캐시를 비웠다 — 목록이 들고 있는 가장 큰 값을 버린다
+    row1NeedChanged = Signal()
 
     # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
     # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
@@ -410,7 +412,11 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self._needs: list[int] | None = None  # 단계마다 3줄 필요 폭 — 글이 바뀌면 다시 센다
         self._level = 0  # 지금 3줄 접는 단계
         self._appliedLevel = -1  # 라벨에 놓은 단계 — 다르면 글을 다시 놓는다
+        # `followWidth`가 단계를 다시 셀 필요 없는 카드 폭 범위 [아래, 위) — 3줄을 맞추면 비운다(#774)
+        self._followKeep: tuple[float, float] | None = None
         self._showYear = True  # 날짜에 연도를 적는지 — 목록이 정한다
+        # 연도 있는 1줄 폭과 그때의 장치 화소 배율 — 채널명 · 날짜 · 글꼴이 바뀌면 비운다(`_forgetRow1Need`)
+        self._row1NeedYear: tuple[int, float] | None = None
         self._shown = 0.0  # 막대가 지금 보이는 진행 비율(0 ~ 1)
         self._motion: QVariantAnimation | None = None  # 도는 진행 모션 — 없으면 None
         # 도는 모션이 완료 · 실패 · 색조 걷기면 그 모션이 가는 상태 — 아니면 None(#571)
@@ -500,7 +506,11 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
 
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
-        self.setHovered(True)
+        # 창 크기를 끄는 동안은 커서가 가장자리보다 앞서 가 카드에 들어온다 — hover를 켜지 않고, 끝나면 목록이
+        # 포인터 밑 카드를 다시 맞춘다
+        owner = self._listOwner()
+        if owner is None or not owner.isResizing():
+            self.setHovered(True)
 
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)
@@ -817,9 +827,13 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         2줄은 영상 제목이 아니라 저장될 파일 이름이다(#703). 상태가 바뀔 때마다(`setData`) 다시
         쓴다 — 받기를 시작하면 정해진 산출물 이름으로 바뀐다.
         """
-        self.channelNameLabel.setText(self.item.channel_name)
+        name = self.item.channel_name
+        date = card_text.upload_date_text(self.item, self._showYear)
+        if name != self.channelNameLabel.text() or date != self.dateLabel.text():
+            self._forgetRow1Need()
+        self.channelNameLabel.setText(name)
         self._clampChannelMinWidth()
-        self.dateLabel.setText(card_text.upload_date_text(self.item, self._showYear))
+        self.dateLabel.setText(date)
         self._refreshFileName()
         self._refreshPathLabel()
 
@@ -1143,6 +1157,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         라벨에 최소폭을 걸지 않는다 — 최소폭은 카드 최소폭이 되어 카드가 목록보다 넓게 굳는다(줄 폭이 카드
         폭에서 나오므로 되먹임, #550). 표시 전(줄 폭 0)이면 넓은 모양으로 두고 showEvent에서 다시 온다.
         """
+        self._followKeep = None
         if not self._levelTexts:
             return
         row_width = self._rowWidth()
@@ -1200,10 +1215,47 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """
         if not self.isVisible():
             return 0
+        return self._rowWidthAt(self.width())
+
+    def _rowWidthAt(self, width: int) -> int:
+        """카드 폭이 `width`일 때의 3줄 폭."""
         inset = self._frameInset()
         if not self.compactThumbnail:
             inset += self._thumbColumn()
-        return max(self.width() - inset, 0)
+        return max(width - inset, 0)
+
+    def followWidth(self, width: int) -> None:
+        """다시 놓이지 않은 채 카드 폭 `width`를 지난 것으로 3줄 접는 단계만 따라간다 (#774).
+
+        창 크기를 끄는 동안 옛 폭으로 남은 화면 밖 카드에 목록이 걸음마다 부른다. 접는 단계는 이전 단계에서
+        출발해 정해지므로(되돌아갈 때 +8) 지나온 폭에 따라 다르다 — 걸음을 건너뛰면 같은 폭에서 화면 안 카드와
+        다른 모양이 된다. 글은 놓지 않는다 — 새 폭으로 놓일 때(`resizeEvent`)나 `settleRow3`에서 놓는다.
+        """
+        keep = self._followKeep
+        if keep is not None and keep[0] <= width < keep[1]:
+            return  # 걸음마다 카드 수만큼 부른다 — 단계가 그대로인 폭이면 셈하지 않는다
+        if not self._levelTexts or not self.isVisible():
+            return
+        row_width = self._rowWidthAt(width)
+        if row_width <= 0:
+            return
+        needs = self._levelNeeds()
+        level = step_level(needs, row_width, self._level)
+        self._level = level
+        # step_level이 단계를 그대로 두는 폭 — 모자라지 않고(위로) 되돌아갈 여유가 없다(아래로)
+        inset = width - row_width
+        low = needs[level] + inset if level < len(needs) - 1 else -math.inf
+        high = needs[level - 1] + RETURN_SLACK + inset if level > 0 else math.inf
+        self._followKeep = (low, high)
+
+    def settleRow3(self) -> None:
+        """따라간 접는 단계와 놓인 글이 다르면 지금 폭으로 다시 맞춘다 (#774).
+
+        `followWidth`로 단계만 따라간 카드가 끄기 전과 같은 폭으로 돌아오면 `resizeEvent`가 오지 않는다 —
+        목록이 그 카드를 놓을 때 부른다.
+        """
+        if self._level != self._appliedLevel:
+            self._fitRow3()
 
     def setCompactThumbnail(self, compact: bool) -> None:
         """썸네일 줄이기를 바꾼다 — 썸네일 크기 · 격자 자리 · 3줄 폭을 새 모양으로 맞춘다 (#645).
@@ -1250,7 +1302,36 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.dateLabel.setText(card_text.upload_date_text(self.item, show))
 
     def row1Need(self, with_year: bool) -> int:
-        """1줄(채널 그림 · 채널명 · 날짜)이 바라는 폭 — 채널명은 다 보이는 폭(최대 150)으로 센다."""
+        """1줄(채널 그림 · 채널명 · 날짜)이 바라는 폭 — 채널명은 다 보이는 폭(최대 150)으로 센다.
+
+        연도 있는 폭은 목록이 창 폭이 바뀔 때마다 묻는다 — 한 번 센 값을 들고 있다가 채널명 · 날짜 글이
+        바뀔 때(`_applyHeader`), 글꼴 · QSS가 바뀔 때(`changeEvent`), 장치 화소 배율이 달라졌을 때 다시 센다.
+        """
+        ratio = self.devicePixelRatioF()
+        if with_year and self._row1NeedYear is not None and self._row1NeedYear[1] == ratio:
+            return self._row1NeedYear[0]
+        need = self._measureRow1(with_year)
+        if with_year:
+            self._row1NeedYear = (need, ratio)
+        return need
+
+    def _forgetRow1Need(self) -> None:
+        """연도 있는 1줄 폭 캐시를 비우고 목록에 알린다.
+
+        캐시가 비어 있어도 알린다 — 날짜가 없던 카드는 센 적이 없지만 날짜가 생기면 목록의 가장 큰 값에
+        들어가야 한다.
+        """
+        self._row1NeedYear = None
+        self.row1NeedChanged.emit()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """글꼴 · QSS가 바뀌면 1줄 폭 캐시를 비운다 — 채널명 · 날짜 라벨의 글꼴이 바뀌었을 수 있다."""
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._forgetRow1Need()
+
+    def _measureRow1(self, with_year: bool) -> int:
+        """1줄이 바라는 폭을 라벨의 지금 글꼴로 센다 — 캐시 없이."""
         spacing = self.topLayout.spacing()
         name = min(self.channelNameLabel.sizeHint().width(), self.channelNameLabel.maximumWidth())
         date = card_text.upload_date_text(self.item, with_year)

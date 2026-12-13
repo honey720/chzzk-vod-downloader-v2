@@ -898,12 +898,17 @@ class BaseDownloader(ABC):
             return None
         return stream.average_bandwidth or stream.bandwidth
 
-    def _require_space(self, stage: str) -> None:
+    def _require_space(self, stage: str, decide: bool = True) -> None:
         """받을 양을 어림해 여유 공간에 들어가는지 확인한다.
 
         시작 전(``start``)에는 선언된 비트레이트로, 전송 중(``transfer``)에는 받은 세그먼트의
         실제 평균으로 어림한다. 어림할 수 없으면 확인하지 않는다. 어림한 값과 결과는 로그 한
-        줄로 남긴다 — 어림이 실제와 얼마나 다른지 로그로 견줄 수 있다.
+        줄로 남긴다 — 어림이 실제와 얼마나 다른지 로그로 견줄 수 있다. 전송 중의 줄에는 몇
+        번째 다시 어림인지도 남긴다 (#695).
+
+        Args:
+            decide: 거짓이면 어림과 결과를 로그로만 남기고 멈추지 않는다 — 25% 지점보다 앞의
+                다시 어림이다 (#695). 로그 줄에 로그만이라고 적는다
 
         Raises:
             DiskSpaceError: 여유 공간이 모자란 경우
@@ -916,15 +921,24 @@ class BaseDownloader(ABC):
             return
         # 저장 폴더가 FAT 계열이면 4GiB를 넘는 파일을 담지 못한다 — 공간보다 먼저 본다(공간이
         # 넉넉해도 그 파일은 만들 수 없다). 받기 전 어림이 없는 다운로드는 전송 중 어림에서 걸린다
-        self._require_file_size_fits(need.largest)
+        if decide:
+            self._require_file_size_fits(need.largest)
         checks = check_space(need, *self._space_folders())
-        self._log_if_supported(
-            "log_space_check",
+        logged = (
             stage,
             int(need.temp),
             int(need.output),
             tuple((check.where, check.needed, check.free) for check in checks),
         )
+        if stage == "transfer" and not decide:
+            self._log_if_supported(
+                "log_space_check", *logged, reestimate=self._space.reestimates, log_only=True
+            )
+            return
+        if stage == "transfer":
+            self._log_if_supported("log_space_check", *logged, reestimate=self._space.reestimates)
+        else:
+            self._log_if_supported("log_space_check", *logged)
         # 구간 파일을 만들지 않는 다운로드는 안내가 구간 파일을 말하지 않는 키를 쓴다
         key = DISK_SPACE_SHORT if self.s.content.selections else DISK_SPACE_SHORT_WHOLE
         for check in checks:
@@ -937,15 +951,17 @@ class BaseDownloader(ABC):
             self._space.received(index, size)
 
     def _watch_space(self) -> None:
-        """전송 중 한 번, 받은 세그먼트의 실제 평균으로 다시 어림해 여유 공간을 본다.
+        """전송 중 다시 어림할 지점마다 받은 세그먼트의 실제 평균으로 다시 어림해 여유 공간을 본다.
 
+        지점은 20개째와 세그먼트 수의 25 · 50 · 75%다(``SegmentSpace.reestimate_due``, #695).
         실행 루프가 돌 때마다 부른다. 모자라면 전송을 멈추고 실패로 알린다 — 받던 세그먼트의
-        정리는 run()의 중단 경로가 한다.
+        정리는 run()의 중단 경로가 한다. 25% 지점보다 앞의 다시 어림은 로그만 남긴다
+        (``SegmentSpace.decides``, #695).
         """
         if self._space is None or not self._space.reestimate_due():
             return
         try:
-            self._require_space("transfer")
+            self._require_space("transfer", decide=self._space.decides)
         except DiskSpaceError as e:
             self._fail_fatally(e, "Not enough disk space — transfer stopped")
         except FileSizeLimitError as e:
@@ -1255,14 +1271,64 @@ class BaseDownloader(ABC):
             "log_cut_stages", number, len(self.s.content.selections), tuple(stages), *extra
         )
 
-    def _log_if_supported(self, name: str, *args) -> None:
+    def _log_section_frames(
+        self, number: int, selection, first_pts: float, last_pts: float, frames: int | None
+    ) -> None:
+        """구간 하나의 명목 시각과 고른 첫 · 끝 프레임 · 프레임 수를 로그 한 줄로 남긴다.
+
+        컷이 끝난 뒤(실패했어도) 부른다. 프레임 수는 계획 값이다 — 결과 파일을 다시 읽지 않는다.
+
+        Args:
+            number: 구간 번호(1부터 — 구간 목록의 순서)
+            selection: 요청한 구간(``TimeRange``)
+            first_pts: 고른 첫 프레임의 PTS(VOD 시각, 초)
+            last_pts: 고른 끝 프레임의 PTS(VOD 시각, 초)
+            frames: 첫 프레임부터 끝 프레임까지의 프레임 수. 모르면 None
+        """
+        self._log_if_supported(
+            "log_section_frames",
+            number,
+            len(self.s.content.selections),
+            selection.start,
+            selection.end,
+            first_pts,
+            last_pts,
+            frames,
+        )
+
+    def _log_segment_section_frames(self, number: int, section, made) -> None:
+        """세그먼트 방식(fMP4 · TS) 구간 하나의 프레임 줄을 남긴다.
+
+        컷이 끝났으면 컷에 쓴 프레임 정보에서 첫 · 끝 프레임의 PTS와 그 사이 프레임 수를 읽고,
+        실패했으면 계획의 PTS만 적는다(프레임 수는 모름).
+
+        Args:
+            number: 구간 번호(1부터)
+            section: 계획한 구간 — ``selection`` · ``first_pts`` · ``last_pts``가 있다
+            made: 컷 결과와 프레임 정보 ``(CutResult, CutFrames)``. 실패했으면 None
+        """
+        if made is None:
+            self._log_section_frames(
+                number, section.selection, section.first_pts, section.last_pts, None
+            )
+            return
+        result, frames = made
+        self._log_section_frames(
+            number,
+            section.selection,
+            frames.frame_pts[result.plan.first],
+            frames.frame_pts[result.plan.last],
+            result.plan.last - result.plan.first + 1,
+        )
+
+    def _log_if_supported(self, name: str, *args, **kwargs) -> None:
         """로거에 그 메서드가 있을 때만 부른다.
 
         나중에 더한 로그 줄에 쓴다 — 그 메서드가 없는 로거(기존 대역 등)를 깨뜨리지 않는다.
         """
         method = getattr(self.logger, name, None)
         if callable(method):
-            method(*args)
+            method(*args, **kwargs)
 
     def _postprocess_output_size(self) -> int:
         """후처리 종료 로그에 남길 산출물 크기(바이트) (기본: output_path의 크기)."""

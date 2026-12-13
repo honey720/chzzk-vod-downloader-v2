@@ -15,7 +15,7 @@ import app.theme as theme
 from app.widgets.tip_bubble import TipBubble
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 
-TARGET = QRect(150, 200, 30, 20)  # 대상 사각형(전역) — 화면 가운데쯤이라 바라는 방향 그대로 뜬다
+TARGET = QRect(150, 200, 30, 20)  # 대상 사각형 — host 화면 작업 영역 왼쪽 위 기준(`_target`)
 SIDES = ["below", "above"]  # 꼬리 위(몸통이 대상 아래) · 꼬리 아래
 SCHEMES = ["dark", "light"]
 
@@ -29,13 +29,22 @@ def _environment(qapp: QApplication) -> Iterator[None]:
     theme.set_color_scheme("dark")
 
 
+def _target(host: QWidget) -> QRect:
+    """`TARGET`을 host가 놓인 화면의 전역 좌표로 옮긴 사각형.
+
+    툴팁은 host 화면의 작업 영역 안으로만 밀린다 — 고정 전역 좌표는 원점 화면 안이라 host가 다른 화면에
+    놓이면 꼬리가 몸통 끝으로 밀린다(#784).
+    """
+    return TARGET.translated(host.screen().availableGeometry().topLeft())
+
+
 def _shown(qapp: QApplication, scheme: str, side: str) -> tuple[TipBubble, QImage]:
     theme.set_color_scheme(scheme)
     host = QWidget()
     host.resize(300, 300)
     host.show()
     bubble = TipBubble()
-    bubble.showFor(host, "downloads 폴더 경로", rect=TARGET, side=side)
+    bubble.showFor(host, "downloads 폴더 경로", rect=_target(host), side=side)
     qapp.processEvents()
     assert bubble.isVisible() and bubble.side == side, "전제: 바라는 방향으로 떴다"
     return bubble, _render(bubble)

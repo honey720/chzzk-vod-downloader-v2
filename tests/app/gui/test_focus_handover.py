@@ -24,7 +24,6 @@ from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
     enter,
-    hold_style,
     snapshot_top_levels,
     tab_reaches_all_controls,
 )
@@ -64,7 +63,7 @@ def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterato
     초점 넘김이 카드에 닿는다는 전제(■ → 카드)는 Tab이 모든 컨트롤에 가는 규칙에서만 성립한다 (#653).
     """
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

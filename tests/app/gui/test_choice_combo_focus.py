@@ -4,10 +4,12 @@
 키보드 초점은 실제 Tab 키로 낸다. 기대색은 토큰이다.
 """
 
+import gc
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import shiboken6
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor
@@ -19,7 +21,7 @@ import app.theme as theme
 import CVDv2 as main_module
 from app.views.dialog import DISPLAY_KEYS, TAB_KEYS, SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
-from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
+from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_card_edit_dialog import _open as open_edit_dialog
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _destroy_windows,
@@ -29,6 +31,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     open_window,
 )
 from tests.support.settings_db import write_settings
+from tests.app.gui.active_wait import activate_and_wait
 
 # 모든 테스트가 대화상자를 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -46,7 +49,7 @@ def _pump() -> None:
 
 def _apply(qapp: QApplication, name: str) -> None:
     theme.set_color_scheme(name)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -58,15 +61,14 @@ def scheme(qapp: QApplication, request: pytest.FixtureRequest) -> Iterator[str]:
     yield request.param
     qapp.setStyleSheet("")
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 
 def _ready(qtbot: QtBot, dialog: QWidget) -> None:
     """창을 활성으로 만들고 포인터를 왼쪽 위 귀퉁이에 둔다(합성 이동)."""
     qtbot.waitExposed(dialog)
-    dialog.activateWindow()
-    qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+    activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
     _park(dialog)
 
 
@@ -90,17 +92,23 @@ def setting(qtbot: QtBot) -> SettingDialog:
 @pytest.fixture(params=["setting", "edit"])
 def field(
     request: pytest.FixtureRequest, qtbot: QtBot, tmp_path: Path
-) -> tuple[QWidget, ChoiceCombo]:
-    """설정 창(언어) · 카드 편집 창(해상도)의 선택 칸 — 창은 보이고 활성이다."""
+) -> Iterator[tuple[QWidget, ChoiceCombo]]:
+    """설정 창(언어) · 카드 편집 창(해상도)의 선택 칸 — 창은 보이고 활성이다.
+
+    편집 창 쪽은 부모인 메인 창 `win`을 테스트가 끝날 때까지 붙잡는다. 지역 변수로만 두고 돌려주면 `win`에는
+    순환 참조만 남아, 본문 중에 도는 순환 GC가 `win`을 거둘 때 편집 창 · 선택 칸도 함께 파괴된다(#788).
+    정리는 `_destroy_windows`가 한다.
+    """
     if request.param == "setting":
         dialog: QWidget = request.getfixturevalue("setting")
-        return dialog, dialog.language
+        yield dialog, dialog.language
+        return
     item = _make_item(str(tmp_path))
     win = open_window(tmp_path, item)
     edit = open_edit_dialog(win, item)
     _apply(QApplication.instance(), request.getfixturevalue("scheme"))
     _ready(qtbot, edit)
-    return edit, edit.resolutionCombo
+    yield edit, edit.resolutionCombo
 
 
 def _edge_token(widget: QWidget, names: tuple[str, ...]) -> str:
@@ -135,8 +143,7 @@ def _leave(qtbot: QtBot, dialog: QWidget, combo: ChoiceCombo) -> None:
     칸을 한 번 거쳐야 Qt가 나감을 보낸다(메뉴가 열린 동안 마지막으로 받은 위젯이 메뉴다). 키를 메뉴의 `QWindow`에 보내면
     offscreen에서 창 활성이 메뉴에 남으므로 다시 활성으로 만든다.
     """
-    dialog.activateWindow()
-    qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+    activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
     middle = combo.mapTo(dialog, combo.rect().center())
     for step in (0, 3):  # 누른 자리와 같은 자리로 가는 이동은 무시될 수 있다 — 두 점을 지난다
         QTest.mouseMove(dialog.windowHandle(), middle + QPoint(step, 0))
@@ -194,6 +201,20 @@ def _tab_to(qtbot: QtBot, dialog: QWidget, target: QWidget) -> None:
             _pump()
     qtbot.waitUntil(target.hasFocus, timeout=ACTIVE_WAIT_MS)
     _pump()
+
+
+# ---- 픽스처 ----
+
+
+def test_field_survives_cyclic_gc(field: tuple[QWidget, ChoiceCombo]) -> None:
+    """`field`가 돌려준 창 · 선택 칸은 본문 앞에서 순환 GC가 돌아도 C++ 객체가 살아 있어야 한다.
+
+    설정 창 · 편집 창, 다크 · 라이트, 본문 첫 줄 `gc.collect()` -> 창 · 칸 모두 `shiboken6.isValid` 참 (#788)
+    """
+    dialog, combo = field
+    gc.collect()
+    assert shiboken6.isValid(dialog), "창이 파괴됐다"
+    assert shiboken6.isValid(combo), "선택 칸이 파괴됐다"
 
 
 # ---- 선택 칸 강조 테두리 ----

@@ -20,7 +20,9 @@ from contextlib import contextmanager
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
+from tests.app.gui.window_resize import resize_synced
 
 
 def resize_to(widget: QWidget, width: int) -> None:
@@ -29,7 +31,7 @@ def resize_to(widget: QWidget, width: int) -> None:
     높이는 자연값(sizeHint)을 쓴다 — 임의 고정 높이를 주면 세로 여분이 행 사이로
     분배돼 실제 목록과 다른 조건에서 재게 된다.
     """
-    widget.resize(width, widget.sizeHint().height())
+    resize_synced(widget, width, widget.sizeHint().height())
     widget.show()
     QApplication.processEvents()
     if widget.width() != width:
@@ -37,8 +39,7 @@ def resize_to(widget: QWidget, width: int) -> None:
         # (경로가 텍스트→아이콘으로 바뀌면 몇 px 내려간다). 첫 resize는 옛 최소폭에
         # 걸리고 모드가 바뀐 뒤에야 새 값이 적용된다 — 실제 창 드래그도 두 단계로
         # 진행되므로 한 번 더 시도한다. 그래도 다르면 진짜 클램프다.
-        widget.resize(width, widget.sizeHint().height())
-        QApplication.processEvents()
+        resize_synced(widget, width, widget.sizeHint().height())
     assert widget.width() == width, (
         f"요청 폭 {width}px인데 실제 {widget.width()}px — 최소폭({widget.minimumSizeHint().width()}px)에 "
         "클램프됐다. 이 폭에서는 게이트가 아무것도 재지 않는다 — 폭을 카드 기하로 유도할 것"
@@ -114,18 +115,14 @@ _STYLE_REFS: list = []
 
 
 def hold_style(style) -> QStyle:
-    """`qapp.setStyle()`에 넘길 스타일 객체의 파이썬 참조를 **앱 수명 동안** 붙든다 (#243 우회).
+    """`setStyle()`에 넘길 스타일 객체의 파이썬 참조를 **앱 수명 동안** 붙든다 (#243).
 
-    `setStyle()`로 소유권이 Qt C++ 쪽으로 넘어간 스타일의 파이썬 래퍼가 먼저
-    죽으면, 다음 `setStyle()`이 이전 스타일을 지우는 시점에 이중 해제로
-    SIGSEGV가 난다(macOS offscreen CI에서 2/2 결정적 재현 — `_apply_dark_card_qss`
-    setup의 `setStyle`에서 exit 139). 파이썬 참조를 여기 리스트에 살려두면
-    지우는 쪽이 Qt 하나뿐이라 이중 해제가 성립하지 않는다.
+    `theme.build_style()` 결과는 제품이 스스로 보관하므로 이 헬퍼를 거치지 않는다. 여기는 그 밖의 스타일
+    (`QStyleFactory.create()`로 되돌리는 스타일 · 테스트가 만든 프록시 스타일)만 거친다.
 
-    ⚠️ 폭탄이 심기는 곳은 "래퍼가 죽는 모든 setStyle 지점"이고 터지는 곳은
-    "그다음 setStyle"이다 — 그래서 지명 픽스처 하나가 아니라 **앱 수준
-    `setStyle(theme.build_style())` 지점 전부**가 이 헬퍼를 거쳐야 한다.
-    근본 원인(#243)의 수정이 아니라 테스트 쪽 우회다. 제품 코드는 불변.
+    `setStyle()`로 Qt가 소유한 앱 스타일은 다른 파이썬 참조가 없으면 다음 `setStyle()`이 C++ 객체를 지우는
+    소멸자 안에서 래퍼까지 해제된다. macOS에서는 이 경우에 `setStyle()` 지점 SIGSEGV(exit 139)가 재현됐다.
+    `build_style()` 밖의 스타일도 같은 경로를 타는지는 재지 않았으므로 보관을 남긴다.
     """
     _STYLE_REFS.append(style)
     return style
@@ -304,3 +301,22 @@ def shows_at_delay_end() -> Iterator[list[DelayedShow]]:
         yield shows
     finally:
         timer.timeout.disconnect(record)
+
+
+#: 창 시스템 크기 변경이 창에 닿기를 기다리는 한도(ms)
+SYSTEM_RESIZE_TIMEOUT_MS = 3000
+
+
+def system_resize(window: QWidget, width: int) -> None:
+    """창 시스템을 거쳐(spontaneous 크기 변경) 창 폭을 바꾸고 창이 그 폭이 될 때까지 기다린다 (#774).
+
+    X 서버(xvfb)는 크기 변경을 나중에 알린다 — `processEvents()` 한 번으로는 아직 오지 않았거나 여러 걸음이
+    한 번으로 합쳐진다. Windows · offscreen은 바로 바뀐다.
+    """
+    window.windowHandle().resize(width, window.height())
+    QApplication.processEvents()
+    waited = 0
+    while window.width() != width:
+        assert waited < SYSTEM_RESIZE_TIMEOUT_MS, f"창 폭이 {width}가 되지 않았다({window.width()})"
+        QTest.qWait(5)
+        waited += 5

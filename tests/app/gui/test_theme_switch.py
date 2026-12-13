@@ -23,7 +23,7 @@
 `_theme_sandbox` 픽스처가 teardown에서 전부 원상 복구하고,
 `TestGlobalStateRestored`가 그 복구를 잰다 — #246에서 전역 QSS를 복원하지
 않는 파일 9개가 후행 테스트를 깨뜨린 것이 확인됐고, 이 파일이 열 번째가
-되면 안 된다. 스타일 객체는 `hold_style()`을 거친다(#243 이중 해제).
+되면 안 된다. 스타일 객체의 참조는 `theme.build_style()`이 보관한다(#243).
 """
 
 import sys
@@ -44,7 +44,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.widget import CARD_BUTTON_NAMES
 from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hold_style, shown
+from tests.app.gui.card_helpers import shown
 from typing import Never
 
 QSS_PATH = main_module.resource_path(theme.QSS_RELATIVE_PATH)
@@ -74,10 +74,10 @@ def theme_sandbox(qapp) -> Iterator[None]:
 
     스타일(`qapp.setStyle`)은 복구 대상에 넣지 않는다 — 이전 스타일 객체를
     다시 거는 것이 #243 이중 해제 경로 그 자체이고, 다른 GUI 게이트도 스타일은
-    갈아 끼우기만 한다. 대신 `hold_style()`을 거쳐 참조를 붙든다.
+    갈아 끼우기만 한다. 참조는 `theme.build_style()`이 보관한다.
     """
     snapshot = _snapshot_global_state(qapp)
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     flash_time = qapp.cursorFlashTime()
     qapp.setCursorFlashTime(0)  # 캐럿 깜빡임 정지 — 렌더 비교가 시간에 흔들리지 않게
     try:

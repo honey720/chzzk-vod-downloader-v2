@@ -651,6 +651,7 @@ class M3U8Downloader(BaseDownloader):
                     if not uses[index]:  # 경계 조각으로만 읽힌 것까지 — 이제 쓰는 구간이 없다
                         base_module._remove_fed_segment(self._segment_path(index))
             self._end_cut_reading()  # 읽다가 실패한 구간에서도 준비 중 표시가 남지 않게
+            self._log_segment_section_frames(number, section, finished.get(position))
             self._log_cut_stages(number, stages)
             # 병합 진행(세그먼트 수 기반)을 구간 수에 비례해 올린다 — 어댑터의 분모는
             # 받은 세그먼트 수 + 초기화 세그먼트다

@@ -6,6 +6,7 @@ from typing import Optional
 import config.config as config
 from app.system import settings
 from app.viewmodels.data import ContentItem
+from core.sections.timecode import format_milliseconds
 from core.utils.logging_setup import RedactingFormatter
 
 # 시도마다 다른 로거 이름을 주는 순번 (#410). 이름이 같으면 시도들이 한 로거를 나눠 써, 앞 시도의
@@ -229,7 +230,15 @@ class DownloadLogger:
             f" - Largest file: {largest} bytes"
         )
 
-    def log_space_check(self, stage: str, segments: int, output: int, checks) -> None:
+    def log_space_check(
+        self,
+        stage: str,
+        segments: int,
+        output: int,
+        checks,
+        reestimate: int | None = None,
+        log_only: bool = False,
+    ) -> None:
         """받을 크기와 여유 공간을 견준 결과를 로깅합니다 — 세그먼트 다운로드와 구간 없는 mp4 (#309).
 
         구간 없는 mp4는 받기 전에 한 번 남긴다 — segments는 0(세그먼트가 없다), output은 파일
@@ -240,13 +249,20 @@ class DownloadLogger:
         실제 평균으로 어림)다. segments는 받을 세그먼트 전체, output은 산출물의 어림 크기다.
         checks는 본 볼륨마다의 (본 곳, 필요한 여유, 여유 공간) — 본 곳은 both(임시 폴더와 저장
         폴더가 같은 볼륨) · temp · output이다. 어림이 실제와 얼마나 다른지는 이 줄의 segments를
-        "Transfer completed"의 Bytes와 견주면 된다.
+        "Transfer completed"의 Bytes와 견주면 된다. reestimate는 전송 중 몇 번째 다시 어림인지
+        (1부터)다 — 20개째와 세그먼트 수의 25 · 50 · 75%에서 다시 어림한다 (#695). 시작 전에는
+        None이다. log_only는 그 어림을 멈춤 판정에 쓰지 않았다는 뜻이다 — 25% 지점보다 앞의
+        다시 어림이다 (#695).
         """
+        round_note = f" - Reestimate {reestimate}" if reestimate is not None else ""
+        if log_only:
+            round_note += " (log only)"
         volumes = ", ".join(
             f"{where}: need {needed} / free {free}" for where, needed, free in checks
         )
         self.info(
-            f"Space check ({stage}) - Segments: {segments} bytes - Output: {output} bytes"
+            f"Space check ({stage}){round_note} - Segments: {segments} bytes"
+            f" - Output: {output} bytes"
             f" - {volumes or 'free space unknown'}"
         )
 
@@ -291,6 +307,40 @@ class DownloadLogger:
         total_seconds = sum(seconds for _name, seconds in stages)
         tail = f" (paused: {paused:.2f}s)" if paused > 0 else ""
         self.info(f"Cut {number}/{total} stages - {parts} = {total_seconds:.2f}s{tail}")
+
+    def log_section_frames(
+        self,
+        number: int,
+        total: int,
+        start: float,
+        end: float,
+        first_pts: float,
+        last_pts: float,
+        frames: int | None = None,
+    ) -> None:
+        """구간 하나의 명목 시각과, 그 시각에 맞춰 고른 첫 · 끝 프레임을 한 줄로 로깅합니다.
+
+        끝 프레임이 기대와 다를 때 계획이 고른 것인지 자르는 단계가 잃은 것인지 로그만으로
+        가르려고 남긴다. 프레임의 PTS는 VOD 시각(초)이다 — VOD의 0초는 영상 · 오디오를 통틀어
+        가장 이른 표시 시각이라, 영상이 오디오보다 늦게 시작하는 VOD에서는 첫 영상 프레임이
+        0초가 아니다. 프레임 수는 계획이 고른 첫 · 끝 프레임 사이의 수다(결과 파일을 다시 읽어
+        세지 않는다). 모르면(그 구간의 프레임 정보를 읽기 전에 실패) 적지 않는다.
+
+        Args:
+            number: 구간 번호(1부터)
+            total: 구간 수
+            start: 요청한 구간의 시작 — 명목 시각(초)
+            end: 요청한 구간의 끝 — 명목 시각(초)
+            first_pts: 고른 첫 프레임의 PTS(VOD 시각, 초)
+            last_pts: 고른 끝 프레임의 PTS(VOD 시각, 초)
+            frames: 첫 프레임부터 끝 프레임까지의 프레임 수. 모르면 None
+        """
+        count = f"{frames} frames planned" if frames is not None else "frame count unknown"
+        self.info(
+            f"Section {number}/{total} frames - requested {format_milliseconds(start)}"
+            f" ~ {format_milliseconds(end)}, first frame {first_pts:.6f}s,"
+            f" last frame {last_pts:.6f}s, {count}"
+        )
 
     def log_stopped(self, phase: str) -> None:
         """사용자가 다운로드를 중단했음을 로깅합니다 — 어느 단계였는지와 함께 (#309).

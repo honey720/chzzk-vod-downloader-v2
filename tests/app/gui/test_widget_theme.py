@@ -21,7 +21,6 @@ from app.viewmodels.item_state import ItemState
 from app.viewmodels.data import ContentItem
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hold_style
 from typing import Never
 
 
@@ -71,9 +70,7 @@ def _apply_dark_card_qss(qapp) -> None:
     기대값이 전부 깨진다. 스킴 감지는 건너뛰고 "dark"만 명시 고정한다.
     """
     theme.set_color_scheme("dark")
-    qapp.setStyle(
-        hold_style(theme.build_style())
-    )  # 참조 보관 — 이중 해제 우회 (#243, card_helpers.hold_style)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -83,9 +80,13 @@ def _card_border_colour(frame) -> QColor:
 
     진행 막대가 보이는 카드는 막대가 구분선 자리를 덮으므로 가운데가 아니라 오른쪽 끝 바로 앞을 잰다 — 막대는
     50%라 그 자리에 없다.
+
+    `grab()`은 화면 배율만큼 큰 이미지를 돌려준다 — 배율이 1이 아니면(1.5 등) 이미지 마지막 줄은 1px 구분선이
+    아니라 그 아래 경계다. 그래서 위젯 좌표 마지막 줄 · 끝에서 둘째 열의 가운데를 배율로 옮겨 읽는다(#784).
     """
     img = frame.grab().toImage()
-    return img.pixelColor(img.width() - 2, img.height() - 1)
+    ratio = img.devicePixelRatio()
+    return img.pixelColor(int((frame.width() - 1.5) * ratio), int((frame.height() - 0.5) * ratio))
 
 
 @pytest.fixture(autouse=True)

@@ -51,9 +51,10 @@ from core.utils.paths import release_output_paths
 from core.utils.stop import StopRequested, check_stop, stop_requested, stoppable
 from tests.mocks.engine_side import engine_side
 from tests.app.gui.section_input import enter_time
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, shown, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, shown, snapshot_top_levels
 from tests.support.mp4_builder import audio_spec, build_mp4, video_spec
 from typing import Never, Self
+from tests.app.gui.window_resize import resize_synced
 
 MB = 1024 * 1024
 OTHER_PATH = "D:/vod/archive/2026/summer/finals/T1-vs-GEN-full-set-highlights-and-interviews"
@@ -68,7 +69,7 @@ ONE_TAIL = " · 0:01 · Sections 1"  # 1초 미만 구간의 길이는 올려 0:
 def _environment(qapp, monkeypatch) -> Iterator[None]:
     """실제 QSS · 네트워크와 안내 창 차단 · 로그 파일 차단. 테스트가 띄운 창은 끝에 파괴한다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -633,7 +634,7 @@ def _narrow_until(window, widget, done) -> None:
     width = window.width()
     while not done():
         width -= 4
-        window.resize(width, window.height())
+        resize_synced(window, width, window.height())
         _pump()
         assert widget.width() == width, (
             f"폭 {width}px에서 최소폭에 걸렸다 — 재려던 모양에 닿지 못했다"
@@ -669,7 +670,7 @@ def test_total_size_is_the_first_thing_to_give_way_when_the_card_narrows(qtbot, 
     while QLabel.text(widget.statusLabel) == widget.statusLabel.text():
         seen.append(widget.fileSizeLabel.text())
         width -= 4
-        window.resize(width, window.height())
+        resize_synced(window, width, window.height())
         _pump()
         if widget.width() != width:
             seen.append(widget.fileSizeLabel.text())  # 최소폭에 닿으며 바뀐 글도 잰다

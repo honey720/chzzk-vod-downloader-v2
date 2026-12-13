@@ -28,10 +28,10 @@ import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
 from app.views.dialog import SettingDialog
-from tests.app.gui.card_helpers import hold_style
 from tests.qt_platform import NATIVE_SWITCH
 from tests.support import os_key_input
 from tests.support.settings_db import read_rows, read_settings, write_rows
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 테스트가 `opened`로 설정 창을 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -166,12 +166,12 @@ def _shown_value(dialog: SettingDialog, key: str) -> object:
 def app_style(qapp: QApplication) -> Iterator[None]:
     """앱 스타일 · 실제 QSS(다크). 끝에 빈 QSS로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 
@@ -185,7 +185,9 @@ def opened(qtbot: QtBot, app_style: None) -> Callable[[], SettingDialog]:
         dialog.show()
         qtbot.waitExposed(dialog)
         dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+        # `isActiveWindow()`는 OS가 창을 앞에 둔 것만으로도 참이다 — Qt가 활성화를 처리하기 전에 키를 보내면
+        # 초점 객체가 없어 단축키가 동작하지 않는다(#776). Qt의 활성 창이 된 것을 기다린다
+        qtbot.waitUntil(lambda: QApplication.activeWindow() is dialog, timeout=ACTIVE_WAIT_MS)
         return dialog
 
     _seed()
@@ -923,8 +925,7 @@ def test_tab_row_fits_inside_the_minimum_width(
     """
     dialog = opened()
     minimum = dialog.minimumSizeHint().width()
-    dialog.resize(minimum, dialog.height())
-    QApplication.processEvents()
+    resize_synced(dialog, minimum, dialog.height())
     assert dialog.width() == minimum, "전제: 최소폭으로 줄었다"
     tabs = [dialog.tabs[key] for key in TAB_ORDER]
     assert all(tab.isVisible() for tab in tabs), "전제: 탭이 보인다"

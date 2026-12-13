@@ -2070,3 +2070,32 @@ def test_section_whose_segments_an_earlier_section_read_gives_the_reading_no_sha
     before_second = watched[: seen[1][2] - 1]
     assert before_second[-1] == (True, pytest.approx(first / (first + second)))
     assert before_second[-2][0] is False
+
+
+# ================================================================ 구간 프레임 줄
+
+
+def test_section_frames_line_has_the_planned_end_frames_and_the_frames_between(
+    vod, host, tmp_path
+) -> None:
+    """구간 프레임 줄은 계획한 첫 · 끝 프레임의 PTS와 그 사이(양 끝 포함)의 프레임 수를 적어야 한다.
+
+    구간 3.4 ~ 5.2초 하나
+    -> log_section_frames 1회 == (1, 1, 3.4, 5.2, 계획의 first_pts, 계획의 last_pts,
+       컷에 쓴 프레임 가운데 PTS가 그 사이인 것의 수)
+    """
+    run = _Run(host, tmp_path, [SECOND]).start()
+
+    assert (run.finished, run.failures) == (1, [])
+    (section,) = run.engine.sections
+    (frames,) = run.engine.cut_frames
+    between = sum(
+        1 for pts in frames.frame_pts if section.first_pts - 1e-6 <= pts <= section.last_pts + 1e-6
+    )
+    ((number, total, start, end, first, last, count),) = [
+        args for name, args in run.logger.calls if name == "log_section_frames"
+    ]
+    assert (number, total, start, end) == (1, 1, SECOND.start, SECOND.end)
+    assert (first, last) == (section.first_pts, section.last_pts)
+    assert count == between
+    assert count > 1

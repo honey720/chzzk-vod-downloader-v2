@@ -39,6 +39,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     set_rows,
     started,
 )
+from tests.app.gui.window_resize import resize_synced
 
 STATES = (
     DownloadState.WAITING,
@@ -1129,7 +1130,7 @@ class TestSectionButtonPlace:
         item.section_check = SECTION_CHECK_PENDING
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        dialog.resize(dialog.minimumWidth(), dialog.height())
+        resize_synced(dialog, dialog.minimumWidth(), dialog.height())
         _pump()
         assert dialog.width() == dialog.minimumWidth() >= dialog_mod.DIALOG_WIDTH, "전제: 창 최소폭"
         label = dialog.sectionSummaryLabel
@@ -1155,7 +1156,7 @@ class TestSectionButtonPlace:
         assert button.isVisible(), "전제: 구간 편집 버튼이 보인다"
         assert button.sizeHint().width() > dialog_mod.DIALOG_WIDTH, "전제: 버튼 하나가 520보다 넓다"
         assert dialog.minimumWidth() > dialog_mod.DIALOG_WIDTH
-        dialog.resize(dialog.minimumWidth(), dialog.height())
+        resize_synced(dialog, dialog.minimumWidth(), dialog.height())
         _pump()
         assert dialog.width() == dialog.minimumWidth(), "전제: 창 최소폭"
         assert button.width() >= button.sizeHint().width(), (
@@ -1253,7 +1254,7 @@ def _header_item(tmp_path, name: str, long: bool) -> ContentItem:
 
 def _resize_dialog(dialog: CardEditDialog, width: int) -> None:
     """편집 창을 `width`로 놓고 실제 폭이 요청과 같은지 단언한다."""
-    dialog.resize(width, dialog.height())
+    resize_synced(dialog, width, dialog.height())
     _pump()
     assert dialog.width() == width, f"요청 폭 {width} · 실제 {dialog.width()} — 클램프됐다"
 

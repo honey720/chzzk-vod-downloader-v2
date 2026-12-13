@@ -47,7 +47,7 @@ from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
 from core.utils.ffmpeg import get_ffmpeg_exe
 from tests.app.gui.section_input import enter_time
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.long_ffmpeg import (
     LONG_RUNNING,
     end_all,
@@ -111,7 +111,7 @@ def server(tmp_path_factory) -> RangeHost:
 def _environment(qapp, server, monkeypatch) -> Iterator[None]:
     """실제 QSS · 요청은 호스트로 · 카드의 크기 조회와 안내 창 차단 · 로그 파일 차단."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 

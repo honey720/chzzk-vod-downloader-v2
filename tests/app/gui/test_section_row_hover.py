@@ -46,6 +46,7 @@ from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 �
     _pump,
     basis,
 )
+from tests.app.gui.window_resize import resize_synced
 
 QSS_PATH = main_module.resource_path(theme.QSS_RELATIVE_PATH)
 
@@ -501,7 +502,7 @@ def test_the_bands_of_the_first_and_last_rows_are_not_clipped(
     """
     _rows_follow_tests_only(monkeypatch)
     dialog = _editor(qtbot, tmp_path, basis, [C, A, B, BAD])
-    dialog.resize(dialog.width(), dialog.minimumSizeHint().height())
+    resize_synced(dialog, dialog.width(), dialog.minimumSizeHint().height())
     _pump()
     bar = dialog.scrollArea.verticalScrollBar()
     assert bar.maximum() > 0, "전제: 목록을 굴릴 수 있다"

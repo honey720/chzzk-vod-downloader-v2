@@ -27,7 +27,7 @@ from app.views.mainWindow import VodDownloader
 from app.widgets.focus_ring import FocusRing
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import drop_new_top_levels, enter, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, enter, snapshot_top_levels
 from tests.app.gui.mouse_buttons import double_click
 from tests.app.gui.filter_pick import pick_status
 
@@ -41,7 +41,7 @@ FACE = QPoint(4, 4)  # 카드 면의 바탕 자리(버튼 · 글 밖) — 누름
 def _apply_production_qss(qapp) -> Iterator[None]:
     """실제 전역 QSS · 다크 테마로 잰다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield

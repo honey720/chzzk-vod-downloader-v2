@@ -34,12 +34,12 @@ import app.theme as theme
 from app.views.mainWindow import VodDownloader, clamp_to_available
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
-    hold_style,
     resize_to,
     room_on_screen,
     snapshot_top_levels,
 )
 from tests.support.settings_db import read_settings, write_settings
+from tests.app.gui.window_resize import resize_synced
 
 #: 테스트가 주입하는 작업 영역 — 주 화면.
 AVAILABLE = QRect(0, 0, 1920, 1040)
@@ -52,7 +52,7 @@ BROKEN_WIDTH = 1500
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS·스타일을 태운다(최소폭이 QSS padding·폰트에 좌우된다). ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -145,12 +145,16 @@ class TestRoundTrip:
         """실제 배선: 창을 옮기고 줄인 뒤 닫으면 기록되고, 다음 창이 같은 값으로 뜬다."""
         first = _open()
         resize_to(first, _record_width())  # 초기 규칙과 다른 값이어야 복원을 가를 수 있다
-        # 옮길 y(90)까지 더해도 실제 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
+        # 기록할 자리로 먼저 옮긴다 — 첫 창은 OS가 다른 화면에 띄울 수 있고, 화면을 넘으면 OS가 그 화면
+        # 배율에 맞춰 자리를 고친다. 그래서 한 번 더 옮겨 같은 화면 안에서 자리를 정한다(#784)
+        for _ in range(2):
+            first.move(QPoint(120, 90))
+            QApplication.processEvents()
+        # 옮긴 y(90)까지 더해도 옮긴 화면에 들어가는 높이 — 낮은 화면에서는 OS가 줄인다
         height = min(650, room_on_screen(first).height() - 90)
         assert height != first.height(), "전제: 높이가 실제로 바뀐다"
-        first.resize(first.width(), height)
-        first.move(QPoint(120, 90))
-        QApplication.processEvents()
+        resize_synced(first, first.width(), height)
+        assert first.pos() == QPoint(120, 90), f"전제: 기록할 자리 · 실제 {first.pos().toTuple()}"
         assert first.height() == height, f"요청 높이 {height} · 실제 {first.height()}"
         expected = (first.pos().toTuple(), first.size().toTuple())
         assert first.close(), "closeEvent가 닫기를 거부했다"
@@ -386,7 +390,7 @@ class TestMaximized:
     def test_maximized_state_is_saved_with_the_normal_geometry_and_restored(self) -> None:
         """최대화한 채 닫으면 플래그와 보통 크기가 함께 기록되고, 다음 창은 최대화로 뜬다."""
         first = _open()
-        first.resize(first.width(), 600)
+        resize_synced(first, first.width(), 600)
         first.move(QPoint(100, 80))
         QApplication.processEvents()
         normal = (first.pos().toTuple(), first.size().toTuple())

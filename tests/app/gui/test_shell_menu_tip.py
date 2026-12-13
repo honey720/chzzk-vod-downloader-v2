@@ -20,14 +20,16 @@ import CVDv2 as main_module
 from app.views.mainWindow import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
+from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
 def _environment(qapp: QApplication) -> Iterator[None]:
     """실제 QSS(다크). 테스트가 띄운 창은 끝에 파괴하고, 테스트가 테마를 바꿨으면 다크로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     before = snapshot_top_levels()
@@ -291,8 +293,7 @@ def test_moving_from_the_add_tip_onto_the_select_button_shows_the_select_tip(
         # 화면 안에 들어오는 폭 — offscreen 화면은 배율 1.5면 논리 533px라 넓은 창의 말풍선은 화면 안으로 밀린다
         window.resize(window.minimumWidth() + 100, 500)
         window.urlInput.setText("https://chzzk.naver.com/video/1")
-        window.activateWindow()
-        qtbot.waitUntil(window.isActiveWindow, timeout=3000)
+        activate_and_wait(qtbot, window, 3000)
         _move_in_window(window, QPoint(1, 1))
         add, select = window.fetchButton, window.selectButton
         _move_in_window(window, add.mapTo(window, add.rect().center()))
@@ -916,7 +917,7 @@ def test_the_save_location_folder_is_muted_and_the_caret_is_a_chevron(
     theme.set_color_scheme(scheme)
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
-    window.resize(window.minimumWidth() + 900, 600)
+    resize_synced(window, window.minimumWidth() + 900, 600)
     _pump()
     button = window.saveLocationButton
     assert not button.isCompact(), "전제: 글 모양"

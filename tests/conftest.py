@@ -70,16 +70,39 @@ hide_console_windows(subprocess, sys.platform)
 OS_WINDOW_MARK = "os_window"  # OS 창 활성 · 최소화를 바꾸는 테스트 표시
 
 
+# ============ 벤치마크 테스트 (#793) ============
+# tests/bench/ 아래 테스트는 측정값을 junit 속성으로 내보내는 벤치마크다 — 시간이 오래 걸려 일반 실행 · CI에서는
+# 돌지 않고 CVDV2_BENCH=1일 때만 돈다. CI 워크플로를 바꾸지 않고 일반 `uv run pytest`에서도 빠지도록
+# `-m "not bench"` 대신 여기서 건너뛴다
+BENCH_MARK = "bench"  # 벤치마크 테스트 표시 — tests/bench/ 아래 테스트에 저절로 붙는다
+BENCH_SWITCH = "CVDV2_BENCH"  # 값이 "1"일 때만 벤치마크 테스트를 돌린다
+BENCH_DIR = Path(__file__).resolve().parent / "bench"  # 벤치마크 테스트 자리
+
+
 def pytest_configure(config: pytest.Config) -> None:
-    """`os_window` 표시를 등록한다."""
+    """`os_window` · `bench` 표시를 등록한다."""
     config.addinivalue_line(
         "markers",
         f"{OS_WINDOW_MARK}: OS 창 활성 · 최소화를 바꾼다 — 실제 화면 병렬 실행에서는 건너뛴다",
     )
+    config.addinivalue_line(
+        "markers",
+        f"{BENCH_MARK}: 벤치마크 — {BENCH_SWITCH}=1일 때만 돈다(#793)",
+    )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """실제 화면 병렬 실행이면 `os_window` 표시가 붙은 테스트를 건너뛴다(#523)."""
+    """벤치마크 테스트를 표시 · 건너뛰고, 실제 화면 병렬 실행이면 `os_window` 테스트를 건너뛴다.
+
+    `tests/bench/` 아래 테스트에는 `bench` 표시를 붙이고, `CVDV2_BENCH=1`이 아니면 건너뛴다(#793). 표시를
+    파일마다 손으로 달지 않아도 그 자리에 두기만 하면 일반 실행에서 빠진다.
+    """
+    skip_bench = pytest.mark.skip(reason=f"벤치마크 — {BENCH_SWITCH}=1일 때만 돈다")
+    for item in items:
+        if item.path.is_relative_to(BENCH_DIR):
+            item.add_marker(BENCH_MARK)
+        if item.get_closest_marker(BENCH_MARK) and os.environ.get(BENCH_SWITCH) != "1":
+            item.add_marker(skip_bench)
     if os.environ.get(NATIVE_SWITCH) != "1" or not os.environ.get("PYTEST_XDIST_WORKER"):
         return
     skip = pytest.mark.skip(

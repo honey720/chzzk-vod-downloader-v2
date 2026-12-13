@@ -28,19 +28,19 @@ from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
-    hold_style,
     room_on_screen,
     snapshot_top_levels,
 )
 from tests.support.portable_run import pose_as_release_build, set_portable
 from typing import Never
+from tests.app.gui.window_resize import resize_synced
 
 
 @pytest.fixture(autouse=True)
 def _apply_production_qss(qapp) -> None:
     """실제 전역 QSS · 스타일을 태운다(폭 · 높이는 QSS 여백 · 글꼴에 좌우된다). ⚠️ function scope 유지."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))  # 참조 보관 — 이중 해제 우회 (#243)
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -127,7 +127,7 @@ def _in_window(win, w) -> QRect:
 
 def _at_size(win: VodDownloader, width: int, height: int) -> None:
     """창을 그 크기로 놓고 실제 크기가 요청과 같은지 단언한다 — resize()는 요청이지 결과가 아니다."""
-    win.resize(width, height)
+    resize_synced(win, width, height)
     win.show()
     QApplication.processEvents()
     QApplication.processEvents()

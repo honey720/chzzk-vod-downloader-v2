@@ -1,6 +1,7 @@
 """앱 프로세스의 메모리를 읽어 로그로 남기는 것 (#309) — ``app/system/process_memory.py``."""
 
 import logging
+import mmap
 import sys
 
 import app.system.process_memory as process_memory
@@ -28,36 +29,33 @@ def test_reading_returns_positive_sizes_on_this_platform() -> None:
     assert all(isinstance(size, int) and size > 0 for size in values.values())
 
 
-def _return_freed_heap_to_the_system() -> None:
-    """macOS에서 malloc이 풀어 둔 채 들고 있는 페이지를 시스템에 돌려준다 — 다른 OS에서는 하지 않는다.
+def _take_fresh_pages(size: int) -> bytearray | mmap.mmap:
+    """size 바이트를 OS에서 새로 받은 페이지로 쥔다 — Windows 밖에서는 malloc을 거치지 않는다.
 
-    macOS의 RSS(``resident_size``)에는 malloc이 free한 뒤 「다시 쓸 수 있음」으로만 표시해 둔 페이지가
-    남는다. 메모리가 빠듯하면 커널이 새 페이지를 줄 때 그것을 거둬 가 RSS가 그만큼 준다 — 쥐는 사이 다른
-    페이지가 빠져 늘어난 몫이 작게 보인다(CI macOS 256.9 → 305.0MB, 64 MiB를 쥐고 +45.9MiB). 기준을 재기
-    전에 돌려줘 두면 재는 동안 거둬 갈 것이 덜 남는다
+    macOS malloc은 free한 큰 블록을 상주한 채 들고 있다가 다음 큰 할당에 다시 내준다. 그때는 RSS도
+    ``phys_footprint``도 늘지 않는다 — 128 MiB를 놓은 프로세스가 다시 128 MiB를 쥐면 +0이었고,
+    ``malloc_zone_pressure_relief``를 불러도 같았다(#796). 익명 mmap은 커널이 새 페이지를 주므로
+    페이지마다 한 바이트를 쓰면 쓴 만큼 상주한다. Windows는 큰 heap 할당이 VirtualAlloc로 가고
+    읽는 값(개인 작업 집합 · 커밋)이 그 private 메모리를 세므로 bytearray를 그대로 쓴다
     """
-    if sys.platform != "darwin":
-        return
-    import ctypes
-
-    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
-    libc.malloc_zone_pressure_relief(None, 0)  # 모든 zone · 돌려줄 수 있는 만큼
+    if sys.platform == "win32":
+        return bytearray(b"\x01") * size
+    pages = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    for offset in range(0, size, mmap.PAGESIZE):
+        pages[offset] = 1
+    return pages
 
 
 def test_reading_follows_memory_the_process_takes() -> None:
-    """프로세스가 메모리를 더 쥐면 읽은 값이 그만큼 늘어야 한다.
+    """프로세스가 새 페이지 128 MiB를 쥐면 읽은 값이 96 MiB 이상 늘어야 한다.
 
-    (macOS: 풀어 둔 heap 페이지를 먼저 돌려줌) 128 MiB를 0이 아닌 값으로 채워 쥠
-    -> 읽은 값(가장 큰 것) 증가 >= 96 MiB. 쥔 양의 3/4로 앞 판(64 · 48)과 같은 비율이고, 다른 페이지가
-    흔들려도 되는 몫만 16에서 32 MiB로 늘었다. 읽지 못하는 OS에서는 재지 않는다
+    익명 mmap(Windows는 bytearray) 128 MiB의 페이지마다 한 바이트를 씀
+    -> 읽은 값(가장 큰 것) 증가 >= 96 MiB. 읽지 못하는 OS에서는 재지 않는다 (#796)
     """
-    _return_freed_heap_to_the_system()
     before = read_process_memory()
     if not before:
         return
-    held = bytearray(b"") * (128 * MB)
+    held = _take_fresh_pages(128 * MB)
 
     after = read_process_memory()
 

@@ -24,7 +24,7 @@ from app.views.dialog import SettingDialog
 from app.views.mainWindow import VodDownloader
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import drop_new_top_levels, hold_style, snapshot_top_levels
+from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.settings_db import read_settings, write_rows
 
 D = DownloadState
@@ -38,12 +38,12 @@ POLL_MS = 10  # 설정 창이 떴는지 다시 보는 간격(ms)
 def _production_style(qapp: QApplication) -> Iterator[None]:
     """실제 전역 QSS · 다크 테마로 잰다. 끝에 빈 QSS로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 

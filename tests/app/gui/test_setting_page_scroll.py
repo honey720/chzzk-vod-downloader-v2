@@ -27,8 +27,10 @@ import app.widgets.overlay_scrollbar as overlay_scrollbar
 import app.widgets.step_scroll as step_scroll
 import CVDv2 as main_module
 from app.views.dialog import TAB_KEYS, SettingDialog
-from tests.app.gui.card_helpers import hold_style, tab_reaches_all_controls
+from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.support.settings_db import write_settings
+from tests.app.gui.active_wait import activate_and_wait
+from tests.app.gui.window_resize import resize_synced
 
 # 모든 테스트가 대화상자를 활성으로 만든다 — 실제 화면 병렬 실행에서는 건너뛴다(#523)
 pytestmark = pytest.mark.os_window
@@ -55,12 +57,12 @@ def _pump() -> None:
 def styled(qapp: QApplication) -> Iterator[None]:
     """앱 스타일 · 실제 QSS(다크)를 건다. 끝에 빈 QSS로 되돌린다."""
     theme.set_color_scheme("dark")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
     yield
     qapp.setStyleSheet("")
-    qapp.setStyle(hold_style(theme.build_style()))
+    qapp.setStyle(theme.build_style())
     qapp.setPalette(theme.build_palette())
 
 
@@ -114,8 +116,7 @@ def opened(qtbot: QtBot, styled: None, language: Callable[[str], None]) -> Opene
         qtbot.addWidget(dialog, before_close_func=lambda widget: widget.hide())
         dialog.show()
         qtbot.waitExposed(dialog)
-        dialog.activateWindow()
-        qtbot.waitUntil(dialog.isActiveWindow, timeout=ACTIVE_WAIT_MS)
+        activate_and_wait(qtbot, dialog, ACTIVE_WAIT_MS)
         _pump()
         return dialog
 
@@ -124,7 +125,7 @@ def opened(qtbot: QtBot, styled: None, language: Callable[[str], None]) -> Opene
 
 def _shrink(dialog: SettingDialog) -> None:
     """창을 최소 크기로 줄인다."""
-    dialog.resize(dialog.minimumSizeHint())
+    resize_synced(dialog, dialog.minimumSizeHint())
     _pump()
     assert dialog.height() == dialog.minimumSizeHint().height(), "전제 — 최소 높이"
 
