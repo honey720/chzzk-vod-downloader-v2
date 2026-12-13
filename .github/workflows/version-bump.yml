@@ -66,7 +66,7 @@ jobs:
             echo "::error::브랜치 이름이 dev-X.Y.Z가 아닙니다: $BRANCH"; exit 1
           fi
           if [ "$KIND" = rc ]; then
-            LAST_N=$(git tag -l "v${BASE}-rc*" | sed "s/^v${BASE}-rc//" | grep -xE '[0-9]+' | sort -n | tail -n 1 || true)
+            LAST_N=$( { git tag -l "v${BASE}-rc*" | sed "s/^v${BASE}-rc//"; gh pr list --state all --limit 200 --json headRefName --jq ".[].headRefName | select(startswith(\"chore/version-${BASE}-rc\")) | ltrimstr(\"chore/version-${BASE}-rc\")"; } | grep -xE '[0-9]+' | sort -n | tail -n 1 || true)
             VERSION="${BASE}-rc$(( ${LAST_N:-0} + 1 ))"
           else
             VERSION="$BASE"
@@ -80,18 +80,21 @@ jobs:
             if [ "$1" = 0 ]; then echo "- ✅ $2" >> "$REPORT"
             else echo "- ❌ $2" >> "$REPORT"; echo "::error::$2"; FAILED=1; fi
           }
+          ok() { if "$@"; then echo 0; else echo 1; fi; }  # ok <조건> — 참이면 0, 거짓이면 1을 찍는다(check의 첫 인자)
           # Actions의 bash는 -e로 돈다 — 실패가 답인 명령은 || 로 받는다
           HAS_BRANCH=0
           git ls-remote --exit-code --heads origin "chore/version-$VERSION" >/dev/null 2>&1 || HAS_BRANCH=$?
-          check "$([ $HAS_BRANCH -ne 0 ]; echo $?)" "브랜치 chore/version-$VERSION 없음"
+          check "$(ok [ $HAS_BRANCH -ne 0 ])" "브랜치 chore/version-$VERSION 없음"
           PRS=$(gh pr list --head "chore/version-$VERSION" --state all --json number --jq 'length')
-          check "$([ "$PRS" = 0 ]; echo $?)" "chore/version-$VERSION 의 PR 없음(상태 무관)"
-          check "$(git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; [ $? -ne 0 ]; echo $?)" "태그 v$VERSION 없음"
+          check "$(ok [ "$PRS" = 0 ])" "chore/version-$VERSION 의 PR 없음(상태 무관)"
+          HAS_TAG=0
+          git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null || HAS_TAG=$?
+          check "$(ok [ $HAS_TAG -ne 0 ])" "태그 v$VERSION 없음"
           if [ "$KIND" = 정식 ]; then
             check "$(git merge-base --is-ancestor origin/main HEAD; echo $?)" "origin/main이 $BRANCH 의 조상(동기화됨)"
             LAST_RC=$(git tag -l "v${BASE}-rc*" --sort=-v:refname | head -n 1 || true)
             if [ -n "$LAST_RC" ]; then
-              check "$([ "$(git rev-list -n 1 "$LAST_RC")" = "$(git rev-parse HEAD)" ]; echo $?)" \
+              check "$(ok [ "$(git rev-list -n 1 "$LAST_RC")" = "$(git rev-parse HEAD)" ])" \
                 "$BRANCH 끝($(git rev-parse --short HEAD)) = 마지막 rc $LAST_RC 커밋($(git rev-parse --short "$LAST_RC^{commit}"))"
             else
               echo "- ⏭ rc 태그 없음 — 마지막 rc 확인 건너뜀" >> "$REPORT"
@@ -222,10 +225,12 @@ jobs:
             VERSION=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
             PR=$(gh pr list --head "chore/version-$VERSION" --base "$BRANCH" --state merged --json number --jq '.[0].number // empty')
           fi
-          echo "pr=$PR" >> "$GITHUB_OUTPUT"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          {
+            echo "pr=$PR"
+            echo "branch=$BRANCH"
+            echo "version=$VERSION"
+            echo "target=$TARGET"
+          } >> "$GITHUB_OUTPUT"
           echo "브랜치 $BRANCH · 버전 $VERSION · 대상 $TARGET · 범프 PR #${PR:-없음}"
           [ "${BRANCH#dev-}" = "${VERSION%%-*}" ] || fail "브랜치($BRANCH)와 버전($VERSION)이 맞지 않습니다."
           AT_TARGET=$(git show "$TARGET:pyproject.toml" | python -c "import sys,tomllib;print(tomllib.loads(sys.stdin.read())['project']['version'])")
@@ -262,14 +267,16 @@ jobs:
             if [ "$1" = 0 ]; then echo "- ✅ $2" >> "$REPORT"
             else echo "- ❌ $2" >> "$REPORT"; echo "::error::$2"; FAILED=1; fi
           }
+          ok() { if "$@"; then echo 0; else echo 1; fi; }  # ok <조건> — 참이면 0, 거짓이면 1을 찍는다(check의 첫 인자)
           check "$(git merge-base --is-ancestor origin/main "$TARGET"; echo $?)" "origin/main이 $BRANCH 의 조상(동기화됨)"
           # 범프 PR 머지 뒤 다른 PR이 dev-*에 들어왔으면 release PR의 head가 검증한 커밋보다 앞선다
-          check "$([ "$(git rev-parse HEAD)" = "$TARGET" ]; echo $?)" \
+          check "$(ok [ "$(git rev-parse HEAD)" = "$TARGET" ])" \
             "$BRANCH 끝($(git rev-parse --short HEAD)) = 범프 대상 커밋($(git rev-parse --short "$TARGET"))"
           LAST_RC=$(git tag -l "v${VERSION}-rc*" --sort=-v:refname | head -n 1 || true)
           if [ -n "$LAST_RC" ]; then
             OTHER=$(git diff --name-only "$LAST_RC" "$TARGET" | grep -vxE 'pyproject\.toml|uv\.lock|config/config\.py' || true)
-            check "$([ -z "$OTHER" ]; echo $?)" "마지막 rc $LAST_RC 뒤 바뀐 것이 버전 파일 셋뿐${OTHER:+ — 그 밖: $(echo $OTHER)}"
+            OTHER_LIST=$(printf '%s\n' "$OTHER" | paste -sd ' ' -)  # 그 밖 파일들을 한 줄로(공백 구분)
+            check "$(ok [ -z "$OTHER" ])" "마지막 rc $LAST_RC 뒤 바뀐 것이 버전 파일 셋뿐${OTHER:+ — 그 밖: $OTHER_LIST}"
           else
             echo "- ⏭ rc 태그 없음 — 마지막 rc 확인 건너뜀" >> "$REPORT"
           fi
@@ -284,7 +291,7 @@ jobs:
             echo ''
             echo "\`$BRANCH\`를 \`main\`에 넣어 v$VERSION을 정식 릴리즈합니다."
             echo ''
-            echo '- 필수 체크가 통과하면 **merge commit으로 자동 머지**됩니다 — rc 태그가 가리키는 커밋이 `main` 이력에 남습니다'
+            echo "- 필수 체크가 통과하면 **merge commit으로 자동 머지**됩니다 — rc 태그가 가리키는 커밋이 \`main\` 이력에 남습니다"
             echo "- 머지되면 Auto Tag가 \`main\`에 \`v$VERSION\` 태그를 만들고, 3-OS 빌드 뒤 정식 릴리즈 **초안**이 만들어집니다. 노트를 읽고 고친 뒤 Publish합니다"
             echo "- 머지됐는데 태그 \`v$VERSION\`이 안 생기면: Actions → Auto Tag → Run workflow → \`main\`"
             echo ''
