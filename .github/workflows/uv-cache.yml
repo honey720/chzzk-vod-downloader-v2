@@ -2,9 +2,22 @@ name: uv cache
 
 # PR CI는 uv 캐시를 복원만 한다. PR은 base 브랜치의 캐시를 읽을 수 있으므로
 # main·dev-* 에서 저장해 둔다. 입력은 ci.yml의 setup-uv와 같게 둔다(캐시 키 일치).
+# 캐시 키는 setup-uv의 cache-dependency-glob 기본값에 걸리는 파일 해시와 Python 버전으로 정해진다.
+# 그 파일이 바뀌는 푸시에서만 돈다. 키가 그대로면 setup-uv는 저장하지 않으므로 다른 푸시는 할 일이 없다.
+# paths는 cache-dependency-glob 기본값과 같은 글롭을 둔다 — 한쪽만 고치면 키가 바뀌어도 저장하지 않는다.
 on:
   push:
     branches: [main, 'dev-*']
+    paths:
+      - '**/*requirements*.txt'
+      - '**/*requirements*.in'
+      - '**/*constraints*.txt'
+      - '**/*constraints*.in'
+      - '**/pyproject.toml'
+      - '**/uv.lock'
+      - '**/*.py.lock'
+      - '.python-version'
+      - '.github/workflows/uv-cache.yml'
   workflow_dispatch:
 
 jobs:
