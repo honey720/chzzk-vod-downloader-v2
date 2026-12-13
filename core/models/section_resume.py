@@ -16,6 +16,10 @@ mp4의 임시 원본은 크기와 머리의 바이트). 확인을 통과하지 �
 복호화 키와 쿠키는 담지 않는다. 받아 둔 것(moov · 플레이리스트 · 프레임 정보)은 repr에
 나오지 않는다 — 플레이리스트의 세그먼트 주소에는 요청마다 바뀌는 서명 값이 붙을 수 있고,
 이 모델의 repr은 그것을 담은 Content의 repr을 따라 로그로 나갈 수 있다.
+
+엔진 프로세스와 주고받을 때는 JSON으로 보낼 수 있는 이어받기 기록(``ResumeRecord``)으로
+바꾼다(``to_record`` · ``from_record``, #810). 기록은 경로와 확인 값만 들어 해석된 객체
+(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 기록에서 되살아나지 않는다.
 """
 
 import dataclasses
@@ -25,6 +29,14 @@ from dataclasses import dataclass, field
 
 from core.media.fmp4_index import Fmp4Head
 from core.media.mp4_index import Mp4Head
+from core.models.engine_wire import (
+    RECORD_VERSION,
+    PlaylistFingerprint,
+    ResumeIdentity,
+    ResumeRecord,
+    SourceRef,
+    StreamSpec,
+)
 from core.models.plan import TimeRange
 from core.media.ts_index import TsHead
 
@@ -101,4 +113,99 @@ class SectionResume:
             self,
             done=frozenset(kept),
             done_sizes=tuple(pair for pair in self.done_sizes if pair[0] in kept),
+        )
+
+    def to_record(
+        self,
+        *,
+        url: str,
+        resolution: int | None,
+        stream: StreamSpec | None,
+        output_path: str,
+        written_at: str,
+    ) -> ResumeRecord:
+        """이 모델을 엔진 프로세스와 주고받을 이어받기 기록으로 바꾼다 (#810).
+
+        기록에 실을 수 있는 값만 옮긴다 — 구간 목록 · 경로 · 끝낸 구간 · 그 크기 · 임시 원본,
+        HLS면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록 · 플레이리스트 확인 값 · 프레임률.
+        moov · 플레이리스트 객체 · 프레임 정보는 싣지 않는다. moov를 파일로 두는 일은 아직
+        없어 ``moov_file``은 늘 None이다. ``fmp4_head``와 ``ts_head``가 함께 있으면
+        ``fmp4_head``를 쓴다 — ``playlist_ref``도 ``fmp4_head``를 따라 None이다.
+
+        Args:
+            url · resolution · stream · output_path: 이 기록을 남긴 실행의 컨텐츠 값 —
+                같은 것을 받는 실행인지 가리는 데 쓴다
+            written_at: 기록을 쓴 시각(UTC ISO 8601)
+        """
+        head = self.fmp4_head if self.fmp4_head is not None else self.ts_head
+        source = None
+        if (self.source_path, self.source_size, self.source_sections) != (None, None, None):
+            source = SourceRef(
+                path=self.source_path,
+                size=self.source_size,
+                sections=(
+                    None if self.source_sections is None else tuple(sorted(self.source_sections))
+                ),
+            )
+        return ResumeRecord(
+            version=RECORD_VERSION,
+            kind="sections",
+            identity=ResumeIdentity(
+                url=url,
+                resolution=resolution,
+                stream=stream,
+                output_path=output_path,
+                selections=self.selections,
+            ),
+            temp_dir=None if head is None else head.segment_dir,
+            paths=self.paths,
+            done=tuple(sorted(self.done)),
+            done_sizes=self.done_sizes,
+            stored=() if head is None else tuple(sorted(head.stored)),
+            parts=(),
+            source=source,
+            moov_file=None,
+            playlist_fingerprint=(
+                None
+                if head is None
+                else PlaylistFingerprint(
+                    segments=len(head.playlist.segments), duration=head.playlist.duration
+                )
+            ),
+            playlist_ref=(
+                None
+                if self.fmp4_head is not None or self.ts_head is None
+                else self.ts_head.playlist_ref
+            ),
+            frame_rate=(
+                None
+                if head is None or head.frame_rate is None
+                else f"{head.frame_rate.numerator}/{head.frame_rate.denominator}"
+            ),
+            written_at=written_at,
+        )
+
+    @classmethod
+    def from_record(cls, record: ResumeRecord) -> "SectionResume":
+        """이어받기 기록에서 이 모델을 만든다 (#810).
+
+        해석된 객체(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 None이다 — 기록에는 그것을 다시
+        만들 바이트가 없다. 지금 엔진은 HLS 기록에서 이 객체가 None이면 기록을 쓰지 않는다.
+
+        Raises:
+            ValueError: 구간 다운로드의 기록(``kind == "sections"``)이 아닐 때
+        """
+        if record.kind != "sections":
+            raise ValueError(f"구간 다운로드의 기록이 아니다: kind={record.kind!r}")
+        source = record.source
+        return cls(
+            selections=record.identity.selections,
+            paths=record.paths,
+            done=frozenset(record.done),
+            done_sizes=record.done_sizes,
+            source_path=None if source is None else source.path,
+            source_size=None if source is None else source.size,
+            source_sections=(
+                None if source is None or source.sections is None else frozenset(source.sections)
+            ),
         )
