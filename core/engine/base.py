@@ -172,6 +172,11 @@ class DiskSpaceError(OSError):
         self.needed = needed  # 그 볼륨에 비어 있어야 하는 양(바이트)
         self.free = free  # 그 볼륨의 여유 공간(바이트)
 
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key`` 그대로다 (#802)."""
+        return self.message_key
+
 
 # 받는 중인 모든 작업자가 연결 오류로 실패했고 한동안 아무것도 받지 못했다 — 회선이 끊겼다
 NETWORK_LOST = "Network connection lost"
@@ -193,6 +198,11 @@ class NetworkLostError(requests.ConnectionError):
         )
         self.message_key = NETWORK_LOST
         self.quiet_seconds = quiet_seconds  # 마지막으로 받은 뒤 지난 시간(초, 일시정지 제외)
+
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key`` 그대로다 (#802)."""
+        return self.message_key
 
 
 def _is_network_error(exc: BaseException) -> bool:
@@ -246,6 +256,11 @@ class FileSizeLimitError(OSError):
         self.message_key = FILE_TOO_LARGE_FOR_FAT
         self.largest = largest  # 만들 파일 가운데 가장 큰 것의 크기(바이트, 어림일 수 있다)
         self.filesystem = filesystem  # 저장 폴더의 파일 시스템 이름(OS가 준 그대로)
+
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key`` 그대로다 (#802)."""
+        return self.message_key
 
 
 def _ran_out_of_space(exc: BaseException) -> bool:
@@ -329,6 +344,10 @@ def _is_permanent_error(exc: BaseException) -> bool:
     return False
 
 
+# 실패 키 — ffmpeg는 돌았지만 받은 데이터로 결과 파일을 만들지 못했다
+POSTPROCESS_INVALID = "Postprocessing failed - invalid segments"
+
+
 class PostprocessError(Exception):
     """후처리(remux) 실패 (#92).
 
@@ -337,6 +356,17 @@ class PostprocessError(Exception):
     산출물은 후처리 단계가 이미 삭제했다. run()이 이 예외를 일반 실패와
     구분해 처리한다.
     """
+
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — 원인(``__cause__``)이 키를 들면 그 키다 (#180 · #309 · #802).
+
+        "ffmpeg 실행 파일을 못 찾음"(``FFmpegNotFoundError``)과 "구간을 자르지 못함"
+        (``CutError``)은 유저가 할 수 있는 조치가 손상과 다르다. 원인이 키를 들지 않거나 원인이
+        없으면 손상 쪽 키를 준다 — 설치 안내는 확신할 때만 보인다.
+        """
+        cause_key = getattr(self.__cause__, "failure_key", None)
+        return cause_key if cause_key else POSTPROCESS_INVALID
 
 
 def _with_rests(note: str, before: tuple[int, float], after: tuple[int, float]) -> str:

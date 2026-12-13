@@ -38,6 +38,11 @@ class TruncatedSegmentError(Exception):
         super().__init__(detail)
         self.message_key = SEGMENT_TRUNCATED
 
+    @property
+    def failure_key(self) -> str:
+        """다운로드 실패 안내 키 — ``message_key`` 그대로다 (#802)."""
+        return self.message_key
+
 
 def declared_content_length(headers: Mapping[str, str] | None) -> int | None:
     """응답이 선언한 본문 길이(``Content-Length``)를 돌려준다 — 받은 바이트 수와 견줄 수 있을 때만.
