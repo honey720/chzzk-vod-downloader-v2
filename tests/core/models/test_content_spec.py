@@ -75,6 +75,6 @@ def test_missing_stream_stays_missing_both_ways() -> None:
 def test_stream_comes_back_from_its_spec() -> None:
     """스트림을 StreamSpec으로 바꿨다 되돌리면 원래와 같아야 한다.
 
-    1920x1080 · 59.94fps · 8Mbps StreamKey -> stream_key(stream_spec(그것)) == 그것
+    1080p · 59.94fps · 8Mbps 스트림의 StreamKey -> stream_key(stream_spec(그것)) == 그것
     """
     assert stream_key(stream_spec(STREAM)) == STREAM
