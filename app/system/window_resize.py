@@ -9,8 +9,10 @@
   제목 줄로 창을 옮길 때도 같은 루프가 돌지만 크기가 바뀌지 않으므로 미룬 배치가 없다.
 - 그 밖(macOS · Linux, 화면 없는 offscreen): Qt가 끌기의 시작 · 끝을 알려 주지 않는다. 창 크기 변경이 `QUIET_MS` 안에
   잇달아 오면 끌기로 보고, 마지막 변경 뒤 `QUIET_MS` 동안 변경이 없으면 끝난 것으로 본다. 한 번만 오는
-  크기 변경(최대화)은 끌기로 치지 않는다. 앱이 부른 `resize()`는 창 시스템을 거치지 않아(spontaneous 아님)
-  세지 않는다.
+  크기 변경(최대화)은 끌기로 치지 않는다. 창 시스템이 보낸(spontaneous) 크기 변경만 센다. offscreen에서는
+  앱이 부른 `resize()`가 spontaneous가 아니라 세지 않는다. macOS(`cocoa`)에서는 앱이 부른 `resize()`도 창 시스템을
+  거쳐 spontaneous 크기 변경으로 돌아온다 — 앱이 `QUIET_MS` 안에 `resize()`를 잇달아 부르면 끌기로 보고
+  `QUIET_MS` 동안 화면 밖 카드 배치를 미루며, 그 뒤 스스로 맞춰진다(#803).
 """
 
 import ctypes
@@ -128,6 +130,7 @@ class WindowResizeWatch(QObject):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt의 이름
         # 창 시스템이 보낸 크기 변경만 본다 — 앱이 부른 resize()(창 크기 되살리기 · 테스트)는 끌기가 아니다.
+        # 단 cocoa에서는 앱이 부른 resize()도 spontaneous로 와서 함께 센다(모듈 docstring · #803).
         # 이벤트 종류부터 본다 — 창이 파괴되는 중에도 이벤트가 오고, 그때는 이 객체의 파이썬 속성이 이미 없다
         if event.type() == QEvent.Type.Resize and event.spontaneous() and watched is self.parent():
             if self._quiet.isActive():
