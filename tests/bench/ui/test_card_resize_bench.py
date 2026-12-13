@@ -9,6 +9,11 @@
 `tests/app/gui/test_card_layout_reentry.py`(재귀 한도를 낮춘 300장)와 같은 불변 조건을 카드 1000장 · 기본 재귀
 한도에서 다시 잰다.
 
+U1(`mode=app`)은 끌기 알림을 목록에서 끊고 잰다. macOS 실제 화면(cocoa)에서는 앱이 부른 `resize()`도
+spontaneous 크기 변경으로 돌아와 `WindowResizeWatch`가 끌기로 보기 때문이다. 끊지 않으면 U1이 「모든 카드 다시
+놓기」가 아니라 끌기 미룸 경로를 잰다. 단계마다 목록이 끌기 중이 아닌지 단언해 경로가 바뀌면 바로 실패한다
+(#803).
+
 반복 수는 `CVDV2_BENCH_REPS`(기본 3)로 바꾼다. 카드 수 하나만 돌리려면 `-k n1000`처럼 id로 고른다.
 """
 
@@ -232,6 +237,15 @@ def _uses_window_messages(win: VodDownloader) -> bool:
     return win.resizeWatch.usesWindowMessages()
 
 
+def _detach_resize_watch(win: VodDownloader) -> None:
+    """창의 끌기 알림을 목록에서 끊는다 — 앱이 부른 `resize()`가 끌기 미룸 경로로 가지 않게 한다 (#803).
+
+    macOS 실제 화면(cocoa)에서는 `win.resize()`도 spontaneous 크기 변경으로 돌아와 `WindowResizeWatch`가
+    끌기로 본다. 창을 띄우기 전에 부른다.
+    """
+    win.resizeWatch.resizingChanged.disconnect(win.listView.setResizing)
+
+
 def _step(win: VodDownloader, width: int, mode: str) -> None:
     if mode == "app":
         win.resize(width, HEIGHT)
@@ -242,6 +256,8 @@ def _step(win: VodDownloader, width: int, mode: str) -> None:
     else:
         system_resize(win, width)
     _settle()
+    if mode == "app":
+        assert not win.listView.isResizing()  # 모든 카드 다시 놓기를 잰다 — 끌기 미룸 경로가 아니다
 
 
 def _begin_drag(win: VodDownloader) -> None:
@@ -317,8 +333,8 @@ def test_bench_resize(
 
     카드 100 · 300 · 1000장(대기 · 완료 번갈아), 다크 · 실제 전역 QSS, 기본 재귀 한도
     창 높이 700 · 폭 800에서 띄우고 → 폭 700 → 900 → 500 → 1100 → 400 → 800
-    app: `win.resize()` · drag: 창 시스템 크기 변경(끌기 미루기 갈래) + 끌기 끝
-    -> 잡힌 예외 0, `_CardColumn.setGeometry` 가장 깊은 겹 1, 끝난 뒤 폭이 다른 카드 0,
+    app: 끌기 알림을 목록에서 끊고 `win.resize()` · drag: 창 시스템 크기 변경(끌기 미루기 갈래) + 끌기 끝
+    -> 잡힌 예외 0, app이면 단계마다 목록이 끌기 중 아님, `_CardColumn.setGeometry` 가장 깊은 겹 1, 끝난 뒤 폭이 다른 카드 0,
        app이면 6단계 배치 호출 수 ≤ 6 × 2(카드 수와 무관)
     """
     # 목록 열 배치 세기는 창을 만들기 전에 끼운다 — Qt가 부르는 가상 함수는 레이아웃이 생긴 뒤 갈아 끼우면
@@ -329,6 +345,8 @@ def test_bench_resize(
     )
     with qtbot.capture_exceptions() as caught:
         win = _new_hidden_window()
+        if mode == "app":
+            _detach_resize_watch(win)
         started = time.perf_counter()
         for index in range(cards):
             win.contentManager.model.addItem(_item(index))
