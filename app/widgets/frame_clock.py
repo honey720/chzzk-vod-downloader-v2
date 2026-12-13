@@ -159,12 +159,22 @@ class FrameClock(QObject):
         타이머 · vsync 요청이 부른다. 부르는 동안 등록이 바뀌어도 된다 — 목록을 복사해 돌고, 부르기 직전에
         아직 등록돼 있는지 다시 본다. 앞 애니메이션이 같은 프레임에서 뒤 애니메이션을 빼거나 그 객체를
         파괴해도 뺀 함수는 부르지 않는다.
+
+        한 애니메이션이 예외를 내도 나머지는 이 프레임을 받는다 — 다 부른 뒤 첫 예외를 다시 낸다(Qt 애니메이션은
+        하나가 예외를 내도 다른 애니메이션이 멈추지 않는다).
         """
         now = now_ms()
+        error: BaseException | None = None
         for key, (step, _owner, _connection) in list(self._steps.items()):
             entry = self._steps.get(key)
-            if entry is not None and entry[0] is step:
+            if entry is None or entry[0] is not step:
+                continue
+            try:
                 step(now)
+            except Exception as exc:  # 나머지를 부른 뒤 다시 낸다
+                error = error or exc
+        if error is not None:
+            raise error
 
     # ---- 굴리기 ----
 
@@ -182,7 +192,11 @@ class FrameClock(QObject):
         self._timer.stop()
 
     def _request(self) -> None:
-        """다음 vsync에 프레임을 받도록 요청하고, 요청이 멈췄을 때를 대비해 타이머를 건다."""
+        """다음 vsync에 프레임을 받도록 요청하고, 요청이 멈췄을 때를 대비해 타이머를 건다.
+
+        창이 아직 없었으면 여기서 다시 붙는다 — 창이 보이기 전에 등록한 애니메이션도 창이 생기면 vsync로 돈다.
+        """
+        self._attach()
         self._requested = True
         if self._handle is not None:
             self._pending = True
@@ -194,6 +208,8 @@ class FrameClock(QObject):
         if self._vsync:
             self._onVsync()
             return
+        if self._handle is None:
+            self._attach()  # 창이 보이기 전에 켠 시계 — 창이 생기면 그 화면의 간격을 따른다
         self.pulse()
 
     def _onVsync(self) -> None:

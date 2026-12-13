@@ -280,3 +280,47 @@ def test_an_animation_removed_earlier_in_the_same_frame_is_not_called(area: QScr
     clock.pulse()
     assert calls == ["A"]
     clock.stop(first)
+
+
+def test_an_animation_error_does_not_skip_the_later_animations(area: QScrollArea) -> None:
+    """frame clock이 앞 애니메이션이 예외를 내도 뒤 애니메이션에 프레임을 주고 그 예외를 내야 한다.
+
+    객체 A(예외) · B 차례로 등록 · 한 프레임 -> B 1번 불림 · ValueError
+    """
+    clock = FrameClock(area, vsync=False)
+    first, second = QObject(), QObject()
+    calls: list[str] = []
+
+    def failing_step(_now: float) -> None:
+        raise ValueError("A")
+
+    clock.start(first, failing_step)
+    clock.start(second, lambda _now: calls.append("B"))
+    with pytest.raises(ValueError, match="A"):
+        clock.pulse()
+    assert calls == ["B"]
+    clock.stop(first)
+    clock.stop(second)
+
+
+def test_a_clock_started_before_the_window_exists_follows_the_window_once_shown(
+    qtbot: QtBot, screen_rate: Callable[[float], None]
+) -> None:
+    """창이 생기기 전에 켠 타이머 frame clock이 창이 보이면 그 화면 주사율을 따라야 한다.
+
+    숨은 창에 시계 · 객체 등록 -> 창 보임 · 프레임 한 번 뒤 화면 120Hz -> 간격 8ms
+    """
+    window = QWidget()
+    qtbot.addWidget(window)
+    assert window.windowHandle() is None, "전제 — 창이 아직 없다"
+    clock = FrameClock(window, vsync=False)
+    frames: list[float] = []
+    owner = QObject()
+    clock.start(owner, frames.append)
+    window.show()
+    QTest.qWaitForWindowExposed(window)
+    count = len(frames)
+    qtbot.waitUntil(lambda: len(frames) > count, timeout=SETTLE_MS)
+    screen_rate(120.0)
+    assert clock.interval() == 8  # int(1000 / 120)
+    clock.stop(owner)
