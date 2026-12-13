@@ -40,7 +40,10 @@ class _Transport:
         self.sent.append(decode(line))
 
     def receive(self) -> str | None:
-        return self.lines.get(timeout=WAIT)
+        try:
+            return self.lines.get(timeout=WAIT)
+        except queue.Empty:
+            return None  # 넣을 통지가 끝났다 — 읽기 스레드를 끝낸다
 
     def push(self, notice: Notice) -> None:
         self.lines.put(encode(notice))
