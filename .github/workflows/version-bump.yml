@@ -66,7 +66,7 @@ jobs:
             echo "::error::브랜치 이름이 dev-X.Y.Z가 아닙니다: $BRANCH"; exit 1
           fi
           if [ "$KIND" = rc ]; then
-            LAST_N=$(git tag -l "v${BASE}-rc*" | sed "s/^v${BASE}-rc//" | grep -xE '[0-9]+' | sort -n | tail -n 1 || true)
+            LAST_N=$( { git tag -l "v${BASE}-rc*" | sed "s/^v${BASE}-rc//"; gh pr list --state all --limit 200 --json headRefName --jq ".[].headRefName | select(startswith(\"chore/version-${BASE}-rc\")) | ltrimstr(\"chore/version-${BASE}-rc\")"; } | grep -xE '[0-9]+' | sort -n | tail -n 1 || true)
             VERSION="${BASE}-rc$(( ${LAST_N:-0} + 1 ))"
           else
             VERSION="$BASE"
