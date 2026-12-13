@@ -413,3 +413,49 @@ def test_abandon_requested_before_the_host_attaches_it_runs_on_attach() -> None:
     handover.set_abandon(key, lambda: calls.append(1))
 
     assert calls == [1]
+
+
+def test_host_ends_a_queued_job_whose_abandon_came_before_submit() -> None:
+    """제출 처리 전에 요청한 회수가 대기 큐에서 시도를 빼면 ended를 보내고 다음 명령을 받아야 한다.
+
+    옆 넘기기가 있는 호스트, 서비스 abandon이 True, 핸들의 engine None
+    → hand · abandon(함수 없음) → 제출 → shutdown
+    -> 마지막 통지 ended(how="skipped"), 쓰기 스레드가 끝난다
+    """
+    service = _Service()
+    service.dequeue = True
+    service.handle.engine = None
+    lines = _Lines()
+    commands: queue.Queue[str | None] = queue.Queue()
+    handover = InProcessHandover()
+    engine_host = EngineHost(
+        service, read_command=commands.get, write_line=lines.write, handover=handover
+    )
+    engine_host.start()
+    handover.hand((JOB, 1), mp4_head=None, mp4_pending=None, task_logger=None)
+    handover.abandon((JOB, 1))
+
+    _submit(service, commands)
+    notices = lines.wait_for(_ended)
+    commands.put(None)
+
+    assert notices[-1].how == "skipped"
+    assert engine_host.join(WAIT)
+
+
+def test_abandon_attached_after_the_job_was_forgotten_never_runs() -> None:
+    """시도를 놓은 뒤에 붙인 회수 함수는 그 뒤 회수 요청에도 돌지 않아야 한다.
+
+    hand → take → forget → set_abandon(열쇠, 함수) → abandon(열쇠) -> 함수 호출 0회
+    """
+    handover = InProcessHandover()
+    key = (JOB, 1)
+    calls: list[int] = []
+    handover.hand(key, mp4_head=None, mp4_pending=None, task_logger=None)
+    handover.take(key)
+    handover.forget(key)
+
+    handover.set_abandon(key, lambda: calls.append(1))
+    handover.abandon(key)
+
+    assert calls == []

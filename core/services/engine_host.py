@@ -134,9 +134,14 @@ class InProcessHandover:
             return taken
 
     def set_abandon(self, key: JobKey, abandon: Callable[[], None]) -> None:
-        """호스트가 그 시도의 슬롯 회수 함수를 붙인다. 그 전에 회수를 요청받았으면 바로 회수한다."""
+        """호스트가 그 시도의 슬롯 회수 함수를 붙인다. 그 전에 회수를 요청받았으면 바로 회수한다.
+
+        그 시도가 이미 끝나 놓았으면 붙이지 않는다 — 다시 만든 항목은 아무도 놓지 않는다.
+        """
         with self._lock:
-            handed = self._items.setdefault(key, _Handed())
+            handed = self._items.get(key)
+            if handed is None:
+                return
             handed.abandon = abandon
             requested = handed.abandon_requested
         if requested:
@@ -356,10 +361,12 @@ class EngineHost:
             job.submitted.set()
             self._end(job)
             return
+        # 회수 함수를 붙이기 전에 제출 완료를 알린다 — 붙이면서 보류된 회수를 돌리면 _end가 이 신호를
+        # 같은 스레드에서 기다린다
+        job.submitted.set()
         if self._handover is not None:
             handle = job.handle
             self._handover.set_abandon(key, lambda: self._abandon(job, handle))
-        job.submitted.set()
 
     def _abandon(self, job: _Job, handle: DownloadHandle) -> None:
         """그 시도의 슬롯을 회수한다. 대기 큐에서 뺐으면 워커가 없으니 여기서 끝낸다.
