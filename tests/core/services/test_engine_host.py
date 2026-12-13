@@ -29,6 +29,7 @@ from core.models.engine_wire import (
     encode,
 )
 from core.models.events import DownloadCounters, ProgressEvent
+import core.services.engine_host as host_module
 from core.services.engine_host import EngineHost, InProcessHandover
 
 JOB = "job-1"
@@ -42,13 +43,18 @@ class _Handle:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object()  # 엔진을 만든 뒤라는 표시
         self.refuse = False  # True면 상태 명령이 허용되지 않는 전이다
+        self.stopped = threading.Event()  # stop을 불렀다
 
     def _move(self) -> bool:
         if self.refuse:
             raise InvalidStateTransitionError("허용되지 않는 전이")
         return True
 
-    pause = resume = stop = _move
+    pause = resume = _move
+
+    def stop(self) -> bool:
+        self.stopped.set()
+        return self._move()
 
 
 class _Service:
@@ -105,6 +111,9 @@ def host() -> Iterator[tuple[_Service, _Lines, queue.Queue]]:
     service.host = engine_host
     yield service, lines, commands
     commands.put(None)
+    if "on_done" in service.calls:
+        service.calls["on_done"]()  # 끝내지 않은 시도를 끝낸다 — 두 번 불려도 ended는 하나다
+    assert engine_host.join(WAIT), "호스트 쓰기 스레드가 끝나지 않았다"
 
 
 def _submit(service: _Service, commands: queue.Queue) -> DownloadData:
@@ -191,7 +200,7 @@ def test_host_writes_every_notice_from_one_thread_in_seq_order(host) -> None:
     """두 스레드가 동시에 진행을 알려도 통지는 쓰기 스레드 하나가 seq 차례대로 써야 한다.
 
     제출 → 두 스레드가 Barrier로 함께 시작해 progress를 50번씩 → finished → 워커 끝
-    -> 쓴 스레드 이름이 모두 "EngineHost-writer", seq가 1부터 빠짐없이 1씩 오른다
+    -> 쓴 스레드 이름이 모두 "EngineHost-writer", 진행 통지 100개, seq가 1부터 빠짐없이 1씩 오른다
     """
     service, lines, commands = host
     _submit(service, commands)
@@ -213,6 +222,7 @@ def test_host_writes_every_notice_from_one_thread_in_seq_order(host) -> None:
     notices = lines.wait_for(_ended)
 
     assert set(lines.threads) == {"EngineHost-writer"}
+    assert sum(isinstance(notice, ProgressNotice) for notice in notices) == 100
     seqs = _seqs(notices)
     assert seqs == list(range(1, len(seqs) + 1))
 
@@ -302,12 +312,13 @@ def test_host_writer_ends_after_the_stopped_job_sends_ended(host) -> None:
     """끝 명령으로 중지한 시도가 ended를 보낸 뒤에 쓰기 스레드가 끝나야 한다.
 
     제출 → shutdown(호스트가 도는 시도를 중지) → 0.2초 뒤 쓰기 스레드가 살아 있음 → 워커 끝
-    -> 워커 끝 전 쓰기 스레드 살아 있음, 그 뒤 쓰기 스레드 끝, 마지막 통지 ended
+    -> 핸들 stop이 불림, 워커 끝 전 쓰기 스레드 살아 있음, 그 뒤 쓰기 스레드 끝, 마지막 통지 ended
     """
     service, lines, commands = host
     _submit(service, commands)
 
     commands.put(None)
+    assert service.handle.stopped.wait(WAIT)
     alive_before = not service.host.join(0.2)
     service.calls["on_done"]()
 
@@ -352,3 +363,53 @@ def test_host_ends_a_job_only_when_its_abandon_took_it_out_of_the_queue(dequeued
         if not dequeued:
             service.calls["on_done"]()
         commands.put(None)
+
+
+def test_host_sends_only_the_first_end_notice(host) -> None:
+    """끝 통지가 두 번 불려도 첫 것만 보내고 ended는 그 종류여야 한다.
+
+    제출 → finished 콜백 → failed 콜백 → 워커 끝
+    -> 완료 통지 1개, 실패 통지 0건, ended.how == "finished"
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    calls = service.calls
+
+    calls["on_finished_counters"](DownloadCounters())
+    calls["on_failed_record"]("download_failed", DownloadCounters(), None)
+    calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert not any(isinstance(notice, FailedNotice) for notice in notices)
+    assert sum(isinstance(notice, FinishedNotice) for notice in notices) == 1
+    assert notices[-1].how == "finished"
+
+
+def test_host_writer_ends_after_the_grace_even_if_a_job_never_ends(host, monkeypatch) -> None:
+    """끝 명령 뒤 ended를 보내지 않는 시도가 있어도 한도가 지나면 쓰기 스레드가 끝나야 한다.
+
+    한도 0.2초 → 제출 → shutdown → 워커가 끝나지 않음 -> 5초 안에 쓰기 스레드가 끝난다
+    """
+    monkeypatch.setattr(host_module, "SHUTDOWN_GRACE_SECONDS", 0.2)
+    service, lines, commands = host
+    _submit(service, commands)
+
+    commands.put(None)
+
+    assert service.host.join(WAIT)
+
+
+def test_abandon_requested_before_the_host_attaches_it_runs_on_attach() -> None:
+    """회수 함수를 붙이기 전에 요청한 회수는 붙이는 즉시 한 번 돌아야 한다.
+
+    hand(열쇠) → abandon(열쇠)(함수 없음) → set_abandon(열쇠, 함수) -> 함수 호출 1회
+    """
+    handover = InProcessHandover()
+    key = (JOB, 1)
+    calls: list[int] = []
+    handover.hand(key, mp4_head=None, mp4_pending=None, task_logger=None)
+
+    handover.abandon(key)
+    handover.set_abandon(key, lambda: calls.append(1))
+
+    assert calls == [1]

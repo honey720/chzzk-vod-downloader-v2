@@ -70,6 +70,9 @@ logger = logging.getLogger(__name__)
 # 진행 통지의 속도는 바이트/초로 싣는다. 엔진의 ProgressEvent.speed는 MB/s다 — 2의 거듭제곱이라
 # 곱하고 나눠도 값이 그대로 돌아온다
 BYTES_PER_MB = 1024 * 1024
+# 끝 명령 뒤 중지한 시도가 ended를 보내기를 기다리는 한도(초). 파일 I/O에 갇힌 워커(#137)는 끝내
+# 돌아오지 않을 수 있다 — 넘으면 남은 시도를 기다리지 않고 쓰기를 끝낸다
+SHUTDOWN_GRACE_SECONDS = 10.0
 
 JobKey = tuple[str, int]  # (job, attempt) — 다운로드 한 건의 한 시도
 
@@ -84,6 +87,9 @@ class _Handed:
     mp4_pending: object | None = None
     task_logger: object | None = None  # 앱이 만든 다운로드 로거(DownloadLogger 호환)
     abandon: Callable[[], None] | None = None  # 갇힌 워커의 슬롯을 회수하는 함수 — 호스트가 채운다
+    abandon_requested: bool = (
+        False  # 회수 함수를 붙이기 전에 회수를 요청받았다 — 붙이는 즉시 회수한다
+    )
 
 
 class InProcessHandover:
@@ -128,15 +134,25 @@ class InProcessHandover:
             return taken
 
     def set_abandon(self, key: JobKey, abandon: Callable[[], None]) -> None:
-        """호스트가 그 시도의 슬롯 회수 함수를 붙인다."""
+        """호스트가 그 시도의 슬롯 회수 함수를 붙인다. 그 전에 회수를 요청받았으면 바로 회수한다."""
         with self._lock:
-            self._items.setdefault(key, _Handed()).abandon = abandon
+            handed = self._items.setdefault(key, _Handed())
+            handed.abandon = abandon
+            requested = handed.abandon_requested
+        if requested:
+            abandon()
 
     def abandon(self, key: JobKey) -> None:
-        """앱 대리가 그 시도의 슬롯을 회수한다. 이미 끝나 떼어 냈으면 아무 일도 없다."""
+        """앱 대리가 그 시도의 슬롯을 회수한다. 이미 끝나 떼어 냈으면 아무 일도 없다.
+
+        호스트가 회수 함수를 아직 붙이지 않았으면(제출 명령을 처리하기 전) 요청을 적어 두고, 붙일 때
+        회수한다 — 요청이 사라지지 않게.
+        """
         with self._lock:
             handed = self._items.get(key)
             abandon = None if handed is None else handed.abandon
+            if handed is not None and abandon is None:
+                handed.abandon_requested = True
         if abandon is not None:
             abandon()
 
@@ -240,8 +256,8 @@ class EngineHost:
         with job.lock:
             if job.closed:
                 return  # ended 뒤에는 아무것도 보내지 않는다
-            if job.ended_by is not None and ends is None:
-                return  # 끝 통지 뒤의 state · progress · merge_start는 보내지 않는다
+            if job.ended_by is not None and ends != "ended":
+                return  # 끝 통지 뒤에는 ended만 — 둘째 끝 통지 · state · progress도 보내지 않는다
             job.seq += 1
             self._put(build(job.seq))
             if ends in ("finished", "failed"):
@@ -275,7 +291,10 @@ class EngineHost:
                 self._try(job.handle.stop)
         # 중지한 시도의 ended까지 쓴 뒤에 쓰기 스레드를 끝낸다 — 끝 표식은 마지막 줄 뒤에 들어간다
         with self._jobs_lock:
-            self._jobs_lock.wait_for(lambda: not self._jobs)
+            settled = self._jobs_lock.wait_for(lambda: not self._jobs, SHUTDOWN_GRACE_SECONDS)
+            left = list(self._jobs)
+        if not settled:
+            logger.warning("끝 명령 뒤 ended를 보내지 않은 시도를 두고 쓰기를 끝낸다: %s", left)
         self._out.put(None)
 
     def _dispatch(self, command) -> None:
