@@ -26,6 +26,7 @@
 """
 
 import json
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -87,7 +88,15 @@ def _float(value: object, where: str) -> float:
     # JSON은 정수와 실수를 가리지 않으므로(3.0을 3으로 쓰는 쪽도 있다) 정수도 받는다
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise WireError(f"{where}: 수가 아니다 — {value!r}")
-    return float(value)
+    # 1e400 같은 표기는 parse_constant를 거치지 않고 inf로 읽히고, 아주 큰 정수는 float로
+    # 바꾸지 못한다 — 둘 다 JSON 수로 다시 쓸 수 없으니 거절한다
+    try:
+        number = float(value)
+    except OverflowError:
+        raise WireError(f"{where}: 실수로 바꿀 수 없는 수 — {value!r}") from None
+    if not math.isfinite(number):
+        raise WireError(f"{where}: 유한한 수가 아니다 — {value!r}")
+    return number
 
 
 def _bool(value: object, where: str) -> bool:

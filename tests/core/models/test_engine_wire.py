@@ -359,6 +359,36 @@ def test_decoder_rejects_a_number_that_is_not_json(text) -> None:
         decode(line)
 
 
+@pytest.mark.parametrize(
+    ("key", "text"),
+    (("speed", "1e400"), ("speed", "-1e400"), ("downloaded", "1e400")),
+)
+def test_decoder_rejects_a_number_that_overflows_to_infinity(key, text) -> None:
+    """decode는 실수로 읽으면 무한대가 되는 수 표기가 든 줄을 WireError로 거절해야 한다.
+
+    progress 줄의 key 값을 text로 바꾼 줄
+    -> decode가 WireError
+    """
+    wire = _wire(MESSAGES[10])
+    line = json.dumps(wire | {key: "MARK"}).replace('"MARK"', text)
+    assert text in line  # 바꾼 것이 실제로 들어갔다
+
+    with pytest.raises(WireError):
+        decode(line)
+
+
+def test_decoder_rejects_an_integer_too_large_for_a_float_field() -> None:
+    """decode는 실수 필드에 float로 바꿀 수 없을 만큼 큰 정수가 실린 줄을 WireError로 거절해야 한다.
+
+    finished 줄의 "elapsed"를 10**400으로 바꾼 줄
+    -> decode가 WireError
+    """
+    wire = _wire(MESSAGES[13]) | {"elapsed": 10**400}
+
+    with pytest.raises(WireError):
+        decode(json.dumps(wire))
+
+
 @pytest.mark.parametrize("line", ("", "not json", "[1, 2]", '"text"', "{}", '{"t": "nope"}'))
 def test_decoder_rejects_a_line_that_is_not_a_known_message(line) -> None:
     """decode는 JSON이 아니거나 객체가 아니거나 종류를 모르는 줄을 WireError로 거절해야 한다.
