@@ -130,7 +130,7 @@ class SectionResume:
         HLS면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록 · 플레이리스트 확인 값 · 프레임률.
         moov · 플레이리스트 객체 · 프레임 정보는 싣지 않는다. moov를 파일로 두는 일은 아직
         없어 ``moov_file``은 늘 None이다. ``fmp4_head``와 ``ts_head``가 함께 있으면
-        ``fmp4_head``를 쓴다.
+        ``fmp4_head``를 쓴다 — ``playlist_ref``도 ``fmp4_head``를 따라 None이다.
 
         Args:
             url · resolution · stream · output_path: 이 기록을 남긴 실행의 컨텐츠 값 —
@@ -172,7 +172,11 @@ class SectionResume:
                     segments=len(head.playlist.segments), duration=head.playlist.duration
                 )
             ),
-            playlist_ref=None if self.ts_head is None else self.ts_head.playlist_ref,
+            playlist_ref=(
+                None
+                if self.fmp4_head is not None or self.ts_head is None
+                else self.ts_head.playlist_ref
+            ),
             frame_rate=(
                 None
                 if head is None or head.frame_rate is None

@@ -187,6 +187,18 @@ def _frame_rate(value: object, where: str) -> str:
     return text
 
 
+def _playlist_ref(value: object, where: str) -> str:
+    """쿼리 · 프래그먼트가 없는 플레이리스트 주소인지 확인한다 (#810).
+
+    쿼리는 서명 값이 실리는 자리라 기록에 싣지 않는다. 만드는 쪽(``hls_ts.playlist_ref``)이
+    이미 빼지만 디코더도 같은 꼴만 받는다. ``?`` · ``#``은 빈 쿼리 · 프래그먼트도 거절한다.
+    """
+    text = _str(value, where)
+    if "?" in text or "#" in text:
+        raise WireError(f"{where}: 쿼리 · 프래그먼트가 붙은 주소다")
+    return text
+
+
 def _text_map(value: object, where: str) -> dict[str, str]:
     if not isinstance(value, dict):
         raise WireError(f"{where}: 객체가 아니다 — {value!r}")
@@ -560,7 +572,7 @@ class ResumeRecord:
             playlist_fingerprint=_optional(_fingerprint)(
                 data["playlist_fingerprint"], f"{where}.playlist_fingerprint"
             ),
-            playlist_ref=_optional(_str)(data["playlist_ref"], f"{where}.playlist_ref"),
+            playlist_ref=_optional(_playlist_ref)(data["playlist_ref"], f"{where}.playlist_ref"),
             frame_rate=_optional(_frame_rate)(data["frame_rate"], f"{where}.frame_rate"),
             written_at=_str(data["written_at"], f"{where}.written_at"),
         )

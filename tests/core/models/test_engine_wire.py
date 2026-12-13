@@ -560,6 +560,27 @@ def test_record_value_of_another_shape_is_rejected(key, value) -> None:
         ResumeRecord.from_wire(wire)
 
 
+@pytest.mark.parametrize(
+    "value",
+    (
+        "https://cdn.test/v/1080p/playlist.m3u8?token=VALUE",
+        "https://cdn.test/v/1080p/playlist.m3u8#frag",
+        "https://cdn.test/v/1080p/playlist.m3u8?",  # 빈 쿼리
+    ),
+    ids=("query", "fragment", "empty-query"),
+)
+def test_record_playlist_ref_with_query_or_fragment_is_rejected(value) -> None:
+    """ResumeRecord.from_wire는 playlist_ref에 쿼리 · 프래그먼트가 붙어 있으면 WireError로 거절해야 한다 (#810).
+
+    기록 JSON에서 "playlist_ref"를 value로 바꾼 것
+    -> from_wire가 WireError
+    """
+    wire = json.loads(json.dumps(RECORD.to_wire())) | {"playlist_ref": value}
+
+    with pytest.raises(WireError):
+        ResumeRecord.from_wire(wire)
+
+
 @pytest.mark.parametrize("pair", ([2.0, 2.0], [3.0, 1.0], [1.0]), ids=("empty", "reversed", "one"))
 def test_selection_that_is_not_a_time_range_is_rejected(pair) -> None:
     """decode는 구간이 [시작, 끝] 꼴이 아니거나 시작 < 끝이 아니면 WireError로 거절해야 한다.

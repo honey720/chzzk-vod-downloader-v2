@@ -313,6 +313,44 @@ def test_ts_resume_keeps_what_a_record_can_carry() -> None:
     assert SectionResume.from_record(record) == dataclasses.replace(resume, ts_head=None)
 
 
+def test_record_of_a_resume_with_both_heads_takes_everything_from_the_fmp4_head() -> None:
+    """Fmp4Head와 TsHead를 함께 든 SectionResume의 기록은 Fmp4Head의 값만 들고 playlist_ref는 None이어야 한다 (#810).
+
+    segment_dir="out/fmp4" · stored {0} · frame_rate 30000/1001인 Fmp4Head와
+    segment_dir="out/ts" · stored {2} · frame_rate 60 · playlist_ref가 있는 TsHead를 함께 든 SectionResume
+    -> 기록: temp_dir == "out/fmp4", stored == (0,), frame_rate == "30000/1001", playlist_ref is None
+    """
+    fmp4_head = Fmp4Head(
+        playlist=PLAYLIST,
+        init_data=b"INIT",
+        init=Fmp4Init(video=VIDEO_TRACK, audio=None),
+        frame_rate=FRAME_RATE,
+        segment_dir="out/fmp4",
+        stored={0},
+    )
+    ts_head = TsHead(
+        playlist=PLAYLIST,
+        frame_rate=Fraction(60),
+        segment_dir="out/ts",
+        stored={2},
+        playlist_ref="https://cdn.test/v/1080p/playlist.m3u8",
+    )
+    resume = SectionResume(
+        selections=SELECTIONS,
+        paths=PATHS,
+        done=frozenset(),
+        fmp4_head=fmp4_head,
+        ts_head=ts_head,
+    )
+
+    record = _through_json(resume.to_record(**RECORD_IDENTITY))
+
+    assert record.temp_dir == "out/fmp4"
+    assert record.stored == (0,)
+    assert record.frame_rate == "30000/1001"
+    assert record.playlist_ref is None
+
+
 def test_mp4_head_does_not_come_back_from_a_record() -> None:
     """Mp4Head를 든 SectionResume을 기록으로 바꿨다 되돌리면 mp4_head만 None이어야 한다.
 
