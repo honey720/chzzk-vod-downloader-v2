@@ -32,7 +32,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.models.content_spec import content_of
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
@@ -79,8 +78,10 @@ JobKey = tuple[str, int]  # (job, attempt) — 다운로드 한 건의 한 시�
 class _Handed:
     """같은 프로세스 전송에서 한 시도에 옆으로 넘긴 것."""
 
-    mp4_head: Mp4Head | None = None  # 구간을 정할 때 받은 moov(해석한 것)
-    mp4_pending: PendingMp4Head | None = None  # 구간을 정할 때 받은 moov(해석 전)
+    # 구간을 정할 때 받은 moov(해석한 것 · 해석 전) — ``Content.mp4_head`` · ``mp4_pending``에 그대로
+    # 옮긴다. services는 media를 import하지 않아(패키지 방향 표) 타입을 object로 둔다
+    mp4_head: object | None = None
+    mp4_pending: object | None = None
     task_logger: object | None = None  # 앱이 만든 다운로드 로거(DownloadLogger 호환)
     abandon: Callable[[], None] | None = None  # 갇힌 워커의 슬롯을 회수하는 함수 — 호스트가 채운다
 
@@ -107,8 +108,8 @@ class InProcessHandover:
         self,
         key: JobKey,
         *,
-        mp4_head: Mp4Head | None,
-        mp4_pending: PendingMp4Head | None,
+        mp4_head: object | None,
+        mp4_pending: object | None,
         task_logger: object | None,
     ) -> None:
         """제출 명령을 보내기 전에 그 시도에 넘길 것을 붙인다."""
