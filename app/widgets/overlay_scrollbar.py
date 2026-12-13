@@ -272,7 +272,7 @@ class OverlayScrollBar(QWidget):
     ) -> QVariantAnimation:
         """start → end 애니메이션을 만들어 돌린다 — 끝나면 지우고 `slot` 속성을 비운다.
 
-        애니메이션 객체는 움직이는 동안만 막대의 자식으로 있다(카드 모션 · `StepScroller`와 같다, #571).
+        애니메이션 객체는 움직이는 동안만 막대의 자식으로 있다(카드 모션과 같다, #571).
         """
         animation = QVariantAnimation(self)
         animation.setEasingCurve(QEasingCurve.Type.OutCubic)

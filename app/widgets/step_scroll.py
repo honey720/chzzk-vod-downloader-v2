@@ -16,17 +16,11 @@
 import math
 from collections.abc import Callable
 
-from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QEvent,
-    QObject,
-    Qt,
-    QTimer,
-    QVariantAnimation,
-)
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QAbstractScrollArea, QAbstractSlider
+
+from app.widgets.frame_clock import FrameClock, Glide, now_ms
 
 # 한 칸을 움직이는 휠의 양 — 마우스 휠 한 칸(angleDelta 120, 1/8도 단위 — Qt 문서)이 한 칸이다(오너
 # 2026-11-14 「한 칸씩 내리게」). 고해상도 휠 · 터치패드의 작은 값은 이만큼 모아 한 칸씩
@@ -104,7 +98,8 @@ class StepScroller(QObject):
       스크롤바를 직접 만지면 그 자리에서 멈춘다. `animate`가 거짓이면(설정 「부드러운 애니메이션」 끔) 바로
       옮긴다 — 부를 때마다 읽어 설정을 바꾸면 다음 휠부터 따른다
 
-    애니메이션 객체는 굴리는 동안만 영역의 자식으로 있다 — 끝나면 지운다(카드의 모션 객체는 움직이는
+    미끄러짐은 창의 frame clock이 화면 주사율에 맞춰 굴리고, 값은 시작부터 지난 시간으로 정한다(#808).
+    굴리는 동안만 시계에 등록한다 — 끝나면 빼므로 쉬는 동안은 타이머가 없다(카드의 모션 객체는 움직이는
     동안만 있다, #571).
 
     Args:
@@ -134,7 +129,8 @@ class StepScroller(QObject):
         self._rest = 0  # 아직 한 칸 몫이 차지 않은 휠 값 — 아래 _byPixels의 단위
         self._byPixels = False  # _rest가 pixelDelta(px) 값인지 — 아니면 angleDelta
         self._target = 0  # 굴리는 중이면 가는 자리 — 굴리지 않을 때는 쓰지 않는다
-        self._animation: QVariantAnimation | None = None
+        self._glide: Glide | None = None  # 굴리는 중이면 그 미끄러짐 — 끝 값은 늘 _target과 같다
+        self._clock: FrameClock | None = None  # 굴리는 동안 등록한 frame clock
         self._touching = False  # 터치패드 제스처가 이어지는 중인지 — 칸 경계에 맞추는 영역만 쓴다
         # 터치패드 제스처의 끝을 알리는 타이머 — 입력마다 다시 건다
         self._touchTimer = QTimer(self)
@@ -213,8 +209,7 @@ class StepScroller(QObject):
 
     def isAnimating(self) -> bool:
         """휠로 옮긴 자리로 아직 미끄러져 가는 중인지."""
-        animation = self._animation
-        return animation is not None and animation.state() == QAbstractAnimation.State.Running
+        return self._glide is not None
 
     def wheel(self, event: QWheelEvent) -> None:
         """휠 한 칸에 한 칸씩 움직인다 — 더 움직일 수 없는 방향이면 받지 않는다(ignore).
@@ -366,21 +361,16 @@ class StepScroller(QObject):
             bar.setValue(target)
             return
         self._target = target
-        animation = self._animation = QVariantAnimation(self._area)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.setDuration(SCROLL_ANIMATION_MS)
-        animation.setStartValue(bar.value())
-        animation.setEndValue(target)
-        animation.valueChanged.connect(self._onAnimationStep)
-        animation.finished.connect(self._onAnimationFinished)
-        animation.start()
+        self._glide = Glide(bar.value(), target, SCROLL_ANIMATION_MS, now_ms())
+        self._clock = FrameClock.of(self._area)
+        self._clock.start(self, self._onFrame)
 
     def stop(self) -> None:
-        """굴리기를 그 자리에서 멈추고 애니메이션을 지운다 — 없으면 아무것도 하지 않는다."""
-        animation, self._animation = self._animation, None
-        if animation is not None:
-            animation.stop()
-            animation.deleteLater()
+        """굴리기를 그 자리에서 멈추고 frame clock에서 뺀다 — 굴리는 중이 아니면 아무것도 하지 않는다."""
+        self._glide = None
+        clock, self._clock = self._clock, None
+        if clock is not None:
+            clock.stop(self)
 
     def finish(self) -> None:
         """굴리는 중이면 멈추고 목표 자리(범위 안의 칸 경계)에 바로 놓는다."""
@@ -392,10 +382,16 @@ class StepScroller(QObject):
     def _bar(self) -> QAbstractSlider:
         return self._area.verticalScrollBar()
 
-    def _onAnimationStep(self, value: int) -> None:
-        self._bar().setValue(round(value))
+    def _onFrame(self, now: float) -> None:
+        """frame clock의 한 프레임 — 지난 시간의 자리에 놓고, 시간이 다 됐으면 목표에 놓고 끝낸다."""
+        glide = self._glide
+        if glide is None:
+            return
+        self._bar().setValue(round(glide.value(now)))
+        if glide.isDone(now) and self._glide is glide:
+            self._onGlideFinished()
 
-    def _onAnimationFinished(self) -> None:
+    def _onGlideFinished(self) -> None:
         """굴리기가 끝났다 — 굴리는 동안 범위가 바뀌어 목표가 칸 경계가 아니게 됐으면 맞춘다."""
         self.stop()
         bar = self._bar()
@@ -443,7 +439,7 @@ class StepScroller(QObject):
         """범위가 바뀌었다 — 손잡이를 끄는 중이 아니고 굴리는 중도 아니면 가까운 칸 경계로 바로 옮긴다.
 
         앞 범위의 맨 끝(0보다 큼)에 있었으면 새 맨 끝으로 옮긴다. 굴리는 중이면 끝날 때
-        맞춘다(`_onAnimationFinished`) — 다만 앞 맨 끝으로 가던 중이면 목표를 새 맨 끝으로 바꾼다. 그대로 두면
+        맞춘다(`_onGlideFinished`) — 다만 앞 맨 끝으로 가던 중이면 목표를 새 맨 끝으로 바꾼다. 그대로 두면
         앞 맨 끝에 선 뒤 새 범위의 칸 경계로 되돌아가 맨 끝에 남지 않는다(#608 리뷰). 신호가 올 때 값은 아직
         앞 범위의 값이다 — Qt는 이 신호 뒤에 값을 새 범위로 다시 자르고, 여기서 고친 값은 범위 안이라 그대로
         남는다.
@@ -454,7 +450,7 @@ class StepScroller(QObject):
             self._lastMaximum = bar.maximum()
             if self.isAnimating() and self._target != self.boundary(self._target):
                 self._target = self.boundary(self._target)
-                self._animation.setEndValue(self._target)
+                self._glide.end = self._target
             return
         was_end = self._lastMaximum > 0 and bar.value() >= self._lastMaximum
         heading_end = (
@@ -463,7 +459,7 @@ class StepScroller(QObject):
         self._lastMaximum = bar.maximum()
         if heading_end and self._target != bar.maximum():
             self._target = bar.maximum()
-            self._animation.setEndValue(self._target)
+            self._glide.end = self._target
         if bar.isSliderDown() or self.isAnimating():
             return
         if was_end:
