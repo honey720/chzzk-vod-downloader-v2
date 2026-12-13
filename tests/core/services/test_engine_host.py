@@ -1,0 +1,274 @@
+"""엔진 호스트(EngineHost)의 통지 차례 · 끝 통지 · 거절 응답 테스트 (#812).
+
+서비스는 받은 콜백을 적어 두는 대역으로 바꾸고, 테스트가 그 콜백을 불러 엔진이 낸 일을 흉내 낸다.
+명령은 큐로 넣고 통지 줄은 쓴 스레드 이름과 함께 적는다.
+"""
+
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterator
+
+import pytest
+
+from core.models.content_spec import spec_of
+from core.models.download_data import DownloadData
+from core.models.download_state import DownloadState
+from core.models.download_task import InvalidStateTransitionError
+from core.models.engine_wire import (
+    AcceptedNotice,
+    EndedNotice,
+    FailedNotice,
+    FinishedNotice,
+    PauseCommand,
+    ProgressNotice,
+    RejectedNotice,
+    StateNotice,
+    SubmitCommand,
+    decode,
+    encode,
+)
+from core.models.events import DownloadCounters, ProgressEvent
+from core.services.engine_host import EngineHost
+
+JOB = "job-1"
+WAIT = 5.0  # 통지를 기다리는 한도(초)
+
+
+class _Handle:
+    """서비스 핸들 대역 — 상태 명령이 받아들여질지를 테스트가 정한다."""
+
+    def __init__(self) -> None:
+        self.state = DownloadState.RUNNING
+        self.engine: object | None = object()  # 엔진을 만든 뒤라는 표시
+        self.refuse = False  # True면 상태 명령이 허용되지 않는 전이다
+
+    def _move(self) -> bool:
+        if self.refuse:
+            raise InvalidStateTransitionError("허용되지 않는 전이")
+        return True
+
+    pause = resume = stop = _move
+
+
+class _Service:
+    """submit이 받은 콜백을 적어 두는 서비스 대역."""
+
+    def __init__(self) -> None:
+        self.calls: dict = {}
+        self.handle = _Handle()
+        self.submitted = threading.Event()
+        self.fail_submit: Exception | None = None
+
+    def submit(self, content, **kwargs) -> _Handle:
+        if self.fail_submit is not None:
+            raise self.fail_submit
+        self.calls = kwargs
+        self.submitted.set()
+        return self.handle
+
+    def abandon(self, handle) -> None: ...
+
+
+class _Lines:
+    """쓴 통지 줄과 쓴 스레드 이름을 적는다. 쓰기는 일부러 느리게 한다."""
+
+    def __init__(self) -> None:
+        self.notices: list = []
+        self.threads: list[str] = []
+        self._changed = threading.Condition()
+
+    def write(self, line: str) -> None:
+        time.sleep(0.001)  # 쓰기가 느리면 차례가 어긋날 틈이 넓어진다
+        with self._changed:
+            self.notices.append(decode(line))
+            self.threads.append(threading.current_thread().name)
+            self._changed.notify_all()
+
+    def wait_for(self, ready: Callable[[list], bool]) -> list:
+        with self._changed:
+            assert self._changed.wait_for(lambda: ready(self.notices), WAIT), self.notices
+            return list(self.notices)
+
+
+@pytest.fixture
+def host() -> Iterator[tuple[_Service, _Lines, queue.Queue]]:
+    """서비스 대역 · 줄 기록 · 명령 큐를 묶은 호스트를 띄운다. 끝에 명령 읽기를 끝낸다."""
+    service = _Service()
+    lines = _Lines()
+    commands: queue.Queue[str | None] = queue.Queue()
+    engine_host = EngineHost(service, read_command=commands.get, write_line=lines.write)
+    engine_host.start()
+    yield service, lines, commands
+    commands.put(None)
+
+
+def _submit(service: _Service, commands: queue.Queue) -> DownloadData:
+    data = DownloadData(
+        base_url="https://example.invalid/a.m3u8",
+        vod_url="https://chzzk.naver.com/video/1",
+        output_path="unused.mp4",
+        resolution=144,
+        content_type="m3u8",
+    )
+    commands.put(
+        encode(
+            SubmitCommand(job=JOB, attempt=1, content=spec_of(data.content), resume=None, moov=None)
+        )
+    )
+    assert service.submitted.wait(WAIT)
+    return data
+
+
+def _progress(downloaded: int) -> ProgressEvent:
+    return ProgressEvent(downloaded_size=downloaded, total_size=100, speed=1.0, active_threads=1)
+
+
+def _ended(notices: list) -> bool:
+    return any(isinstance(notice, EndedNotice) for notice in notices)
+
+
+def _seqs(notices: list) -> list[int]:
+    return [notice.seq for notice in notices if hasattr(notice, "seq")]
+
+
+def test_host_notices_go_accepted_then_progress_then_finished_then_ended(host) -> None:
+    """끝까지 받은 시도의 통지는 accepted · state · progress · finished · ended 차례여야 한다.
+
+    제출 → 콜백 차례: state(RUNNING) · progress · finished · 끝난 뒤 progress · state · 워커 끝
+    -> 통지 종류 == [accepted, state, progress, finished, ended], finished 뒤 진행 통지 0건,
+       ended 1개(how="finished"), seq == [1, 2, 3, 4]
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    calls = service.calls
+
+    calls["on_state_change"](DownloadState.RUNNING)
+    calls["on_progress"](_progress(10))
+    calls["on_finished_counters"](DownloadCounters())
+    calls["on_progress"](_progress(20))  # 끝 통지 뒤 — 보내지 않아야 한다
+    calls["on_state_change"](DownloadState.WAITING)
+    calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert [type(notice) for notice in notices] == [
+        AcceptedNotice,
+        StateNotice,
+        ProgressNotice,
+        FinishedNotice,
+        EndedNotice,
+    ]
+    assert notices[-1].how == "finished"
+    assert _seqs(notices) == [1, 2, 3, 4]
+
+
+def test_host_sends_failed_with_the_record_then_one_ended(host) -> None:
+    """실패한 시도는 failed 하나 뒤에 ended 하나로 끝나야 한다.
+
+    제출 → on_failed_record("download_failed", 카운터, None) → 실패 뒤 progress → 워커 끝
+    -> 끝 두 통지가 [failed(key="download_failed"), ended(how="failed")], 진행 통지 0건
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    calls = service.calls
+
+    calls["on_failed_record"]("download_failed", DownloadCounters(), None)
+    calls["on_progress"](_progress(10))
+    calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert [type(notice) for notice in notices[-2:]] == [FailedNotice, EndedNotice]
+    assert notices[-2].key == "download_failed"
+    assert notices[-1].how == "failed"
+    assert not any(isinstance(notice, ProgressNotice) for notice in notices)
+
+
+def test_host_writes_every_notice_from_one_thread_in_seq_order(host) -> None:
+    """두 스레드가 동시에 진행을 알려도 통지는 쓰기 스레드 하나가 seq 차례대로 써야 한다.
+
+    제출 → 두 스레드가 Barrier로 함께 시작해 progress를 50번씩 → finished → 워커 끝
+    -> 쓴 스레드 이름이 모두 "EngineHost-writer", seq가 1부터 빠짐없이 1씩 오른다
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    calls = service.calls
+    start = threading.Barrier(2)
+
+    def report() -> None:
+        start.wait()
+        for downloaded in range(50):
+            calls["on_progress"](_progress(downloaded))
+
+    workers = [threading.Thread(target=report) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    calls["on_finished_counters"](DownloadCounters())
+    calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert set(lines.threads) == {"EngineHost-writer"}
+    seqs = _seqs(notices)
+    assert seqs == list(range(1, len(seqs) + 1))
+
+
+def test_host_answers_a_refused_command_with_rejected_and_the_current_state(host) -> None:
+    """허용되지 않는 상태 명령에는 rejected와 지금 상태의 state 통지로 답해야 한다.
+
+    제출 → 핸들이 전이를 거절하게 함, 지금 상태 RUNNING → pause 명령
+    -> rejected(command="pause", state=RUNNING) 다음에 state(RUNNING)
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    service.handle.refuse = True
+
+    commands.put(encode(PauseCommand(job=JOB, attempt=1)))
+    notices = lines.wait_for(lambda found: bool(found) and isinstance(found[-1], StateNotice))
+
+    assert isinstance(notices[-2], RejectedNotice)
+    assert (notices[-2].command, notices[-2].state) == ("pause", DownloadState.RUNNING)
+    assert notices[-1].state == DownloadState.RUNNING
+
+
+def test_host_reports_a_refused_submit_as_failed_then_ended(host) -> None:
+    """서비스가 제출을 받지 않으면 failed 뒤에 ended(how="failed")를 보내야 한다.
+
+    서비스 submit이 ValueError → 제출 명령
+    -> 통지 종류 == [accepted, failed, ended], ended.how == "failed"
+    """
+    service, lines, commands = host
+    service.fail_submit = ValueError("지원하지 않는 컨텐츠")
+    data = DownloadData(
+        base_url="https://example.invalid/a.m3u8",
+        vod_url="https://chzzk.naver.com/video/1",
+        output_path="unused.mp4",
+        resolution=144,
+        content_type="m3u8",
+    )
+
+    commands.put(
+        encode(
+            SubmitCommand(job=JOB, attempt=1, content=spec_of(data.content), resume=None, moov=None)
+        )
+    )
+    notices = lines.wait_for(_ended)
+
+    assert [type(notice) for notice in notices] == [AcceptedNotice, FailedNotice, EndedNotice]
+    assert notices[-1].how == "failed"
+
+
+def test_host_ends_a_job_stopped_before_its_engine_started_as_skipped(host) -> None:
+    """엔진을 만들기 전에 끝난 시도의 ended는 how="skipped"여야 한다.
+
+    제출 → 핸들의 engine을 None으로 둠 → 워커 끝
+    -> 마지막 통지 ended(how="skipped")
+    """
+    service, lines, commands = host
+    service.handle.engine = None
+    _submit(service, commands)
+
+    service.calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert notices[-1].how == "skipped"

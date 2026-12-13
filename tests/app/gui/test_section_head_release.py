@@ -415,6 +415,74 @@ def test_index_is_kept_only_by_the_retry_record_after_a_partial_failure(
     _assert_released(built[0])
 
 
+def _give_two_sections(qtbot, win, item) -> None:
+    """편집 창으로 구간 둘을 넣는다 — 0.5초~2초 20프레임 · 3초 5프레임~4초 10프레임."""
+    win.onCardSectionEdit(item)
+    _pump()
+    dialog = win._sectionDialog
+    qtbot.waitUntil(lambda: dialog.viewModel().state == "ready", timeout=10_000)
+    _pump()
+    dialog.addButton.click()
+    _pump()
+    rows = (("00000015", "00000220"), ("00000305", "00000410"))
+    for row, (start, end) in zip(dialog._rows, rows):
+        enter_time(row.startEdit, start)
+        enter_time(row.endEdit, end)
+    _pump()
+    dialog.okButton.click()
+    _pump()
+    assert len(item.selections) == 2, "전제: 구간 둘이 쓰여야 한다"
+    sizer = win.contentManager._sectionSizer
+    qtbot.waitUntil(lambda: sizer.pendingCount() == 0, timeout=10_000)
+    _pump()
+
+
+def test_retry_card_keeps_only_the_record_and_cuts_only_the_failed_section_again(
+    qtbot, window, monkeypatch
+) -> None:
+    """일부 실패한 카드를 다시 받으면 실패한 구간만 다시 자르고 끝낸 구간 파일은 그대로여야 한다.
+
+    구간 둘, `_2`의 컷이 첫 번에만 CutError → 실패 → 카드의 ↻ → 다시 다운로드 (#812)
+    -> 실패 뒤 카드의 이어받기 모델: 해석된 객체 셋(mp4_head · fmp4_head · ts_head) None, 기록 있음,
+       끝낸 구간 == {0}
+    -> 다시 받은 실행: 완료, 컷 호출 차례 == [첫 실행의 둘, `_2`], `_1`의 수정 시각 · 내용이 그대로
+    """
+    win, item = window
+    _give_two_sections(qtbot, win, item)
+    real = fd_module.finish_section_file
+    cut: list[str] = []
+
+    def failing_once(*args, **kwargs):  # noqa: ANN202
+        name = os.path.basename(args[4])
+        cut.append(name)
+        if name.endswith("_2.mp4") and cut.count(name) == 1:
+            raise cut_module.CutError(cut_module.CUT_FAILED, "시험용 실패")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fd_module, "finish_section_file", failing_once)
+
+    _download(qtbot, win, item, until=DownloadState.FAILED)
+    _collect()
+
+    assert item.section_retry is not None, "전제: 이어받기 기록이 남았다"
+    left = item.section_retry[1]
+    assert (left.mp4_head, left.fmp4_head, left.ts_head) == (None, None, None)
+    assert left.record is not None
+    assert left.done == frozenset({0})
+    first = left.paths[0]
+    with open(first, "rb") as f:
+        kept = (os.stat(first).st_mtime_ns, f.read())
+    cut_before = len(cut)
+
+    win.listView.widgetFor(item).retryButton.click()
+    _pump()
+    _download(qtbot, win, item)
+
+    assert [name[-6:] for name in cut[cut_before:]] == ["_2.mp4"]
+    with open(first, "rb") as f:
+        assert (os.stat(first).st_mtime_ns, f.read()) == kept
+
+
 def test_index_is_freed_after_the_download_is_stopped(qtbot, window, monkeypatch, built) -> None:
     """받는 도중 정지해도 moov 색인이 풀려야 한다.
 
