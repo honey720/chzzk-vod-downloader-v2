@@ -156,6 +156,7 @@ class _Job:
     lock: threading.Lock = field(default_factory=threading.Lock)  # seq 매기기 · 큐 넣기 잠금
     seq: int = 0  # 마지막으로 매긴 seq
     ended_by: str | None = None  # 보낸 끝 통지 — "finished" · "failed". 보내기 전에는 None
+    closed: bool = False  # ended를 보냈다 — 그 뒤의 통지는 무엇이든 버린다
     # 제출 명령 처리가 끝났다(핸들을 받았거나 제출이 실패했다). 워커가 핸들을 받기 전에 끝나도
     # ended는 이것을 기다린 뒤 보낸다 — 잠금이 아니라 신호라 제출하는 스레드를 막지 않는다
     submitted: threading.Event = field(default_factory=threading.Event)
@@ -189,20 +190,36 @@ class EngineHost:
         self._write_line = write_line
         self._handover = handover
         self._jobs: dict[JobKey, _Job] = {}
-        self._jobs_lock = threading.Lock()
-        self._out: queue.Queue[str] = queue.Queue()
+        self._jobs_lock = (
+            threading.Condition()
+        )  # 시도가 빠질 때 알린다 — 끝낼 때 다 빠지기를 기다린다
+        self._out: queue.Queue[str | None] = queue.Queue()  # None은 쓰기를 끝내는 표식
+        self._writer = threading.Thread(
+            target=self._write_loop, name="EngineHost-writer", daemon=True
+        )
 
     def start(self) -> None:
         """명령 읽기 스레드와 쓰기 스레드를 띄운다. 한 번만 부른다."""
-        threading.Thread(target=self._write_loop, name="EngineHost-writer", daemon=True).start()
+        self._writer.start()
         threading.Thread(target=self._command_loop, name="EngineHost-commands", daemon=True).start()
+
+    def join(self, timeout: float | None = None) -> bool:
+        """쓰기 스레드가 끝나기를 기다린다 — 끝(명령 읽기 끝 · shutdown) 뒤 도는 시도가 다 끝나면 끝난다.
+
+        Returns:
+            제한 시간 안에 끝났는지
+        """
+        self._writer.join(timeout)
+        return not self._writer.is_alive()
 
     # ============ 쓰기 ============
 
     def _write_loop(self) -> None:
-        """큐의 줄을 넣은 차례대로 쓴다 — 통지를 쓰는 유일한 스레드."""
+        """큐의 줄을 넣은 차례대로 쓴다 — 통지를 쓰는 유일한 스레드. 끝 표식(None)에서 돌아간다."""
         while True:
             line = self._out.get()
+            if line is None:
+                return
             try:
                 self._write_line(line)
             except Exception:
@@ -221,17 +238,21 @@ class EngineHost:
             ends: 이 통지가 끝 통지면 그 종류("finished" · "failed"). ``ended``는 "ended"
         """
         with job.lock:
+            if job.closed:
+                return  # ended 뒤에는 아무것도 보내지 않는다
             if job.ended_by is not None and ends is None:
                 return  # 끝 통지 뒤의 state · progress · merge_start는 보내지 않는다
             job.seq += 1
             self._put(build(job.seq))
             if ends in ("finished", "failed"):
                 job.ended_by = ends
+            elif ends == "ended":
+                job.closed = True
 
     # ============ 명령 ============
 
     def _command_loop(self) -> None:
-        """명령 줄을 읽어 처리한다. 끝이면 도는 일을 모두 중지한다."""
+        """명령 줄을 읽어 처리한다. 끝이면 도는 일을 모두 중지하고, 다 끝난 뒤 쓰기를 끝낸다."""
         while True:
             line = self._read_command()
             if line is None:
@@ -252,6 +273,10 @@ class EngineHost:
         for job in running:
             if job.handle is not None:
                 self._try(job.handle.stop)
+        # 중지한 시도의 ended까지 쓴 뒤에 쓰기 스레드를 끝낸다 — 끝 표식은 마지막 줄 뒤에 들어간다
+        with self._jobs_lock:
+            self._jobs_lock.wait_for(lambda: not self._jobs)
+        self._out.put(None)
 
     def _dispatch(self, command) -> None:
         """명령 하나를 처리한다."""
@@ -333,6 +358,8 @@ class EngineHost:
             return  # 전이 콜백이 state 통지를 보냈다
         state = handle.state
         with job.lock:
+            if job.closed:
+                return  # 그 사이 ended를 보냈다 — 거절도 state도 보내지 않는다
             self._put(RejectedNotice(job=key[0], attempt=key[1], command=command.T, state=state))
         self._emit(job, self._state_notice(key, state))
 
@@ -362,6 +389,7 @@ class EngineHost:
         )
         with self._jobs_lock:
             self._jobs.pop(key, None)
+            self._jobs_lock.notify_all()
         if self._handover is not None:
             self._handover.forget(key)
         if job.data is not None:

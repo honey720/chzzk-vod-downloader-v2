@@ -59,6 +59,7 @@ class _Service:
         self.handle = _Handle()
         self.submitted = threading.Event()
         self.fail_submit: Exception | None = None
+        self.host: EngineHost | None = None  # 픽스처가 띄운 호스트
 
     def submit(self, content, **kwargs) -> _Handle:
         if self.fail_submit is not None:
@@ -99,6 +100,7 @@ def host() -> Iterator[tuple[_Service, _Lines, queue.Queue]]:
     commands: queue.Queue[str | None] = queue.Queue()
     engine_host = EngineHost(service, read_command=commands.get, write_line=lines.write)
     engine_host.start()
+    service.host = engine_host
     yield service, lines, commands
     commands.put(None)
 
@@ -272,3 +274,41 @@ def test_host_ends_a_job_stopped_before_its_engine_started_as_skipped(host) -> N
     notices = lines.wait_for(_ended)
 
     assert notices[-1].how == "skipped"
+
+
+def test_host_sends_nothing_after_ended(host) -> None:
+    """ended를 보낸 시도의 콜백이 뒤늦게 불려도 아무 통지도 보내지 않아야 한다.
+
+    제출 → 워커 끝(끝 통지 없이 — 중지) → state(WAITING) · progress 콜백 → shutdown → 쓰기 스레드 끝
+    -> 마지막 통지 ended(how="stopped"), ended 뒤 통지 0건
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    calls = service.calls
+
+    calls["on_done"]()
+    calls["on_state_change"](DownloadState.WAITING)
+    calls["on_progress"](_progress(10))
+    commands.put(None)
+
+    assert service.host.join(WAIT)
+    assert isinstance(lines.notices[-1], EndedNotice)
+    assert lines.notices[-1].how == "stopped"
+
+
+def test_host_writer_ends_after_the_stopped_job_sends_ended(host) -> None:
+    """끝 명령으로 중지한 시도가 ended를 보낸 뒤에 쓰기 스레드가 끝나야 한다.
+
+    제출 → shutdown(호스트가 도는 시도를 중지) → 0.2초 뒤 쓰기 스레드가 살아 있음 → 워커 끝
+    -> 워커 끝 전 쓰기 스레드 살아 있음, 그 뒤 쓰기 스레드 끝, 마지막 통지 ended
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+
+    commands.put(None)
+    alive_before = not service.host.join(0.2)
+    service.calls["on_done"]()
+
+    assert alive_before
+    assert service.host.join(WAIT)
+    assert isinstance(lines.notices[-1], EndedNotice)

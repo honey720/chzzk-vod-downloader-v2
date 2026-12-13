@@ -9,7 +9,7 @@
 - 읽기 스레드는 ``(job, attempt)``가 이 대리가 제출한 시도가 아니면 통지를 버린다. 한 건 안에서
   ``seq``가 오르지 않으면 결함으로 기록하고 버린다
 - 앱 쪽 상태 기계(제출 때 넘긴 ``data.model``)는 거울이다. 화면은 거울을 바로 바꾸고 명령을
-  보낸다(``EngineJob.send_command``). 엔진의 ``state`` 통지는 보낸 명령의 답이 모두 온 뒤에만
+  보낸다(``EngineJob.run_command``). 엔진의 ``state`` 통지는 보낸 명령의 답이 모두 온 뒤에만
   거울에 옮긴다 — 엔진이 거절하면(``rejected``) 뒤따르는 ``state``가 거울을 바로잡는다
 - 전송은 갈아 끼울 수 있다(``EngineTransport``). 이번에는 같은 프로세스 큐 전송만 둔다
   (``InProcessTransport``). 자식 프로세스 전송은 다음 단계(P3b)가 더한다
@@ -104,7 +104,9 @@ class InProcessTransport:
 class EngineJob:
     """제출한 한 시도의 핸들 — ``DownloadHandle``에서 뷰모델이 쓰는 꼴(``wait`` · ``elapsed_seconds``).
 
-    상태 명령은 ``send_command``로 보낸다. 거울(앱 쪽 상태 기계)은 부르는 쪽이 먼저 바꾼다.
+    상태 명령은 ``run_command``로 보낸다 — 거울(앱 쪽 상태 기계)의 전이와 명령 등록을 한 잠금
+    안에서 한다. 읽기 스레드의 state 반영도 같은 잠금 안에서 해, 명령을 등록하기 전에 계산한
+    "답이 다 왔다"로 그 뒤의 전이를 덮어쓰지 않는다.
     """
 
     def __init__(
@@ -133,11 +135,27 @@ class EngineJob:
         self._elapsed = 0.0  # 완료 통지가 실은 걸린 시간(초)
         self._ended = threading.Event()
 
-    def send_command(self, name: str) -> None:
-        """상태 명령(``pause`` · ``resume`` · ``stop``)을 엔진에 보낸다. 답을 기다리지 않는다."""
+    def run_command(self, name: str, move: Callable[[], bool], *, always: bool = False) -> bool:
+        """거울을 전이(move)하고, 바뀌었으면 상태 명령을 엔진에 보낸다. 답을 기다리지 않는다.
+
+        전이와 명령 등록은 state 반영과 같은 잠금 안에서 한다 — 읽기 스레드가 답을 반영하는 사이에
+        새 명령이 끼어 그 명령의 거울 전이가 앞선 답으로 덮이지 않게.
+
+        Args:
+            name: ``pause`` · ``resume`` · ``stop``
+            move: 거울을 전이하고 바뀌었는지 돌려주는 함수
+            always: True면 거울이 바뀌지 않았어도 명령을 보낸다(중지)
+
+        Returns:
+            거울이 바뀌었는지(move의 결과)
+        """
         with self._lock:
+            changed = bool(move())
+            if not (changed or always):
+                return changed
             self._pending += 1
         self._client._send(_COMMANDS[name](job=self.key[0], attempt=self.key[1]))
+        return changed
 
     def wait(self, timeout: float | None = None) -> bool:
         """그 시도의 ``ended`` 통지를 기다린다. 제한 시간 안에 왔으면 True."""
@@ -164,13 +182,12 @@ class EngineJob:
             return True
 
     def _take_state(self, state: DownloadState) -> None:
-        """``state`` 통지 — 보낸 명령의 답이 모두 왔으면 거울에 옮긴다."""
+        """``state`` 통지 — 보낸 명령의 답이 모두 왔으면 거울에 옮긴다. 명령 등록과 같은 잠금 안에서."""
         with self._lock:
             if self._pending:
                 self._pending -= 1
-            settled = self._pending == 0
-        if settled and self.mirror is not None:
-            self.mirror.adopt(state)
+            if self._pending == 0 and self.mirror is not None:
+                self.mirror.adopt(state)
 
 
 class EngineClient:

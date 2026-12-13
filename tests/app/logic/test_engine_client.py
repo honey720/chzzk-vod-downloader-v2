@@ -216,3 +216,45 @@ def test_mirror_keeps_the_command_state_until_every_command_is_answered() -> Non
     assert job.wait(WAIT)
     assert seen == [DownloadState.RUNNING]
     assert task.state == DownloadState.RUNNING
+
+
+def test_command_made_while_an_answer_is_applied_is_not_overwritten_by_that_answer() -> None:
+    """거울에 답을 옮기는 도중에 누른 일시정지는 그 답에 덮이지 않아야 한다.
+
+    시작 → 일시정지 · 재개(명령 둘) → state(PAUSED) → state(RUNNING) 반영이 거울 adopt 안에서 멈춤 →
+    그동안 다른 스레드가 task.pause() → adopt를 풂 → ended
+    -> 끝난 뒤 거울 == PAUSED, 보낸 명령 끝 == pause
+    """
+    client, transport = _client()
+    data = _data()
+    task = DownloadTask(data, _Item(), _Logger())
+    task.start()
+    job = client.submit(data.content, data=data)
+    task.attach(job)
+    content_id = data.content.id
+    entered = threading.Event()
+    go = threading.Event()
+    real_adopt = data.model.adopt
+
+    def adopt(state: DownloadState) -> bool:
+        if state == DownloadState.RUNNING:
+            entered.set()
+            go.wait(WAIT)
+        return real_adopt(state)
+
+    data.model.adopt = adopt
+    task.pause()
+    task.resume()
+    transport.push(StateNotice(job=content_id, attempt=1, seq=1, state=DownloadState.PAUSED))
+    transport.push(StateNotice(job=content_id, attempt=1, seq=2, state=DownloadState.RUNNING))
+    assert entered.wait(WAIT)
+    pauser = threading.Thread(target=task.pause)
+    pauser.start()
+    pauser.join(0.5)  # 같은 잠금이면 adopt가 끝날 때까지 끝나지 않는다
+    go.set()
+    pauser.join(WAIT)
+    transport.push(EndedNotice(job=content_id, attempt=1, seq=3, how="stopped"))
+
+    assert job.wait(WAIT)
+    assert task.state == DownloadState.PAUSED
+    assert isinstance(transport.sent[-1], PauseCommand)
