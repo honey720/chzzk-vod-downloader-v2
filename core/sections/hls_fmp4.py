@@ -87,9 +87,12 @@ def segment_file_name(segment_count: int, index: int) -> str:
 
 
 def segment_frames(head: Fmp4Head, playlist_url: str, index: int) -> Fmp4Segment:
-    """index번째 세그먼트의 프레임 정보를 돌려준다 — 이미 읽었으면 그것을, 아니면 세그먼트를 받아 읽는다.
+    """index번째 세그먼트의 프레임 정보를 돌려준다 — 읽은 것 · 받아 둔 파일 · 받기 차례로 찾는다.
 
-    세그먼트를 전체 요청으로 받아 그 안의 moof를 모두 읽는다. ``head.segment_dir``이 있으면
+    이미 읽었으면(``head.segments``) 그것을 쓴다. 아니면 ``head.stored``에 적혀 있고
+    ``head.segment_dir``에 그 파일이 있을 때 파일을 읽는다(#812) — 받는 세그먼트에 하는 것과 같은
+    온전함 검사를 먼저 하고, 검사나 해석을 통과하지 못하면 ``head.stored``에서 빼고 받는다. 그것도
+    아니면 세그먼트를 전체 요청으로 받아 그 안의 moof를 모두 읽는다. ``head.segment_dir``이 있으면
     받은 본문을 그 폴더에 두고 ``head.stored``에 적는다 — 엔진이 다시 받지 않는다. 결과는
     ``head.segments``에 넣어 둔다. 같은 세그먼트를 두 번 요청하지 않는다.
 
@@ -100,6 +103,8 @@ def segment_frames(head: Fmp4Head, playlist_url: str, index: int) -> Fmp4Segment
         OSError: 세그먼트 파일을 쓰지 못한 경우
     """
     found = head.segments.get(index)
+    if found is None:
+        found = _stored_frames(head, index)
     if found is None:
         url = urljoin(playlist_url, head.playlist.segments[index])
         if head.segment_dir is None:
@@ -116,6 +121,27 @@ def segment_frames(head: Fmp4Head, playlist_url: str, index: int) -> Fmp4Segment
                 raise
             head.stored.add(index)
         head.segments[index] = found
+    return found
+
+
+def _stored_frames(head: Fmp4Head, index: int) -> Fmp4Segment | None:
+    """받아 둔 세그먼트 파일에서 프레임 정보를 읽는다. 받아 둔 것이 없거나 온전하지 않으면 None.
+
+    온전하지 않은 파일은 ``head.stored``에서 뺀다 — 부르는 쪽이 다시 받는다. 읽은 결과는
+    ``head.segments``에 넣는다.
+    """
+    if head.segment_dir is None or index not in head.stored:
+        return None
+    path = os.path.join(head.segment_dir, segment_file_name(len(head.playlist.segments), index))
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as body:
+            integrity.check_fmp4_media_segment(body, size)
+        found = read_segment_file(path, head.init)
+    except (integrity.TruncatedSegmentError, Mp4Error, OSError):
+        head.stored.discard(index)
+        return None
+    head.segments[index] = found
     return found
 
 

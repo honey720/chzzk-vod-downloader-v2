@@ -46,6 +46,7 @@ import dataclasses
 import os
 import shutil
 import time as tm
+from fractions import Fraction
 from collections import Counter
 from urllib.parse import urljoin, urlsplit
 
@@ -282,6 +283,10 @@ class M3U8Downloader(BaseDownloader):
         그것을 쓰고, 없는 것만 여기서 받는다. 프레임 정보를 읽으려고 받는 세그먼트는 임시
         폴더에 둔다 — 전송 단계가 다시 받지 않는다.
 
+        이어받기 모델에 해석된 객체(``fmp4_head``)가 없고 기록(``record``)만 있으면 기록으로
+        해석된 객체를 다시 만든다(``_head_from_record``, #812). 다시 만들지 못하면 지금처럼 이어받기
+        모델을 쓰지 않는다.
+
         Raises:
             ValueError: 구간과 산출물 경로의 수가 다른 경우
             Mp4Error: fMP4가 아니거나 초기화 세그먼트·세그먼트를 해석하지 못한 경우
@@ -298,10 +303,12 @@ class M3U8Downloader(BaseDownloader):
         self.cut_frames.clear()
         self.s.section_resume = None
         resume = content.section_resume
-        if resume is not None and (
-            resume.fmp4_head is None or not resume.fits(content.selections, content.selection_paths)
-        ):
+        if resume is not None and not resume.fits(content.selections, content.selection_paths):
             resume = None
+        if resume is not None and resume.fmp4_head is None:
+            # 기록에서 만든 이어받기 모델 — 해석된 객체를 기록의 임시 폴더로 다시 만든다 (#812)
+            head = self._head_from_record(resume)
+            resume = None if head is None else dataclasses.replace(resume, fmp4_head=head)
         if resume is not None:
             # 끝낸 구간의 파일이 지워졌거나 바뀌었으면 그 구간은 다시 만든다
             resume = resume.with_files_checked()
@@ -365,6 +372,34 @@ class M3U8Downloader(BaseDownloader):
             requires_postprocess=True,
             selections=tuple(content.selections),
         )
+
+    def _head_from_record(self, resume: SectionResume) -> Fmp4Head | None:
+        """이어받기 기록으로 ``Fmp4Head``를 다시 만든다. 쓸 수 없는 기록이면 None (#812).
+
+        기록에는 플레이리스트 객체 · 초기화 세그먼트 · 프레임 정보가 없다. 플레이리스트와 초기화
+        세그먼트를 다시 받고, 플레이리스트가 기록을 남긴 실행의 것과 같은지(세그먼트 수 · 총 길이,
+        ``playlist_fingerprint``) 비교한다. 같으면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록
+        (``stored``) · 프레임률을 기록의 것으로 둔다 — 프레임 정보는 계획할 때
+        ``segment_frames``가 받아 둔 파일에서 읽는다. 받아 둔 세그먼트도 쓰기 전에 다시 확인한다
+        (``_whole_stored_segments``).
+
+        Raises:
+            Mp4Error · TruncatedSegmentError · requests.RequestException: 플레이리스트나 초기화
+                세그먼트를 받지 못한 경우 — 처음부터 받을 때와 같은 실패다
+        """
+        record = resume.record
+        if record is None or record.temp_dir is None or record.playlist_fingerprint is None:
+            return None
+        head = fetch_fmp4_head(self.s.base_url, record.temp_dir)
+        fingerprint = record.playlist_fingerprint
+        if (len(head.playlist.segments), head.playlist.duration) != (
+            fingerprint.segments,
+            fingerprint.duration,
+        ):
+            return None  # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다
+        head.stored = set(record.stored)
+        head.frame_rate = None if record.frame_rate is None else Fraction(record.frame_rate)
+        return head
 
     def _whole_stored_segments(self, head: Fmp4Head, wanted: list[int]) -> dict[int, int]:
         """wanted 가운데 임시 폴더에 온전하게 받아 둔 세그먼트 — 인덱스 → 파일 크기.

@@ -149,7 +149,10 @@ def ts_segment_file_name(segment_count: int, index: int) -> str:
 
 
 def segment_streams(head: TsHead, playlist_url: str, index: int, key: bytes) -> TsStreams:
-    """index번째 세그먼트의 프레임 정보를 돌려준다 — 이미 읽었으면 그것을, 아니면 받아서 읽는다.
+    """index번째 세그먼트의 프레임 정보를 돌려준다 — 읽은 것 · 받아 둔 파일 · 받기 차례로 찾는다.
+
+    이미 읽었으면(``head.segments``) 그것을 쓴다. 아니면 받아 둔 복호화한 파일이 있을 때 그것을
+    읽는다(``stored_segment_streams``, #812). 그것도 아니면 받아서 읽는다.
 
     세그먼트를 전체 요청으로 받아 확인하고 복호화해(``open_ts_segment``) 읽는다.
     ``head.segment_dir``이 있으면 복호화한 본문을 그 폴더에 두고 ``head.stored``에 적는다 —
@@ -173,6 +176,8 @@ def segment_streams(head: TsHead, playlist_url: str, index: int, key: bytes) -> 
     """
     found = head.segments.get(index)
     if found is None:
+        found = stored_segment_streams(head, index)
+    if found is None:
         url = urljoin(playlist_url, head.playlist.segments[index])
         plain = fetch_ts_segment(url, key, segment_iv(head.playlist, index))
         found = parse_ts(plain)  # 해석하지 못하는 세그먼트는 파일로 두지 않는다
@@ -182,6 +187,29 @@ def segment_streams(head: TsHead, playlist_url: str, index: int, key: bytes) -> 
             _write_whole(os.path.join(head.segment_dir, name), plain)
             head.stored.add(index)
         head.segments[index] = found
+    return found
+
+
+def stored_segment_streams(head: TsHead, index: int) -> TsStreams | None:
+    """받아 둔 복호화한 세그먼트 파일에서 프레임 정보를 읽는다. 받아 둔 것이 없거나 온전하지 않으면 None.
+
+    ``head.stored``에 적혀 있고 ``head.segment_dir``에 그 파일이 있을 때만 읽는다 (#812). 받는
+    세그먼트에 하는 것과 같은 온전함 검사(``integrity.check_ts_segment``)를 먼저 한다. 검사나
+    해석을 통과하지 못하면 ``head.stored``에서 빼고 None — 부르는 쪽이 다시 받는다. 읽은 결과는
+    ``head.segments``에 넣는다. 복호화한 본문이라 키가 필요 없다.
+    """
+    if head.segment_dir is None or index not in head.stored:
+        return None
+    path = os.path.join(head.segment_dir, ts_segment_file_name(len(head.playlist.segments), index))
+    try:
+        with open(path, "rb") as body:
+            plain = body.read()
+        integrity.check_ts_segment(plain)
+        found = parse_ts(plain)
+    except (integrity.TruncatedSegmentError, TsError, OSError):
+        head.stored.discard(index)
+        return None
+    head.segments[index] = found
     return found
 
 

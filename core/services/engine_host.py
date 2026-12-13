@@ -1,0 +1,411 @@
+"""엔진 호스트 — 명령 줄을 읽어 ``DownloadService``를 부르고 서비스 콜백을 통지 줄로 바꾼다 (#812).
+
+엔진을 별도 프로세스로 나누는 단계의 엔진 쪽 입구다. 앱은 객체를 넘기지 않고 JSON 줄
+(``core/models/engine_wire.py``)만 주고받는다. 입출력은 주입받는다 — 줄 하나를 읽는 함수와 줄
+하나를 쓰는 함수. 같은 프로세스 전송(큐 둘)과 자식 프로세스 전송(표준 입출력, 다음 단계)이 같은
+호스트를 쓴다.
+
+차례 규칙:
+
+- 통지는 큐 하나에 넣고 쓰기 스레드 하나가 쓴다. 서비스 콜백은 여러 스레드(실행 · 관측 · 컷)에서
+  오지만 직접 쓰지 않는다 — 줄이 섞이거나 차례가 뒤집힌다. ``seq``는 그 건의 잠금 안에서 매기고
+  같은 잠금 안에서 큐에 넣는다. 그래서 쓰인 차례가 ``seq`` 차례다
+- 한 건 안의 차례: ``accepted`` → (``state`` · ``progress`` · ``merge_start``)* → ``finished`` 또는
+  ``failed`` 0 ~ 1번 → ``ended`` 1번. ``finished`` · ``failed``를 보낸 뒤의 ``state`` · ``progress`` ·
+  ``merge_start``는 보내지 않는다. ``ended``는 서비스 워커가 끝날 때(워커의 ``finally``) 한 번
+- 엔진의 상태 기계는 제출 직후 RUNNING으로 둔다. 앱 쪽 거울도 제출 전에 같은 전이를 한다 — 시작
+  때 ``state`` 통지가 생기지 않는다
+- 상태 명령(``pause`` · ``resume`` · ``stop``)은 답이 늘 하나 온다: 전이했으면 그 ``state`` 통지,
+  못 했으면(허용되지 않거나 이미 그 상태) ``rejected``와 지금 상태의 ``state`` 통지. 앱 쪽 거울은
+  그 ``state``로 바로잡는다
+- 실패해도 엔진의 상태 기계를 실패 상태로 옮기지 않는다. 실행 루프는 대기(WAITING)만 끝내라는
+  신호로 본다 — 앱이 ``stop``을 보내 대기로 돌린다(지금 뷰모델과 같은 길)
+
+JSON으로 보낼 수 없는 셋(구간을 정할 때 받은 moov · 다운로드 로거 · ``abandon``)은 같은 프로세스
+전송에서만 ``InProcessHandover``를 거쳐 옆으로 넘긴다.
+"""
+
+import logging
+import os
+import queue
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from core.media.mp4_index import Mp4Head, PendingMp4Head
+from core.models.content_spec import content_of
+from core.models.download_data import DownloadData
+from core.models.download_state import DownloadState
+from core.models.download_task import InvalidStateTransitionError
+from core.models.engine_wire import (
+    PROTOCOL,
+    AcceptedNotice,
+    EndedNotice,
+    FailedNotice,
+    FinishedNotice,
+    HelloCommand,
+    MergeStartNotice,
+    Notice,
+    PauseCommand,
+    ProgressNotice,
+    ReadyNotice,
+    RejectedNotice,
+    ResumeCommand,
+    ResumeRecord,
+    ShutdownCommand,
+    StateNotice,
+    StopCommand,
+    SubmitCommand,
+    SuspendCommand,
+    WireError,
+    decode,
+    encode,
+)
+from core.models.events import DownloadCounters, ProgressEvent
+from core.models.section_resume import SectionResume
+from core.services.download_service import DownloadHandle, DownloadService
+from core.services.failure_keys import failure_message_key
+
+logger = logging.getLogger(__name__)
+
+# 진행 통지의 속도는 바이트/초로 싣는다. 엔진의 ProgressEvent.speed는 MB/s다 — 2의 거듭제곱이라
+# 곱하고 나눠도 값이 그대로 돌아온다
+BYTES_PER_MB = 1024 * 1024
+
+JobKey = tuple[str, int]  # (job, attempt) — 다운로드 한 건의 한 시도
+
+
+@dataclass
+class _Handed:
+    """같은 프로세스 전송에서 한 시도에 옆으로 넘긴 것."""
+
+    mp4_head: Mp4Head | None = None  # 구간을 정할 때 받은 moov(해석한 것)
+    mp4_pending: PendingMp4Head | None = None  # 구간을 정할 때 받은 moov(해석 전)
+    task_logger: object | None = None  # 앱이 만든 다운로드 로거(DownloadLogger 호환)
+    abandon: Callable[[], None] | None = None  # 갇힌 워커의 슬롯을 회수하는 함수 — 호스트가 채운다
+
+
+class InProcessHandover:
+    """같은 프로세스 전송에서 JSON 밖으로 넘기는 것을 ``(job, attempt)`` 열쇠로 붙여 둔다 (#812).
+
+    **P3b · P4가 걷어 낼 자리다.** 메시지 꼴에는 아직 이 셋을 실을 자리가 없다.
+
+    - moov: 구간을 정할 때 받은 moov를 엔진이 다시 받지 않게 넘긴다. P4가 moov 파일(``submit.moov``)로
+      바꾼다
+    - 다운로드 로거: 앱이 시작 정보를 적은 같은 로그 파일에 엔진이 이어 쓰게 넘긴다. P3b가 엔진
+      프로세스 쪽 로거(``submit.log_info``)로 바꾼다
+    - ``abandon``: 파일 I/O에 갇힌 워커의 슬롯을 회수한다(#137). P3b는 엔진 프로세스를 끝낸다
+
+    앱 대리가 ``hand``로 붙이고 호스트가 ``take``로 떼어 간다. 자식 프로세스 전송에는 이 객체가 없다.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[JobKey, _Handed] = {}
+
+    def hand(
+        self,
+        key: JobKey,
+        *,
+        mp4_head: Mp4Head | None,
+        mp4_pending: PendingMp4Head | None,
+        task_logger: object | None,
+    ) -> None:
+        """제출 명령을 보내기 전에 그 시도에 넘길 것을 붙인다."""
+        with self._lock:
+            self._items[key] = _Handed(mp4_head, mp4_pending, task_logger)
+
+    def take(self, key: JobKey) -> _Handed:
+        """호스트가 제출 명령을 받을 때 붙은 것을 떼어 간다. 없으면 빈 것이다.
+
+        moov는 떼어 낸다 — 이 객체가 색인(긴 영상은 수백 MB)을 엔진보다 오래 들지 않게.
+        """
+        with self._lock:
+            handed = self._items.setdefault(key, _Handed())
+            taken = _Handed(handed.mp4_head, handed.mp4_pending, handed.task_logger)
+            handed.mp4_head = handed.mp4_pending = handed.task_logger = None
+            return taken
+
+    def set_abandon(self, key: JobKey, abandon: Callable[[], None]) -> None:
+        """호스트가 그 시도의 슬롯 회수 함수를 붙인다."""
+        with self._lock:
+            self._items.setdefault(key, _Handed()).abandon = abandon
+
+    def abandon(self, key: JobKey) -> None:
+        """앱 대리가 그 시도의 슬롯을 회수한다. 이미 끝나 떼어 냈으면 아무 일도 없다."""
+        with self._lock:
+            handed = self._items.get(key)
+            abandon = None if handed is None else handed.abandon
+        if abandon is not None:
+            abandon()
+
+    def forget(self, key: JobKey) -> None:
+        """그 시도가 끝났다 — 붙은 것을 모두 놓는다."""
+        with self._lock:
+            self._items.pop(key, None)
+
+
+@dataclass
+class _Job:
+    """호스트가 도는 한 시도에 대해 드는 것."""
+
+    key: JobKey
+    data: DownloadData | None
+    handle: DownloadHandle | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)  # seq 매기기 · 큐 넣기 잠금
+    seq: int = 0  # 마지막으로 매긴 seq
+    ended_by: str | None = None  # 보낸 끝 통지 — "finished" · "failed". 보내기 전에는 None
+    # 제출 명령 처리가 끝났다(핸들을 받았거나 제출이 실패했다). 워커가 핸들을 받기 전에 끝나도
+    # ended는 이것을 기다린 뒤 보낸다 — 잠금이 아니라 신호라 제출하는 스레드를 막지 않는다
+    submitted: threading.Event = field(default_factory=threading.Event)
+
+
+class EngineHost:
+    """명령 줄을 읽어 서비스를 부르고, 서비스 콜백을 통지 줄로 써 내는 엔진 쪽 명령 루프.
+
+    ``start()``가 명령 읽기 스레드와 쓰기 스레드를 띄운다. 명령 읽기 함수가 None을 돌려주거나
+    ``shutdown`` 명령이 오면 도는 일을 모두 중지하고 명령 읽기를 그만둔다.
+    """
+
+    def __init__(
+        self,
+        service: DownloadService,
+        *,
+        read_command: Callable[[], str | None],
+        write_line: Callable[[str], object],
+        handover: InProcessHandover | None = None,
+    ) -> None:
+        """호스트를 만든다.
+
+        Args:
+            service: 다운로드를 실제로 돌리는 서비스
+            read_command: 명령 줄 하나를 읽는 함수. 막혀 기다리다 줄을 돌려준다. None이면 끝이다
+            write_line: 통지 줄 하나를 쓰는 함수. 쓰기 스레드 하나만 부른다
+            handover: 같은 프로세스 전송에서 옆으로 넘긴 것. 자식 프로세스 전송이면 None
+        """
+        self._service = service
+        self._read_command = read_command
+        self._write_line = write_line
+        self._handover = handover
+        self._jobs: dict[JobKey, _Job] = {}
+        self._jobs_lock = threading.Lock()
+        self._out: queue.Queue[str] = queue.Queue()
+
+    def start(self) -> None:
+        """명령 읽기 스레드와 쓰기 스레드를 띄운다. 한 번만 부른다."""
+        threading.Thread(target=self._write_loop, name="EngineHost-writer", daemon=True).start()
+        threading.Thread(target=self._command_loop, name="EngineHost-commands", daemon=True).start()
+
+    # ============ 쓰기 ============
+
+    def _write_loop(self) -> None:
+        """큐의 줄을 넣은 차례대로 쓴다 — 통지를 쓰는 유일한 스레드."""
+        while True:
+            line = self._out.get()
+            try:
+                self._write_line(line)
+            except Exception:
+                logger.exception("통지 줄을 쓰지 못해 쓰기를 그만둔다")
+                return
+
+    def _put(self, notice: Notice) -> None:
+        """통지를 줄로 바꿔 쓰기 큐에 넣는다."""
+        self._out.put(encode(notice))
+
+    def _emit(self, job: _Job, build: Callable[[int], Notice], *, ends: str | None = None) -> None:
+        """그 건의 다음 seq로 통지를 만들어 큐에 넣는다. 끝 통지를 보냈으면 진행 통지는 버린다.
+
+        Args:
+            build: seq를 받아 통지를 만드는 함수
+            ends: 이 통지가 끝 통지면 그 종류("finished" · "failed"). ``ended``는 "ended"
+        """
+        with job.lock:
+            if job.ended_by is not None and ends is None:
+                return  # 끝 통지 뒤의 state · progress · merge_start는 보내지 않는다
+            job.seq += 1
+            self._put(build(job.seq))
+            if ends in ("finished", "failed"):
+                job.ended_by = ends
+
+    # ============ 명령 ============
+
+    def _command_loop(self) -> None:
+        """명령 줄을 읽어 처리한다. 끝이면 도는 일을 모두 중지한다."""
+        while True:
+            line = self._read_command()
+            if line is None:
+                break
+            try:
+                command = decode(line)
+            except WireError:
+                logger.exception("명령 줄을 읽지 못했다 — 버린다")
+                continue
+            if isinstance(command, ShutdownCommand):
+                break
+            try:
+                self._dispatch(command)
+            except Exception:
+                logger.exception("명령을 처리하지 못했다: %s", type(command).__name__)
+        with self._jobs_lock:
+            running = list(self._jobs.values())
+        for job in running:
+            if job.handle is not None:
+                self._try(job.handle.stop)
+
+    def _dispatch(self, command) -> None:
+        """명령 하나를 처리한다."""
+        if isinstance(command, HelloCommand):
+            self._put(ReadyNotice(protocol=PROTOCOL, pid=os.getpid()))
+        elif isinstance(command, SubmitCommand):
+            self._submit(command)
+        elif isinstance(command, (PauseCommand, ResumeCommand, StopCommand, SuspendCommand)):
+            self._transition(command)
+        else:
+            logger.warning("엔진이 받지 않는 명령: %s", type(command).__name__)
+
+    def _submit(self, command: SubmitCommand) -> None:
+        """다운로드 한 건을 서비스에 제출한다 — 상태 기계를 RUNNING에 두고 ``accepted``부터 알린다."""
+        key = (command.job, command.attempt)
+        content = content_of(command.content, command.job)
+        handed = self._handover.take(key) if self._handover is not None else _Handed()
+        content.mp4_head, content.mp4_pending = handed.mp4_head, handed.mp4_pending
+        if command.resume is not None:
+            content.section_resume = SectionResume.from_record(command.resume)
+        data = DownloadData.from_content(content)
+        data.model.start()  # 앱 쪽 거울이 제출 전에 한 전이와 같다 — 통지하지 않는다
+        job = _Job(key, data)
+        with self._jobs_lock:
+            self._jobs[key] = job
+        with job.lock:
+            self._put(
+                AcceptedNotice(
+                    job=key[0], attempt=key[1], section_paths=tuple(content.selection_paths)
+                )
+            )
+        try:
+            job.handle = self._service.submit(
+                content,
+                data=data,
+                task_logger=handed.task_logger,
+                on_state_change=lambda state: self._emit(job, self._state_notice(key, state)),
+                on_progress=lambda event: self._emit(job, self._progress_notice(key, event)),
+                on_merge_start=lambda: self._emit(
+                    job, lambda seq: MergeStartNotice(job=key[0], attempt=key[1], seq=seq)
+                ),
+                on_finished_counters=lambda counters: self._emit(
+                    job, self._finished_notice(key, counters, data), ends="finished"
+                ),
+                on_failed_record=lambda failure, counters, record: self._emit(
+                    job, self._failed_notice(key, failure, counters, record), ends="failed"
+                ),
+                on_done=lambda: self._end(job),
+            )
+        except Exception as e:
+            # 지원하지 않는 컨텐츠 등 — 서비스가 받지 않았다. 실패로 알리고 끝낸다
+            logger.exception("다운로드를 제출하지 못했다")
+            self._emit(
+                job,
+                self._failed_notice(key, failure_message_key(e), data.counters(), None),
+                ends="failed",
+            )
+            job.submitted.set()
+            self._end(job)
+            return
+        if self._handover is not None:
+            handle = job.handle
+            self._handover.set_abandon(key, lambda: self._service.abandon(handle))
+        job.submitted.set()
+
+    def _transition(self, command) -> None:
+        """상태 명령을 엔진의 상태 기계에 건다. 못 걸면 ``rejected``와 지금 상태를 알린다."""
+        key = (command.job, command.attempt)
+        with self._jobs_lock:
+            job = self._jobs.get(key)
+        if job is None or job.handle is None:
+            logger.debug("끝난 시도의 명령은 버린다: %s %s", command.T, key)
+            return
+        handle = job.handle
+        moves = {"pause": handle.pause, "resume": handle.resume, "stop": handle.stop}
+        move = moves.get(command.T)
+        changed = move is not None and self._try(move)
+        if changed:
+            return  # 전이 콜백이 state 통지를 보냈다
+        state = handle.state
+        with job.lock:
+            self._put(RejectedNotice(job=key[0], attempt=key[1], command=command.T, state=state))
+        self._emit(job, self._state_notice(key, state))
+
+    @staticmethod
+    def _try(move: Callable[[], bool]) -> bool:
+        """전이를 걸어 바뀌었는지 돌려준다. 허용되지 않는 전이는 바뀌지 않은 것이다."""
+        try:
+            return bool(move())
+        except InvalidStateTransitionError:
+            return False
+
+    # ============ 끝 ============
+
+    def _end(self, job: _Job) -> None:
+        """``ended``를 보내고 그 시도를 놓는다. 서비스 워커가 끝날 때 워커 스레드에서 부른다."""
+        job.submitted.wait()
+        handle = job.handle
+        if job.ended_by is not None:
+            how = job.ended_by
+        elif handle is None or handle.engine is None:
+            how = "skipped"  # 시작하기 전에 중지했다
+        else:
+            how = "stopped"
+        key = job.key
+        self._emit(
+            job, lambda seq: EndedNotice(job=key[0], attempt=key[1], seq=seq, how=how), ends="ended"
+        )
+        with self._jobs_lock:
+            self._jobs.pop(key, None)
+        if self._handover is not None:
+            self._handover.forget(key)
+        if job.data is not None:
+            # 넘겨받은 해석된 객체를 놓는다 — 엔진 객체는 실패의 traceback 등으로 순환 수집기가 돌
+            # 때까지 남을 수 있다. 예전에는 뷰모델이 엔진과 같은 Content의 이 칸을 비웠다(#309)
+            content = job.data.content
+            content.mp4_head = content.mp4_pending = None
+            content.fmp4_head = content.ts_head = content.section_resume = None
+        # 콜백이 이 객체를 든다 — 이 객체가 핸들 · 공유 데이터를 놓아야 순환 없이 풀린다
+        job.handle = None
+        job.data = None
+
+    # ============ 통지 만들기 ============
+
+    @staticmethod
+    def _state_notice(key: JobKey, state: DownloadState) -> Callable[[int], Notice]:
+        return lambda seq: StateNotice(job=key[0], attempt=key[1], seq=seq, state=state)
+
+    @staticmethod
+    def _progress_notice(key: JobKey, event: ProgressEvent) -> Callable[[int], Notice]:
+        speed = None if event.speed is None else float(event.speed) * BYTES_PER_MB
+        return lambda seq: ProgressNotice(
+            job=key[0],
+            attempt=key[1],
+            seq=seq,
+            downloaded=event.downloaded_size,
+            total=event.total_size,
+            speed=speed,
+            active=event.active_threads,
+            counters=event.counters or DownloadCounters(),
+        )
+
+    @staticmethod
+    def _finished_notice(
+        key: JobKey, counters: DownloadCounters, data: DownloadData
+    ) -> Callable[[int], Notice]:
+        elapsed = float(data.end_time - data.start_time)
+        return lambda seq: FinishedNotice(
+            job=key[0], attempt=key[1], seq=seq, counters=counters, elapsed=elapsed
+        )
+
+    @staticmethod
+    def _failed_notice(
+        key: JobKey, failure: str | None, counters: DownloadCounters, record: ResumeRecord | None
+    ) -> Callable[[int], Notice]:
+        return lambda seq: FailedNotice(
+            job=key[0], attempt=key[1], seq=seq, key=failure, counters=counters, record=record
+        )

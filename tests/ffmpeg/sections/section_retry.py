@@ -5,10 +5,15 @@
 만들어졌는지를 수정 시각과 내용으로 가린다.
 """
 
+import dataclasses
+import json
 import os
 from collections.abc import Callable, Collection
 from typing import Any
 
+from core.models.content_spec import stream_spec
+from core.models.engine_wire import ResumeRecord
+from core.models.section_resume import SectionResume
 from core.sections.cut import CutFrames, CutResult
 from core.utils.paths import release_output_paths, reserve_section_output_paths
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure
@@ -68,6 +73,43 @@ def hand_over(failed, again, check_files: bool = True) -> Any:
     again.paths = reserve_section_output_paths(resume.paths, resume.done)
     again.data.content.selection_paths = again.paths
     return again
+
+
+def through_record(failed, **changes: Any) -> SectionResume:
+    """실패한 실행이 남긴 것을 기록 → JSON 줄 → 기록 → ``SectionResume.from_record``로 지나게 한다 (#812).
+
+    엔진 프로세스와 카드 사이를 지나는 길과 같다 — 해석된 객체는 지나가지 않는다. changes는 JSON을
+    지난 기록에서 바꿀 필드다(다른 플레이리스트의 기록 등을 만들 때).
+    """
+    content = failed.data.content
+    record = failed.data.section_resume.to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-13T00:00:00+00:00",
+    )
+    record = ResumeRecord.from_wire(json.loads(json.dumps(record.to_wire())))
+    return SectionResume.from_record(dataclasses.replace(record, **changes))
+
+
+def hand_over_record(failed, again, **changes: Any) -> Any:
+    """``hand_over``와 같되 남긴 것을 이어받기 기록으로 넘긴다(``through_record``) (#812)."""
+    resume = through_record(failed, **changes).with_files_checked()
+    release_output_paths(again.paths)
+    again.data.content.section_resume = resume
+    again.paths = reserve_section_output_paths(resume.paths, resume.done)
+    again.data.content.selection_paths = again.paths
+    return again
+
+
+def contents(paths: Collection[str]) -> dict[str, bytes]:
+    """파일 이름 → 내용. 폴더가 다른 두 실행의 산출물을 비교하는 데 쓴다."""
+    taken = {}
+    for path in paths:
+        with open(path, "rb") as f:
+            taken[os.path.basename(path)] = f.read()
+    return taken
 
 
 def snapshot(paths: Collection[str]) -> dict[str, tuple[int, bytes]]:

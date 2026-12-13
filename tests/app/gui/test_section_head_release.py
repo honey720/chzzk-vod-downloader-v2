@@ -389,10 +389,11 @@ def test_index_is_freed_after_the_download_fails(qtbot, window, monkeypatch, bui
 def test_index_is_kept_only_by_the_retry_record_after_a_partial_failure(
     qtbot, window, monkeypatch, built
 ) -> None:
-    """컷이 실패해 이어받기 기록이 남으면 색인은 그 기록만 쥐고, 기록을 지우면 풀려야 한다.
+    """컷이 실패해 이어받기 기록이 남아도 색인은 풀려 있어야 하고, 기록을 지운 뒤에도 풀려 있어야 한다.
 
     ffmpeg 실행이 모두 실패하게 함 → 구간을 확인해 전역 다운로드 → 실패(기록 남음)
-    -> 기록이 있는 동안 색인이 살아 있다, 기록을 지운 뒤 약한 참조 == None
+    -> 기록이 있는 동안 색인의 약한 참조 == None, 기록을 지운 뒤 약한 참조 == None
+    (기록은 JSON 기록에서 만든 것이라 색인을 쥐지 않는다 — #812)
     """
     win, item = window
     _give_section(qtbot, win, item)
@@ -407,7 +408,7 @@ def test_index_is_kept_only_by_the_retry_record_after_a_partial_failure(
 
     assert item.section_retry is not None, "전제: 이어받기 기록이 남았다"
     assert len(built) == 1
-    assert built[0]() is not None, "전제: 재시도가 쓸 색인은 기록이 쥐고 있다"
+    assert built[0]() is None, "전제: 기록이 있어도 색인은 풀려 있다"
 
     item.section_retry = None
 

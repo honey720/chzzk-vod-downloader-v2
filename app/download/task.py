@@ -4,6 +4,11 @@
 start/pause/resume/stop/finish/isRunning)를 그대로 유지하면서, 상태 보유·전이는
 core의 DownloadTaskModel에 위임한다. Qt 계층과의 연결(ContentItem 상태 반영,
 다운로드 로깅)은 이 어댑터에 남는다.
+
+엔진 대리(``app/download/engine_client.py``)로 받을 때 이 어댑터의 모델은 엔진 상태 기계의
+거울이다 (#812). 버튼을 누르면 거울을 바로 바꿔 그 결과로 답하고, 바뀌었으면 엔진에 명령을
+보낸다(``attach``로 받은 핸들에 ``send_command``가 있을 때). 엔진이 그 전이를 거절하면 뒤따르는
+상태 통지가 거울을 바로잡는다 — 화면은 엔진의 답을 기다리지 않는다.
 """
 
 import threading
@@ -47,6 +52,18 @@ class DownloadTask:
         # DownloadThread 어댑터가 생성 시 채우고, MonitorThread 어댑터가
         # 진행 콜백을 연결할 때 읽는다 (manager의 생성 순서가 이를 보장한다)
         self.engine = None
+        # 상태 명령을 보낼 엔진 대리의 핸들 (#812). 없거나 send_command가 없으면(서비스 대역 ·
+        # 서비스 핸들) 명령을 보내지 않는다 — 그때 이 모델은 엔진과 같은 객체다
+        self._send = None
+
+    def attach(self, handle: object) -> None:
+        """제출한 핸들을 붙인다. 핸들에 ``send_command``가 있으면 전이마다 엔진에 명령을 보낸다 (#812)."""
+        self._send = getattr(handle, "send_command", None)
+
+    def _command(self, name: str) -> None:
+        """엔진 대리에 상태 명령을 보낸다. 붙은 대리가 없으면 아무것도 하지 않는다."""
+        if self._send is not None:
+            self._send(name)
 
     @property
     def state(self) -> DownloadState:
@@ -84,6 +101,7 @@ class DownloadTask:
         changed = self._try_transition("pause")
         if changed:
             self.logger.info("Download paused")
+            self._command("pause")
         return changed
 
     def resume(self) -> bool:
@@ -95,11 +113,18 @@ class DownloadTask:
         changed = self._try_transition("resume")
         if changed:
             self.logger.info("Download resumed")
+            self._command("resume")
         return changed
 
     def stop(self) -> None:
-        """다운로드 취소(대기 상태로 복귀)."""
+        """다운로드 취소(대기 상태로 복귀).
+
+        엔진 대리에는 거울이 바뀌지 않았어도 늘 중지 명령을 보낸다 — 실패한 엔진의 실행 루프는
+        대기(WAITING)만 끝내라는 신호로 보고, 거울은 답이 오기 전의 명령만큼 엔진과 어긋나 있을 수
+        있다. 엔진이 이미 대기면 거절로 끝난다.
+        """
         self._try_transition("stop")
+        self._command("stop")
 
     def finish(self) -> None:
         """다운로드 완료 처리."""

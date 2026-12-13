@@ -55,6 +55,8 @@ from pathlib import Path
 
 import pytest
 
+from core.models.engine_wire import PlaylistFingerprint
+
 import core.sections.hls_fmp4 as hls_fmp4_module
 import core.engine.base as base_module
 import core.sources.m3u8_downloader as m3u8_module
@@ -93,7 +95,14 @@ from core.sections.selections import (
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure
 from tests.support.range_host import RangeHost
 from tests.ffmpeg.reference_cut import hybrid_cut
-from tests.ffmpeg.sections.section_retry import OUTPUT_ARG, CutCalls, hand_over, snapshot
+from tests.ffmpeg.sections.section_retry import (
+    OUTPUT_ARG,
+    CutCalls,
+    contents,
+    hand_over,
+    hand_over_record,
+    snapshot,
+)
 from tests.support.undeletable import Undeletable
 from typing import IO, Never, Self
 
@@ -1286,6 +1295,103 @@ def test_retry_cuts_only_the_failed_section_from_the_kept_segments_without_reque
         data.sections_failed,
         data.sections_resumed,
     ) == (3, 3, 0, 2)
+
+
+def _retry_once(host, folder, selections, monkeypatch, *, via_record: bool) -> tuple:
+    """둘째 구간의 컷만 실패한 실행을 이어받는다 — 넘기는 길만 고른다. (이어받은 실행, 컷 이름) 차례."""
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)  # 첫 호출이 둘째 구간이다
+    failed = _Run(host, folder, selections).start()
+    assert len(failed.failures) == 1
+    cuts.restart()
+    give = hand_over_record if via_record else hand_over
+    return give(failed, _Run(host, folder, selections)).start(), cuts.outputs
+
+
+def test_retry_from_a_record_makes_the_same_bytes_as_the_retry_from_the_object(
+    host, sources, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행의 구간 파일은 객체로 넘겨 이어받은 실행의 것과 바이트가 같아야 한다.
+
+    plain, 구간 셋, 둘째 컷만 실패한 실행을 폴더 둘에서 따로 돌림 → 한쪽은 남긴 것을 객체 그대로,
+    다른 쪽은 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 두 이어받은 실행 모두 완료 1회 · 실패 0건, 구간 파일 셋의 이름 · 내용이 같다
+    """
+    selections = _three(sources["plain"])
+    by_object, _ = _retry_once(host, tmp_path / "a", selections, monkeypatch, via_record=False)
+    by_record, _ = _retry_once(host, tmp_path / "b", selections, monkeypatch, via_record=True)
+
+    assert (by_object.finished, by_object.failures) == (1, [])
+    assert (by_record.finished, by_record.failures) == (1, [])
+    assert contents(by_record.paths) == contents(by_object.paths)
+
+
+def test_retry_from_a_record_cuts_only_the_failed_section_and_reads_the_kept_segments(
+    host, sources, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행은 둘째만 잘라야 하고 기록에 적힌 세그먼트를 요청하지 않아야 한다.
+
+    plain, 구간 셋, 둘째 컷만 실패 → 남긴 것을 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 컷 호출 1회(`_2`), 완료 1회, 이어받은 실행 동안 media.m3u8 · init.mp4 요청 한 번씩,
+       기록의 stored에 든 세그먼트 요청 0건, `_1` · `_3`의 수정 시각 · 내용이 그대로,
+       구간 상태 == (전체 3, 완료 3, 실패 0, 이어받음 2)
+    """
+    selections = _three(sources["plain"])
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+    failed = _Run(host, folder, selections).start()
+    kept = snapshot([failed.paths[0], failed.paths[2]])
+    head = failed.data.section_resume.fmp4_head
+    stored = {f"plain/{head.playlist.segments[index]}" for index in head.stored}
+    requests_before = len(host.requests)
+    cuts.restart()
+
+    again = hand_over_record(failed, _Run(host, folder, selections)).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert cuts.outputs == [THREE_FILES[1]]
+    asked = [name for _method, name, _header in host.requests[requests_before:]]
+    assert (asked.count("plain/media.m3u8"), asked.count("plain/init.mp4")) == (1, 1)
+    assert stored, "전제: 기록에 받아 둔 세그먼트가 있다"
+    assert stored.isdisjoint(asked)
+    assert snapshot(kept) == kept
+    data = again.data
+    assert (
+        data.sections_total,
+        data.sections_done,
+        data.sections_failed,
+        data.sections_resumed,
+    ) == (3, 3, 0, 2)
+
+
+def test_record_of_another_playlist_is_not_used(host, sources, tmp_path, monkeypatch) -> None:
+    """기록의 플레이리스트 확인 값이 다시 받은 플레이리스트와 다르면 기록을 버리고 모든 구간을 만들어야 한다.
+
+    plain, 구간 셋, 둘째 컷만 실패 → 기록의 세그먼트 수를 하나 늘려 넘겨 이어받음 (#812)
+    -> 컷 호출 3회(구간 셋 모두), 완료 1회, 구간 상태의 이어받음 == 0
+    """
+    selections = _three(sources["plain"])
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+    failed = _Run(host, folder, selections).start()
+    fingerprint = failed.data.section_resume.fmp4_head.playlist
+    other = PlaylistFingerprint(
+        segments=len(fingerprint.segments) + 1, duration=fingerprint.duration
+    )
+    cuts.restart()
+
+    again = hand_over_record(
+        failed, _Run(host, folder, selections), playlist_fingerprint=other
+    ).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert sorted(cuts.outputs) == THREE_FILES
+    assert again.data.sections_resumed == 0
 
 
 @pytest.mark.parametrize("undeletable", [False, True], ids=["지울 수 있음", "지울 수 없음"])

@@ -14,7 +14,9 @@ def engine_side(content, kwargs: dict) -> dict:
 
     뷰모델이 넘긴 콜백은 핸들에 그대로 건다. 돌려준 사본의 ``on_progress`` · ``on_finished`` ·
     ``on_failed``(예외를 받는다) · ``on_merge_start``는 그 핸들의 중계라, 진행에는 그 순간의
-    공유 데이터가 값 묶음으로, 실패에는 예외에서 고른 안내 키가 실린다. 나머지 인자는 그대로다.
+    공유 데이터가 값 묶음으로, 실패에는 예외에서 고른 안내 키가 실린다. 기록 콜백
+    (``on_failed_record``)을 넘겼으면 실패에 공유 데이터의 ``section_resume``을 바꾼 이어받기 기록도
+    실린다(#812). 나머지 인자는 그대로다.
     """
     handle = DownloadHandle(
         content,
@@ -26,6 +28,7 @@ def engine_side(content, kwargs: dict) -> dict:
         on_merge_start=kwargs.get("on_merge_start"),
         on_failed_key=kwargs.get("on_failed_key"),
         on_finished_counters=kwargs.get("on_finished_counters"),
+        on_failed_record=kwargs.get("on_failed_record"),
     )
     return {
         "content": content,

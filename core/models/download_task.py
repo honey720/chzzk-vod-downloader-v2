@@ -151,6 +151,21 @@ class DownloadTaskModel:
             self.pause_event.set()
         return changed
 
+    def adopt(self, state: DownloadState) -> bool:
+        """다른 쪽이 알린 상태를 전이 규칙을 보지 않고 그대로 받는다. 바뀌었으면 True (#812).
+
+        앱 쪽 상태 거울 전용이다 — 엔진의 상태 기계가 정본이고, 이 모델은 엔진이 통지로 알린
+        상태를 옮겨 적기만 한다. 전이 규칙은 엔진이 이미 지켰다. 일시정지 대기 · 시간 기록은
+        건드리지 않는다(거울에서는 아무도 기다리지 않는다). 콜백은 락 밖에서 부른다.
+        """
+        with self._lock:
+            if self._state is state:
+                return False
+            self._state = state
+        if self._on_state_change is not None:
+            self._on_state_change(state)
+        return True
+
     def _close_pause(self) -> None:
         """지금의 일시정지가 끝났다 — 그 길이를 합에 더한다. 일시정지 중이 아니면 아무것도 하지 않는다."""
         with self._lock:

@@ -20,6 +20,10 @@ viewmodel(이 클래스)이 mainWindow의 릴레이 슬롯 6개를 흡수했다.
 - 엔진 공유 데이터(DownloadData)의 카운터는 직접 읽지 않는다(#484) — 서비스 핸들이 진행 ·
   실패 통지에 싣는 값 묶음(DownloadCounters)만 읽는다. 실패도 예외 객체가 아니라 엔진 쪽이
   고른 안내 키로 받는다.
+- 제품은 엔진 대리(app/download/engine_client.py)로 받는다(#812). 제출한 공유 데이터를 들지
+  않고 제출한 컨텐츠 꼴(ContentSpec)만 든다. 이어받기 기록은 실패 통지에 실린 JSON 기록
+  (ResumeRecord)으로 받아 카드에 SectionResume.from_record로 든다. 상태 기계는 거울이다
+  (app/download/task.py).
 - 완료·실패의 후처리(상태 정리, 참조 정리)는 내부 Signal을 거쳐 메인
   스레드 슬롯에서 수행한다.
 
@@ -47,11 +51,13 @@ from app.viewmodels.footer_monitor import TransferReading, transfer_reading
 from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name
 from app.viewmodels.section_edit import take_section_head, watch_section_head
 from app.viewmodels.staged_progress import StagedProgress
+from core.models.content_spec import spec_of
+from core.models.engine_wire import ContentSpec, ResumeRecord
 from core.models.events import DownloadCounters, ProgressEvent
 from core.services.download_service import DownloadService
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
-from core.media.mp4_index import PendingMp4Head
+from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.models.section_resume import SectionResume
 from core.services.failure_keys import failure_message_key as _failure_message_key
 from core.utils.paths import (
@@ -60,6 +66,7 @@ from core.utils.paths import (
     reserve_section_output_paths,
 )
 from core.sections.timecode import frame_index
+from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.download.task import DownloadTask
@@ -118,9 +125,10 @@ class DownloadViewModel(QObject):
     # 셋 다 시도 번호(start()마다 하나씩 오른다)를 싣는다 — 지금 시도의 것만 카드에 닿는다 (#410)
     # 진행 · 실패는 엔진이 실은 값 묶음(DownloadCounters)을, 실패는 안내 키(str | None)를 싣는다 (#484)
     # 진행은 끝에 하단바 모니터링 값(TransferReading)을 싣는다 (#504)
+    # 실패는 끝에 이어받기 기록(ResumeRecord | None)을 싣는다 (#812)
     _engineProgress = Signal(int, str, str, str, float, object, object, object)
     _engineFinished = Signal(int, object)
-    _engineFailed = Signal(int, object, object)
+    _engineFailed = Signal(int, object, object, object)
     # 내부 전용: 병합 시작 · 상태 전이 — 아이템은 메인 스레드에서만 적는다 (#484)
     _engineMerge = Signal(int)
     _engineState = Signal(int, object, object)
@@ -128,24 +136,23 @@ class DownloadViewModel(QObject):
     # start()가 돌아간 뒤에 끝낸다(끝내는 통지가 다음 카드의 start()를 부른다)
     _nothingToReceive = Signal(object)
 
-    def __init__(self, content, service: DownloadService | None = None, parent=None) -> None:
+    def __init__(
+        self, content, service: DownloadService | EngineClient | None = None, parent=None
+    ) -> None:
         """content: 다운로드 이벤트를 반영할 상대 — update_progress/pause/resume/
         stop/finish/fail을 가진 객체(ContentManager 바인더)를 받는다.
-        service: DownloadService 주입 이음새(테스트 대역용). None이면 제품과
-        같이 resolver를 끼운 실제 서비스를 만든다."""
+        service: DownloadService와 같은 꼴의 주입 이음새(테스트 대역용). None이면 제품과
+        같이 resolver를 끼운 실제 서비스를 엔진 대리(같은 프로세스 큐 전송, #812)로 감싼다."""
         super().__init__(parent)
-        self._service = service or DownloadService(
-            base_url_resolver=resolve_m3u8_base_url,
-            key_resolver=resolve_aes_key,
-            # 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309)
-            user_interacting=user_interacting,
-        )
+        self._service = service or EngineClient(_engine_service())
         self.handle = None
         self.task: DownloadTask | None = None
         self.item: ContentItem | None = None
-        # 실행 중인 다운로드의 엔진 공유 데이터 — 제출할 content를 들고, 이어받기 기록을 받는다.
-        # 카운터는 여기서 읽지 않는다 (#484)
-        self._data: DownloadData | None = None
+        # 실행 중인 다운로드에 제출한 컨텐츠 — 엔진이 읽는 값만이다 (#812). 엔진 공유 데이터는
+        # 들지 않는다 — 카운터는 통지의 값 묶음으로, 이어받기 기록은 실패 통지로 받는다
+        self._spec: ContentSpec | None = None
+        # 실행 중인 다운로드에 옆으로 넘긴 moov (#309) — 다운로드가 끝나면 놓는다(_dropHead)
+        self._moov: Mp4Head | PendingMp4Head | None = None
         # 지금 시도의 마지막 값 묶음 — 엔진이 진행 · 실패 통지에 실어 보낸 카운터 (#484)
         self._counters: DownloadCounters | None = None
         # 지금 시도의 마지막 하단바 값 — 진행 통지에서 뜬 속도 · 연결 수 · 남은 바이트 (#504)
@@ -250,7 +257,8 @@ class DownloadViewModel(QObject):
                 # 엔진에 넘기지 않고 실패로 끝낸다
                 release_output_paths(paths)
                 item.sections_failed = self._excluded
-                self._data = None
+                self._spec = None
+                self._moov = None
                 self._nothingToReceive.emit(item)
                 return
             data.content.selections = received
@@ -266,7 +274,10 @@ class DownloadViewModel(QObject):
                 data.content.mp4_pending = moov
             else:
                 data.content.mp4_head = moov
-        self._data = data
+            self._moov = moov
+        else:
+            self._moov = None
+        self._spec = spec_of(data.content)
         self._counters = None
         self._reading = None
         item.transfer_bytes = None
@@ -299,8 +310,10 @@ class DownloadViewModel(QObject):
             on_progress=self._make_progress_relay(data, item, attempt),
             on_finished_counters=partial(self._engineFinished.emit, attempt),
             on_failed_key=partial(self._relay_failed, attempt),
+            on_failed_record=partial(self._relay_failed_record, attempt),
             on_merge_start=partial(self._engineMerge.emit, attempt),
         )
+        self.task.attach(self.handle)  # 엔진 대리면 버튼의 전이를 명령으로 보낸다 (#812)
         self._beginWork()
 
     def prepareRetry(self, item: ContentItem) -> None:
@@ -377,17 +390,16 @@ class DownloadViewModel(QObject):
         """엔진에 넘겼던 moov를 놓는다 (#309) — 다운로드가 끝났다(완료 · 실패 · 정지).
 
         긴 영상의 해석된 색인은 수백 MB다. 이 뷰모델은 다음 다운로드를 시작할 때까지 마지막
-        다운로드의 데이터를 들고 있으므로 여기서 놓지 않으면 그때까지 남는다. 일부 구간만
-        실패해 엔진이 남긴 이어받기 기록(``section_retry``)의 moov는 그대로 둔다 — 재시도가 쓴다.
+        다운로드의 값을 들고 있으므로 여기서 놓지 않으면 그때까지 남는다. 제출한 컨텐츠(지금
+        시도의 상태 어댑터가 든다)의 moov도 비운다.
         """
-        if self._data is not None:
-            content = self._data.content
+        moov, self._moov = self._moov, None
+        if moov is not None:
             # 엔진이 준비하며 만든 색인이 실제로 사라지면 프로세스 메모리를 적게 한다 — 대기 카드는
             # 색인을 만들어 두지 않으므로, 색인은 엔진에 넘긴 moov에서만 생긴다
-            pending = content.mp4_pending
-            watch_section_head(
-                content.mp4_head or (pending.peek() if pending is not None else None)
-            )
+            watch_section_head(moov.peek() if isinstance(moov, PendingMp4Head) else moov)
+        if self.task is not None:
+            content = self.task.data.content
             content.mp4_head = None
             content.mp4_pending = None
 
@@ -524,7 +536,20 @@ class DownloadViewModel(QObject):
 
         카드의 병합 표시는 메인 스레드 슬롯(_onEngineFailed)이 끈다 (#484).
         """
-        self._engineFailed.emit(attempt, key, counters)
+        self._engineFailed.emit(attempt, key, counters, None)
+
+    def _relay_failed_record(
+        self,
+        attempt: int,
+        key: str | None,
+        counters: DownloadCounters,
+        record: ResumeRecord | None,
+    ) -> None:
+        """엔진 실패(기록) 콜백 — 안내 키 · 값 묶음과 이어받기 기록을 내부 Signal로 넘긴다 (#812).
+
+        기록은 JSON으로 보낼 수 있는 꼴이다 — 엔진이 해석한 객체가 따라오지 않는다.
+        """
+        self._engineFailed.emit(attempt, key, counters, record)
 
     # ============ 메인 스레드 후처리 슬롯 ============
 
@@ -601,13 +626,13 @@ class DownloadViewModel(QObject):
             # 넘긴 구간은 모두 만들었지만 뺀 구간이 있다 (#309) — 일부 실패로 끝낸다. 넘긴
             # 구간을 모두 끝낸 것으로 적어 둔다: 재시도해도 뺀 구간은 다시 빠지고, 만든 파일은
             # 다시 받지 않는다
-            content = self._data.content
+            spec = self._spec
             item.section_retry = (
                 self._resume_key,
                 SectionResume(
-                    selections=tuple(content.selections),
-                    paths=tuple(content.selection_paths),
-                    done=frozenset(range(len(content.selections))),
+                    selections=tuple(spec.selections),
+                    paths=tuple(spec.selection_paths),
+                    done=frozenset(range(len(spec.selections))),
                 ),
             )
             self.removeThreads()
@@ -631,7 +656,11 @@ class DownloadViewModel(QObject):
         )
 
     def _onEngineFailed(
-        self, attempt: int, key: str | None, counters: DownloadCounters | None
+        self,
+        attempt: int,
+        key: str | None,
+        counters: DownloadCounters | None,
+        record: ResumeRecord | None = None,
     ) -> None:
         """실패 후처리 (#134) — 엔진 종료 신호 후 참조를 정리하고 failed Signal로 사유를 알린다.
 
@@ -655,6 +684,7 @@ class DownloadViewModel(QObject):
         병합 표시도 건드리지 않는다 — 카드는 지금 시도의 것이다.
 
         사유는 엔진 쪽이 고른 안내 키로, 구간 수는 실패 때의 값 묶음으로 받는다 (#484).
+        이어받기 기록은 실패 통지에 실린 JSON 기록으로 받는다 (#812).
         """
         if attempt == self._attempt and self.item is not None:
             # 병합 표시는 실패면 끈다 — 같은 시도의 병합 시작보다 뒤에 와 그것을 덮는다 (#484)
@@ -668,14 +698,12 @@ class DownloadViewModel(QObject):
         if counters is not None:
             self._counters = counters
         self._syncSections()  # 일부 구간만 실패했을 때 카드가 완료 · 실패 수를 보인다
-        resume = self._data.section_resume if self._data is not None else None
-        if resume is not None:
+        if record is not None:
             # 엔진이 끝낸 구간과 받아 둔 데이터를 남겼다 — 다음 다운로드가 실패한 구간만 다시
-            # 처리한다. 남기지 않은 실패(전송 실패 등)는 아이템에 있던 것을 그대로 둔다
-            item.section_retry = (self._resume_key, resume)
-            # 기록은 이제 카드가 든다 — 공유 데이터에 남겨 두면 다음 다운로드를 시작할 때까지
-            # 이 뷰모델이 moov 색인을 하나 더 쥔다(카드가 기록을 지워도 풀리지 않는다)
-            self._data.section_resume = None
+            # 처리한다. 남기지 않은 실패(전송 실패 등)는 아이템에 있던 것을 그대로 둔다.
+            # 카드는 기록에서 만든 모델을 든다 — 해석된 객체는 없고, 엔진이 기록의 임시 폴더와
+            # 확인 값으로 다시 만든다 (#812)
+            item.section_retry = (self._resume_key, SectionResume.from_record(record))
         self._endPreparing()
         log_process_memory("다운로드 끝")
         self._dropHead()
@@ -772,6 +800,16 @@ class DownloadViewModel(QObject):
             else _failure_message_key(failure)
         )
         return translated.get(key, "") if key is not None else ""
+
+
+def _engine_service() -> DownloadService:
+    """제품 엔진의 서비스 — resolver를 끼운다. 엔진 대리에 넣는다 (#812)."""
+    return DownloadService(
+        base_url_resolver=resolve_m3u8_base_url,
+        key_resolver=resolve_aes_key,
+        # 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309)
+        user_interacting=user_interacting,
+    )
 
 
 def _resume_key(item: ContentItem) -> tuple:
