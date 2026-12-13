@@ -1097,7 +1097,11 @@ def test_record_retry_whose_playlist_request_fails_keeps_the_kept_files(
         raise requests.ConnectionError("시험용 연결 실패")
 
     monkeypatch.setattr(aes_module, "fetch_ts_head", refused)
-    again = hand_over_record(failed, _Run(host, folder, THREE)).start()
+    again = hand_over_record(failed, _Run(host, folder, THREE))
+    # 제품은 이어받을 경로를 넣은 뒤 엔진을 만든다 — 그 엔진의 임시 폴더는 기록의 폴더다.
+    # 이 도구는 엔진을 먼저 만들어 다른 이름의 폴더를 골랐으므로 제품과 같게 맞춘다
+    again.engine.temp_dir = segment_dir
+    again.start()
 
     assert len(again.failures) == 1
     assert sorted(os.listdir(segment_dir)) == listed
