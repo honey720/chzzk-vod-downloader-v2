@@ -101,7 +101,10 @@ class FrameClock(QObject):
             None  # 시그널 · 이벤트 필터를 건 창 — 창이 보이기 전에는 없다
         )
         self._screen: QScreen | None = None  # refreshRateChanged를 건 화면
-        self._requested = False  # requestUpdate를 걸고 아직 프레임을 받지 않았는지 — vsync 갈래만
+        self._requested = False  # 프레임을 기다리는지 — vsync 갈래만. 멈추면 거짓이 된다
+        self._pending = (
+            False  # 건 requestUpdate가 아직 오지 않았는지 — 멈춘 뒤에도 그 요청이 올 때까지 참
+        )
         # 프레임을 내는 타이머 — 타이머 갈래는 화면 주사율 간격으로 되풀이, vsync 갈래는 요청이 멈췄을 때 한 번
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -153,11 +156,15 @@ class FrameClock(QObject):
     def pulse(self) -> None:
         """한 프레임을 낸다 — 등록된 애니메이션마다 지금 시각을 알린다.
 
-        타이머 · vsync 요청이 부른다. 부르는 동안 등록이 바뀌어도 된다(목록을 복사해 돈다).
+        타이머 · vsync 요청이 부른다. 부르는 동안 등록이 바뀌어도 된다 — 목록을 복사해 돌고, 부르기 직전에
+        아직 등록돼 있는지 다시 본다. 앞 애니메이션이 같은 프레임에서 뒤 애니메이션을 빼거나 그 객체를
+        파괴해도 뺀 함수는 부르지 않는다.
         """
         now = now_ms()
-        for step, _owner, _connection in list(self._steps.values()):
-            step(now)
+        for key, (step, _owner, _connection) in list(self._steps.items()):
+            entry = self._steps.get(key)
+            if entry is not None and entry[0] is step:
+                step(now)
 
     # ---- 굴리기 ----
 
@@ -178,6 +185,7 @@ class FrameClock(QObject):
         """다음 vsync에 프레임을 받도록 요청하고, 요청이 멈췄을 때를 대비해 타이머를 건다."""
         self._requested = True
         if self._handle is not None:
+            self._pending = True
             self._handle.requestUpdate()
         self._timer.start()
 
@@ -189,17 +197,28 @@ class FrameClock(QObject):
         self.pulse()
 
     def _onVsync(self) -> None:
+        """걸어 둔 요청의 프레임을 낸다 — 애니메이션이 예외를 내도 남은 애니메이션을 위해 다시 요청한다."""
         if not self._requested:
             return
         self._requested = False
-        self.pulse()
-        if self._steps and not self._requested:
-            self._request()
+        try:
+            self.pulse()
+        finally:
+            if self._steps and not self._requested:
+                self._request()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        """창의 `UpdateRequest`를 프레임으로 받는다 — 이벤트는 그대로 넘겨 창이 다시 그린다."""
-        if obj is self._handle and event.type() == QEvent.Type.UpdateRequest:
+        """창의 `UpdateRequest`를 프레임으로 받는다 — 이 시계가 건 요청이면 창에 넘기지 않는다.
+
+        창(`QWidgetWindow`)은 `UpdateRequest`를 받으면 최상위 위젯 전체를 `repaint()`한다(qtbase
+        `qwidgetwindow.cpp`). 넘기면 프레임마다 창 전체를 다시 그린다. 위젯의 다시 그리기는 위젯 자신에게 오는
+        `UpdateRequest`라 이 이벤트와 상관없다. 멈춘 뒤 도착한 요청도 넘기지 않는다. 이 시계가 걸지 않은
+        요청은 그대로 넘긴다.
+        """
+        if obj is self._handle and event.type() == QEvent.Type.UpdateRequest and self._pending:
+            self._pending = False
             self._onVsync()
+            return True
         return False
 
     def _forget(self, key: int, _obj: QObject | None = None) -> None:

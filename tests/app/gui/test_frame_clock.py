@@ -227,3 +227,56 @@ def test_a_vsync_clock_delivers_frames_and_stops_without_owners(
     count = len(frames)
     QTest.qWait(100)
     assert len(frames) == count
+
+
+class _PaintCount(QObject):
+    """위젯이 받은 `Paint` 이벤트를 센다 — 이벤트는 그대로 넘긴다."""
+
+    def __init__(self, widget: QWidget) -> None:
+        super().__init__(widget)
+        self.count = 0  # 받은 Paint 이벤트 수
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """Paint면 센다."""
+        if event.type() == QEvent.Type.Paint:
+            self.count += 1
+        return False
+
+
+def test_a_vsync_clock_does_not_repaint_the_whole_window_each_frame(
+    qtbot: QtBot, area: QScrollArea
+) -> None:
+    """vsync frame clock이 도는 동안 아무것도 바뀌지 않으면 창이 다시 그려지지 않아야 한다.
+
+    vsync 시계 · 아무것도 바꾸지 않는 객체 등록 · 프레임 5번 넘게 -> 창(스크롤 영역) Paint 0번
+    """
+    QTest.qWait(100)
+    paints = _PaintCount(area)
+    clock = FrameClock(area, vsync=True)
+    frames: list[float] = []
+    owner = QObject()
+    clock.start(owner, frames.append)
+    qtbot.waitUntil(lambda: len(frames) > 5, timeout=SETTLE_MS)
+    clock.stop(owner)
+    assert paints.count == 0
+
+
+def test_an_animation_removed_earlier_in_the_same_frame_is_not_called(area: QScrollArea) -> None:
+    """frame clock이 같은 프레임에서 앞 애니메이션이 뺀 뒤 애니메이션을 부르지 않아야 한다.
+
+    객체 A · B 차례로 등록, A가 프레임에서 B를 뺌 · 한 프레임 -> A 1번 · B 0번
+    """
+    clock = FrameClock(area, vsync=False)
+    first, second = QObject(), QObject()
+    calls: list[str] = []
+
+    def first_step(_now: float) -> None:
+        calls.append("A")
+        clock.stop(second)
+
+    clock.start(first, first_step)
+    clock.start(second, lambda _now: calls.append("B"))
+    clock.pulse()
+    assert calls == ["A"]
+    clock.stop(first)
