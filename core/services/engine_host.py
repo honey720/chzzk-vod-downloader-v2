@@ -339,8 +339,17 @@ class EngineHost:
             return
         if self._handover is not None:
             handle = job.handle
-            self._handover.set_abandon(key, lambda: self._service.abandon(handle))
+            self._handover.set_abandon(key, lambda: self._abandon(job, handle))
         job.submitted.set()
+
+    def _abandon(self, job: _Job, handle: DownloadHandle) -> None:
+        """그 시도의 슬롯을 회수한다. 대기 큐에서 뺐으면 워커가 없으니 여기서 끝낸다.
+
+        실행 중이던 시도는 갇힌 워커가 나중에 깨어나 끝낼 때 ``on_done``이 끝낸다 — 두 번 끝내지
+        않는다.
+        """
+        if self._service.abandon(handle):
+            self._end(job)
 
     def _transition(self, command) -> None:
         """상태 명령을 엔진의 상태 기계에 건다. 못 걸면 ``rejected``와 지금 상태를 알린다."""

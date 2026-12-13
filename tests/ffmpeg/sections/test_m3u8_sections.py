@@ -46,6 +46,7 @@ import ctypes
 import errno
 import logging
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -54,6 +55,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+import requests
 
 from core.models.engine_wire import PlaylistFingerprint
 
@@ -1365,6 +1367,67 @@ def test_retry_from_a_record_cuts_only_the_failed_section_and_reads_the_kept_seg
         data.sections_failed,
         data.sections_resumed,
     ) == (3, 3, 0, 2)
+
+
+def test_record_retry_whose_playlist_request_fails_keeps_the_kept_files(
+    host, sources, tmp_path, monkeypatch
+) -> None:
+    """기록으로 다시 만드는 요청이 실패하면 이전 실행의 임시 폴더와 끝낸 구간 파일이 그대로여야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 기록으로 넘겨 이어받되 fetch_fmp4_head가 ConnectionError (#812)
+    -> 이어받은 실행 실패 1건, 임시 폴더의 파일 목록 · `_1` · `_3`의 수정 시각 · 내용이 그대로
+    """
+    selections = _three(sources["plain"])
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+    failed = _Run(host, folder, selections).start()
+    segment_dir = failed.data.section_resume.fmp4_head.segment_dir
+    listed = sorted(os.listdir(segment_dir))
+    kept = snapshot([failed.paths[0], failed.paths[2]])
+    cuts.restart()
+
+    def refused(*args, **kwargs) -> None:
+        raise requests.ConnectionError("시험용 연결 실패")
+
+    monkeypatch.setattr(m3u8_module, "fetch_fmp4_head", refused)
+    again = hand_over_record(failed, _Run(host, folder, selections)).start()
+
+    assert len(again.failures) == 1
+    assert sorted(os.listdir(segment_dir)) == listed
+    assert snapshot(kept) == kept
+
+
+def test_record_of_another_playlist_in_another_folder_has_that_folder_removed(
+    host, sources, tmp_path, monkeypatch
+) -> None:
+    """확인 값이 다른 기록의 임시 폴더가 이번 실행의 것과 다른 곳이어도 그 폴더를 지워야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 임시 폴더를 다른 곳에 복사, 기록의 temp_dir을 그곳 · 세그먼트 수를 하나
+    늘려 넘겨 이어받음 (#812)
+    -> 이어받은 실행 완료 1회, 복사한 폴더가 없다
+    """
+    selections = _three(sources["plain"])
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+    failed = _Run(host, folder, selections).start()
+    head = failed.data.section_resume.fmp4_head
+    elsewhere = str(tmp_path / "elsewhere")
+    shutil.copytree(head.segment_dir, elsewhere)
+    other = PlaylistFingerprint(
+        segments=len(head.playlist.segments) + 1, duration=head.playlist.duration
+    )
+    cuts.restart()
+
+    again = hand_over_record(
+        failed, _Run(host, folder, selections), temp_dir=elsewhere, playlist_fingerprint=other
+    ).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert not os.path.exists(elsewhere)
 
 
 def test_record_of_another_playlist_is_not_used(host, sources, tmp_path, monkeypatch) -> None:

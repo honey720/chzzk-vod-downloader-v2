@@ -360,7 +360,7 @@ class DownloadService:
                 return downloader_cls
         raise ValueError(f"지원하지 않는 컨텐츠 타입: {content.content_type}")
 
-    def abandon(self, handle: DownloadHandle) -> None:
+    def abandon(self, handle: DownloadHandle) -> bool:
         """응답 없는 핸들을 큐·활성 집합에서 방출해 슬롯을 회수한다 (#137).
 
         파일 I/O에 갇힌 엔진 스레드는 중단시킬 수 없다 (#136 조사 — 파이썬
@@ -368,14 +368,21 @@ class DownloadService:
         스레드는 남겨 두되 동시 실행 슬롯만 되돌려, 갇힌 다운로드 하나가
         이후 다운로드의 시작을 영구히 막지 않게 한다. 갇혔던 스레드가 나중에
         깨어나 run()이 끝나면 _run_handle finally의 discard는 멱등이라 무해하다.
+
+        Returns:
+            대기 큐에서 뺐는지 — True면 그 핸들은 실행되지 않아 ``on_done``도 불리지 않는다.
+            부르는 쪽이 그 시도를 끝낸다 (#812)
         """
         with self._lock:
             self._active.discard(handle)
             try:
                 self._pending.remove(handle)
             except ValueError:
-                pass
+                dequeued = False
+            else:
+                dequeued = True
             self._dispatch_locked()
+        return dequeued
 
     @property
     def active_count(self) -> int:

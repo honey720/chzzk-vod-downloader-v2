@@ -269,7 +269,10 @@ class HlsAesDownloader(BaseDownloader):
         if resume is not None and not resume.fits(content.selections, content.selection_paths):
             resume = None
         if resume is not None and resume.ts_head is None:
-            # 기록에서 만든 이어받기 모델 — 해석된 객체를 기록의 임시 폴더로 다시 만든다 (#812)
+            # 기록에서 만든 이어받기 모델 — 해석된 객체를 기록의 임시 폴더로 다시 만든다 (#812).
+            # 다시 만드는 요청이 실패해도 실패 정리가 이전 실행의 임시 폴더를 지우지 않게, 이어받는
+            # 실행으로 둔 채 부른다. 쓸 수 없는 기록이면 아래에서 이어받지 않는 실행으로 돌린다
+            self._resumed = True
             head = self._head_from_record(resume)
             resume = None if head is None else dataclasses.replace(resume, ts_head=head)
         if resume is not None:
@@ -376,7 +379,7 @@ class HlsAesDownloader(BaseDownloader):
         기록에는 플레이리스트 객체 · 프레임 정보가 없다. 받을 플레이리스트가 기록을 남긴 실행의
         것과 같은 주소(``playlist_ref`` — 해상도)인지 먼저 보고, 다르면 받아 둔 폴더를 지운다 —
         해석된 객체로 넘겨받았을 때와 같은 규칙이다. 같으면 플레이리스트를 다시 받아 세그먼트 수 ·
-        총 길이(``playlist_fingerprint``)를 비교하고, 맞으면 받아 둔 세그먼트의 폴더 · 목록 ·
+        총 길이(``playlist_fingerprint``)를 비교하고(다르면 그 폴더를 지운다), 맞으면 받아 둔 세그먼트의 폴더 · 목록 ·
         프레임률을 기록의 것으로 둔다. 프레임 정보는 계획할 때 받아 둔 파일에서 읽는다
         (``stored_segment_streams``).
 
@@ -398,7 +401,11 @@ class HlsAesDownloader(BaseDownloader):
             fingerprint.segments,
             fingerprint.duration,
         ):
-            return None  # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다
+            # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다. 그 폴더는 이 기록만
+            # 가리키므로 지운다(이번 실행의 임시 폴더가 다른 곳일 수 있다)
+            if os.path.exists(record.temp_dir):
+                shutil.rmtree(record.temp_dir)
+            return None
         head.stored = set(record.stored)
         head.frame_rate = None if record.frame_rate is None else Fraction(record.frame_rate)
         return head

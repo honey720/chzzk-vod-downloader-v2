@@ -199,6 +199,24 @@ class TestAbandon:
         assert first.wait(WAIT)
         assert len(file_factory.instances) == 1  # 두 번째 엔진은 생성되지 않았다
 
+    def test_abandon_reports_whether_it_took_the_handle_out_of_the_queue(
+        self, file_factory
+    ) -> None:
+        """abandon은 대기 중 핸들이면 True, 실행 중 핸들이면 False를 돌려줘야 한다 (#812).
+
+        max_concurrent=1, 첫 건 실행 중 · 둘째 건 대기 -> abandon(둘째) is True, abandon(첫째) is False
+        """
+        service = DownloadService()
+        first = service.submit(_make_content())
+        assert file_factory.created.wait(WAIT)
+        assert file_factory.instances[0].started.wait(WAIT)
+        second = service.submit(_make_content())
+
+        assert service.abandon(second) is True
+        assert service.abandon(first) is False
+        _finish(file_factory.instances[0])
+        assert first.wait(WAIT)
+
 
 class TestDownloaderSelection:
     """컨텐츠 타입 → 다운로더 선택 규칙."""

@@ -29,7 +29,7 @@ from core.models.engine_wire import (
     encode,
 )
 from core.models.events import DownloadCounters, ProgressEvent
-from core.services.engine_host import EngineHost
+from core.services.engine_host import EngineHost, InProcessHandover
 
 JOB = "job-1"
 WAIT = 5.0  # 통지를 기다리는 한도(초)
@@ -60,6 +60,7 @@ class _Service:
         self.submitted = threading.Event()
         self.fail_submit: Exception | None = None
         self.host: EngineHost | None = None  # 픽스처가 띄운 호스트
+        self.dequeue = False  # abandon이 대기 큐에서 뺀 것으로 답할지
 
     def submit(self, content, **kwargs) -> _Handle:
         if self.fail_submit is not None:
@@ -68,7 +69,8 @@ class _Service:
         self.submitted.set()
         return self.handle
 
-    def abandon(self, handle) -> None: ...
+    def abandon(self, handle) -> bool:
+        return self.dequeue  # 대기 큐에서 뺐는지 — 테스트가 정한다
 
 
 class _Lines:
@@ -312,3 +314,41 @@ def test_host_writer_ends_after_the_stopped_job_sends_ended(host) -> None:
     assert alive_before
     assert service.host.join(WAIT)
     assert isinstance(lines.notices[-1], EndedNotice)
+
+
+@pytest.mark.parametrize("dequeued", [True, False], ids=["대기 중", "실행 중"])
+def test_host_ends_a_job_only_when_its_abandon_took_it_out_of_the_queue(dequeued: bool) -> None:
+    """슬롯 회수가 대기 큐에서 시도를 뺐을 때만 호스트가 ended(how="skipped")를 보내야 한다.
+
+    옆 넘기기가 있는 호스트, 핸들의 engine None → 제출 → 회수(서비스 abandon이 dequeued를 돌려줌)
+    -> 대기 중: 마지막 통지 ended(how="skipped") / 실행 중: 0.2초 동안 ended 없음
+    """
+    service = _Service()
+    service.dequeue = dequeued
+    service.handle.engine = None
+    lines = _Lines()
+    commands: queue.Queue[str | None] = queue.Queue()
+    handover = InProcessHandover()
+    engine_host = EngineHost(
+        service, read_command=commands.get, write_line=lines.write, handover=handover
+    )
+    engine_host.start()
+    try:
+        _submit(service, commands)
+        deadline = time.monotonic() + WAIT
+        while handover._items.get((JOB, 1)) is None or handover._items[(JOB, 1)].abandon is None:
+            assert time.monotonic() < deadline, "제출 처리가 회수 함수를 붙이지 않았다"
+            time.sleep(0.005)
+
+        handover.abandon((JOB, 1))
+
+        if dequeued:
+            notices = lines.wait_for(_ended)
+            assert notices[-1].how == "skipped"
+        else:
+            time.sleep(0.2)
+            assert not _ended(lines.notices)
+    finally:
+        if not dequeued:
+            service.calls["on_done"]()
+        commands.put(None)
