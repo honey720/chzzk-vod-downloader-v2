@@ -34,6 +34,9 @@ jobs:
         uses: astral-sh/setup-uv@v10.3.2
         with:
           enable-cache: true
+          # 태그 빌드는 복원만 한다. 태그 ref에 저장한 캐시는 다른 ref가 읽지 못하고
+          # 태그마다 한 벌씩 쌓여 저장소 캐시 한도를 채운다. 태그 밖(수동 실행)은 기본값 그대로
+          save-cache: ${{ startsWith(github.ref, 'refs/tags/') && 'false' || 'auto' }}
 
       - name: Sync dependencies
         run: uv sync
