@@ -19,6 +19,7 @@
 가짜 세션은 아래 두 Protocol의 모양만 맞추면 된다 — ``requests.Session``도 그 모양이다.
 """
 
+import logging
 import math
 import os
 import threading
@@ -28,15 +29,21 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import timedelta
 from types import TracebackType
-from typing import Protocol, Self
+from typing import TYPE_CHECKING, Protocol, Self
 
-import pycurl
 import requests
 import requests.certs
 import requests.utils
 from requests.structures import CaseInsensitiveDict
 
 from core.engine import session as requests_sessions
+
+if TYPE_CHECKING:
+    # pycurl은 CurlTransport를 처음 만들 때 불러온다 — 실행 파일에 빠져도 앱이 뜨고 환경 변수로
+    # requests 전송을 고를 수 있게 한다(#396)
+    import pycurl
+
+logger = logging.getLogger(__name__)
 
 # 이 환경 변수가 "requests"면 다운로드 경로가 pycurl 대신 requests 구현으로 받는다(#396) — 되돌리기 ·
 # 비교용이다. 요청마다 읽으므로 실행 중에 바꾸면 그 뒤에 만드는 요청부터 따른다
@@ -50,8 +57,10 @@ _PUMP_WAIT_SECONDS = 0.1  # 받을 것이 없을 때 소켓을 기다리는 한 
 _IDLE_SLEEP_SECONDS = 0.01  # libcurl이 기다릴 소켓을 주지 않을 때 쉬는 시간(초) — 헛돌기 막기
 _MAX_REDIRECTS = 30  # GET이 따라가는 리다이렉트 수 한도 — requests 기본값과 같다
 _SUPPRESS_CONNECT_HEADERS = 265  # CURLOPT_SUPPRESS_CONNECT_HEADERS — pycurl에 이름이 없다
-# libcurl이 풀 수 있는 본문 압축만 알린다. requests가 알리는 목록(gzip · deflate)과 같다
-_DECODABLE = {"gzip": pycurl.VERSION_LIBZ, "deflate": pycurl.VERSION_LIBZ}
+# libcurl이 풀 수 있는 본문 압축만 알린다. requests가 알리는 목록(gzip · deflate)과 같다.
+# 값은 그 압축을 풀 수 있다는 libcurl 기능 표시의 pycurl 이름이다
+_DECODABLE = {"gzip": "VERSION_LIBZ", "deflate": "VERSION_LIBZ"}
+_pycurl_missing_reported = False  # pycurl을 불러오지 못했다는 로그를 이미 남겼는가 — 한 번만 남긴다
 
 
 class TransferCancelled(requests.ConnectionError):
@@ -348,10 +357,16 @@ def _request_headers(extra: Mapping[str, str] | None) -> list[str]:
 
 def _accept_encoding() -> str:
     """알릴 본문 압축 목록 — requests가 알리는 것 가운데 libcurl이 풀 수 있는 것만."""
+    import pycurl
+
     features = pycurl.version_info()[4]
     wanted = requests.utils.default_headers()["Accept-Encoding"].split(",")
     names = [name.strip() for name in wanted]
-    return ", ".join(name for name in names if features & _DECODABLE.get(name, 0))
+    return ", ".join(
+        name
+        for name in names
+        if name in _DECODABLE and features & getattr(pycurl, _DECODABLE[name])
+    )
 
 
 def _ca_bundle() -> str:
@@ -373,18 +388,16 @@ def _proxy_for(url: str) -> str:
     return requests.utils.select_proxy(url, proxies) or ""
 
 
-# 받다가 끊긴 오류 — 응답 머리 전이면 연결 오류, 본문을 받는 중이면 requests처럼 ChunkedEncodingError
-_CUT_ERRORS = frozenset(
-    {pycurl.E_PARTIAL_FILE, pycurl.E_RECV_ERROR, pycurl.E_GOT_NOTHING, pycurl.E_SEND_ERROR}
-)
-_SSL_ERRORS = frozenset(
-    {
-        pycurl.E_SSL_CONNECT_ERROR,
-        pycurl.E_PEER_FAILED_VERIFICATION,
-        pycurl.E_SSL_CACERT_BADFILE,
-        pycurl.E_SSL_CERTPROBLEM,
-        pycurl.E_SSL_CIPHER,
-    }
+# 받다가 끊긴 오류(pycurl 이름) — 응답 머리 전이면 연결 오류, 본문을 받는 중이면 requests처럼
+# ChunkedEncodingError
+_CUT_ERRORS = ("E_PARTIAL_FILE", "E_RECV_ERROR", "E_GOT_NOTHING", "E_SEND_ERROR")
+# 인증서 · TLS 오류(pycurl 이름) — requests의 SSLError로 올린다
+_SSL_ERRORS = (
+    "E_SSL_CONNECT_ERROR",
+    "E_PEER_FAILED_VERIFICATION",
+    "E_SSL_CACERT_BADFILE",
+    "E_SSL_CERTPROBLEM",
+    "E_SSL_CIPHER",
 )
 
 
@@ -396,6 +409,8 @@ def _request_error(
     엔진의 재요청 · 회선 끊김 판정(``_is_network_error``)과 실패 키가 requests 예외 위계를 보므로
     그 위계 그대로 올린다. 모르는 번호는 연결 오류로 본다 — 다시 요청할 여지를 남긴다.
     """
+    import pycurl
+
     if code == pycurl.E_OPERATION_TIMEDOUT:
         if headers_ready:
             # requests도 본문을 받다가 읽기 시간이 다하면 연결 오류로 올린다
@@ -403,11 +418,11 @@ def _request_error(
         if not connected:
             return requests.exceptions.ConnectTimeout(message)
         return requests.exceptions.ReadTimeout(message)
-    if code in _CUT_ERRORS:
+    if code in {getattr(pycurl, name) for name in _CUT_ERRORS}:
         if headers_ready:
             return requests.exceptions.ChunkedEncodingError(message)
         return requests.ConnectionError(message)
-    if code in _SSL_ERRORS:
+    if code in {getattr(pycurl, name) for name in _SSL_ERRORS}:
         return requests.exceptions.SSLError(message)
     if code == pycurl.E_COULDNT_RESOLVE_PROXY:
         return requests.exceptions.ProxyError(message)
@@ -437,12 +452,12 @@ class CurlResponse:
     def __init__(
         self,
         transport: "CurlTransport",
-        easy: pycurl.Curl,
+        easy: "pycurl.Curl",
         url: str,
         follow: bool,
     ) -> None:
         self._transport = transport
-        self._easy: pycurl.Curl | None = easy
+        self._easy: "pycurl.Curl | None" = easy
         self._watch = _current_watch()
         self._follow = follow
         self._chunks: deque[bytes] = deque()  # 받아 두었지만 아직 내주지 않은 본문 조각
@@ -532,6 +547,8 @@ class CurlResponse:
 
     def _finish(self, code: int, message: str) -> None:
         """전송이 끝났을 때 전송(``CurlTransport``)이 부른다 — 오류면 예외로 바꿔 둔다."""
+        import pycurl
+
         easy = self._easy
         if easy is None:
             return
@@ -562,6 +579,8 @@ class CurlResponse:
         self._transport._release(easy, abort=True)
 
     def _wait_for_headers(self) -> None:
+        import pycurl
+
         self._pump(lambda: self._headers_ready)
         if self._error is not None and not self._headers_ready:
             raise self._error
@@ -723,6 +742,21 @@ class CurlTransport:
     """
 
     def __init__(self) -> None:
+        """pycurl을 불러와 multi handle을 만든다.
+
+        pycurl은 모듈을 불러올 때가 아니라 여기서 불러온다 — 실행 파일에서 pycurl이 빠져도 앱은
+        뜨고 ``CVDV2_HTTP_TRANSPORT=requests``로 받을 수 있다(#396). requests 전송으로 저절로
+        바꾸지는 않는다 — 다른 전송으로 받는 것을 사용자 모르게 하지 않는다.
+
+        Raises:
+            requests.ConnectionError: pycurl을 불러올 수 없을 때. 요청이 연결 오류와 같은 길로
+                실패한다. 까닭은 프로세스에서 처음 한 번만 WARNING 로그로 남긴다
+        """
+        try:
+            import pycurl
+        except ImportError as exc:
+            _report_missing_pycurl(exc)
+            raise requests.ConnectionError(f"pycurl unavailable: {exc}") from exc
         self._multi = pycurl.CurlMulti()
         self._idle: list[pycurl.Curl] = []  # 다시 쓸 easy handle
         self._active: dict[int, CurlResponse] = {}  # id(easy) → 전송 중인 응답
@@ -772,6 +806,8 @@ class CurlTransport:
         timeout: float | None,
         head: bool,
     ) -> CurlResponse:
+        import pycurl
+
         watch = _current_watch()
         if watch is not None:
             watch.raise_if_cancelled()
@@ -809,6 +845,8 @@ class CurlTransport:
 
     def _drive(self) -> None:
         """multi handle을 한 번 돌리고 끝난 전송을 그 응답에 알린다."""
+        import pycurl
+
         while True:
             status, _running = self._multi.perform()
             if status != pycurl.E_CALL_MULTI_PERFORM:
@@ -822,17 +860,19 @@ class CurlTransport:
             if not queued:
                 break
 
-    def _finished(self, easy: pycurl.Curl, code: int, message: str) -> None:
+    def _finished(self, easy: "pycurl.Curl", code: int, message: str) -> None:
         response = self._active.get(id(easy))
         if response is not None:
             response._finish(code, message)
 
-    def _release(self, easy: pycurl.Curl, abort: bool = False) -> None:
+    def _release(self, easy: "pycurl.Curl", abort: bool = False) -> None:
         """easy handle을 multi handle에서 떼어 다시 쓸 목록에 둔다.
 
         끝나지 않은 전송을 떼면 libcurl이 그 연결을 닫는다 — 다음 요청이 반쯤 읽은 연결을 다시
         쓰지 않는다.
         """
+        import pycurl
+
         self._active.pop(id(easy), None)
         try:
             self._multi.remove_handle(easy)
@@ -843,6 +883,24 @@ class CurlTransport:
             easy.close()
             return
         self._idle.append(easy)
+
+
+def _report_missing_pycurl(exc: ImportError) -> None:
+    """pycurl을 불러오지 못했다는 WARNING을 프로세스에서 한 번만 남긴다 (#396).
+
+    워커마다 · 요청마다 전송을 만들려다 실패하므로 매번 남기면 로그가 같은 줄로 덮인다.
+    """
+    global _pycurl_missing_reported
+    if _pycurl_missing_reported:
+        return
+    _pycurl_missing_reported = True
+    logger.warning(
+        "pycurl is unavailable (%s) — downloads fail as connection errors. "
+        "Set %s=%s to download with requests instead",
+        exc,
+        TRANSPORT_ENV,
+        REQUESTS_TRANSPORT,
+    )
 
 
 _curl_local = threading.local()
