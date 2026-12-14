@@ -57,7 +57,7 @@ import core.engine.integrity as integrity
 from core.media.hls import parse_media_playlist
 from core.sections.hls_fmp4 import fetch_fmp4_head, segment_file_name, segment_frames
 from core.media.mp4 import Mp4Error
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.models.content import Content, ContentType
 from core.sections.cut import CutFrames, CutResult
