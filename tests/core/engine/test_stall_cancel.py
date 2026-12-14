@@ -73,6 +73,13 @@ class Rig:
         self.thread.join(timeout=FINISH_TIMEOUT)  # 실패로 끝나면 완료를 기다리지 않는다
         assert self.finished.is_set(), f"완료되지 않음: {self.failures}"
 
+    def wait_for_progress(self) -> None:
+        """받은 바이트가 진행으로 기록될 때까지 기다린다 — 전송이 실제로 시작된 뒤에 일시정지한다."""
+        deadline = time.monotonic() + FINISH_TIMEOUT
+        while sum(self.data.threads_progress or [0]) == 0:
+            assert time.monotonic() < deadline, "받은 바이트가 기록되지 않음"
+            time.sleep(0.02)
+
     def stall_warnings(self) -> list[str]:
         return [line for line in self.logger.warnings if "received no data" in line]
 
@@ -308,7 +315,7 @@ def test_connections_dropped_while_paused_are_received_again_after_resume(
     with scripted_server(_throttled(CONTENT)) as server:
         rig = Rig(tmp_path, server, CONTENT)
         rig.start()
-        time.sleep(0.4)
+        rig.wait_for_progress()
         assert rig.data.model.pause() is True
         time.sleep(0.5)
         server.drop_connections()
@@ -334,7 +341,7 @@ def test_a_pause_longer_than_the_cancel_and_read_limits_cancels_nothing(
     with scripted_server(_throttled(CONTENT)) as server:
         rig = Rig(tmp_path, server, CONTENT)
         rig.start()
-        time.sleep(0.4)
+        rig.wait_for_progress()
         assert rig.data.model.pause() is True
         time.sleep(2.5)
         assert rig.data.model.resume() is True
@@ -417,8 +424,8 @@ def test_a_resume_answered_with_200_falls_back_to_the_start_of_the_part(
 # ================================================================ 늦은 판정 — 방금 답한 슬롯은 빼기
 
 
-def _engine_with_two_stalled_slots(tmp_path: Path) -> tuple[FileDownloader, Path]:
-    """슬롯 0 · 1이 받는 중이고 둘 다 멎어 취소된 이력이 있으며 받은 바이트 없이 40초가 지난 엔진."""
+def _idle_engine(tmp_path: Path) -> FileDownloader:
+    """슬롯 0 · 1이 받는 중인 엔진(실행 루프 없이 상태만 둔다)."""
     data = DownloadData(
         base_url="http://127.0.0.1:9/video.mp4",
         vod_url="https://chzzk.naver.com/video/1",
@@ -430,6 +437,13 @@ def _engine_with_two_stalled_slots(tmp_path: Path) -> tuple[FileDownloader, Path
     data.model.start()
     data.threads_progress = [0, 0]
     engine.future_dict = {0: 0, 1: 1}
+    engine._received_at = engine._retry_now()
+    return engine
+
+
+def _engine_with_two_stalled_slots(tmp_path: Path) -> tuple[FileDownloader, Path]:
+    """슬롯 0 · 1이 받는 중이고 둘 다 멎어 취소된 이력이 있으며 받은 바이트 없이 40초가 지난 엔진."""
+    engine = _idle_engine(tmp_path)
     engine._stalled_slots = {0, 1}
     engine._received_at = engine._retry_now() - 40.0  # _STALLED_LOST_SECONDS(30)를 넘김
     return engine, tmp_path
@@ -489,4 +503,56 @@ def test_progress_recorded_before_the_stall_check_prevents_the_cancel() -> None:
 
     watch._since = time.monotonic() - 20.0
     assert watch.cancel_if_stalled(10.0) is True
+    assert watch.reason == CANCEL_STALL
+
+
+# ================================================================ 같은 항목이 거듭 멎을 때 · 표본 사이 일시정지
+
+
+def test_an_item_cancelled_more_than_the_free_count_is_counted_as_a_failure(
+    tmp_path: Path,
+) -> None:
+    """같은 항목이 늦은 판정 시간 / 취소 시간 번을 넘겨 멎어 취소되면 그 뒤는 연결 오류로 세야 한다.
+
+    기본값(_STALLED_LOST_SECONDS=30, _STALL_CANCEL_SECONDS=10 — 3번), 같은 항목을 4번 멎음 취소
+    -> 1~3번: stalled_for 설정 · 실패 수 0, 4번: retry_in 설정 · 실패 수 1
+    """
+    engine = _idle_engine(tmp_path)
+    engine._watches = {0: TransferWatch(), 1: TransferWatch()}
+    item = (0, PART - 1)
+
+    free = [engine._requeue_failed(item, 0, _stall_cancel()) for _ in range(3)]
+    counted = engine._requeue_failed(item, 0, _stall_cancel())
+
+    assert [requeue.stalled_for for requeue in free] == [10.0, 10.0, 10.0]
+    assert counted.stalled_for is None
+    assert counted.retry_in is not None
+    assert engine.s.failed_threads == 1
+
+
+def test_a_pause_between_two_samples_is_not_counted_as_stalled_time(tmp_path: Path) -> None:
+    """표본 사이에 일시정지했다 재개했으면 멎은 시간이 한도를 넘었어도 그 표본에서 취소하지 않아야 한다.
+
+    멎은 지 20초 된 감시, 지난 표본 뒤 일시정지 · 재개, _cancel_stalled
+    -> 취소 없음, 멎은 시간 1초 아래. 같은 감시를 다시 20초로 두고 일시정지 없이 _cancel_stalled
+    -> 취소(stall)
+    """
+    engine = _idle_engine(tmp_path)
+    watch = TransferWatch()
+    watch._enter()
+    watch._since = time.monotonic() - 20.0
+    engine._watches = {0: watch}
+    engine._stall_paused_seen = engine.s.model.paused_seconds
+    assert engine.s.model.pause() is True
+    time.sleep(0.01)
+    assert engine.s.model.resume() is True
+
+    engine._cancel_stalled()
+
+    assert watch.reason is None
+    assert watch.stalled_seconds() < 1.0
+
+    watch._since = time.monotonic() - 20.0
+    engine._cancel_stalled()
+
     assert watch.reason == CANCEL_STALL

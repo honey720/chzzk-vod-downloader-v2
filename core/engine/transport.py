@@ -675,7 +675,11 @@ class CurlResponse:
         return taken
 
     def raise_for_status(self) -> None:
-        """4xx · 5xx면 ``requests.HTTPError``를 던진다 — 문구와 ``response``는 requests와 같다."""
+        """4xx · 5xx면 ``requests.HTTPError``를 던진다 — 문구와 ``response``는 requests와 같다.
+
+        던지기 전에 남은 본문을 버리고 연결을 끊는다. 받기 루프는 오류 응답의 상태 코드만 보고
+        본문을 읽지 않는다 — 닫지 않으면 같은 스레드의 다음 요청이 그 본문까지 받는다.
+        """
         status = self._status
         if 400 <= status < 500:
             kind = "Client Error"
@@ -683,6 +687,7 @@ class CurlResponse:
             kind = "Server Error"
         else:
             return
+        self.close()
         raise requests.HTTPError(
             f"{status} {kind}: {self._reason} for url: {self.url}", response=self
         )
@@ -773,7 +778,8 @@ class CurlTransport:
         easy = self._idle.pop() if self._idle else pycurl.Curl()
         easy.reset()
         response = CurlResponse(self, easy, url, follow=not head)
-        easy.setopt(pycurl.URL, url)
+        # requests처럼 비ASCII 문자는 UTF-8 퍼센트 인코딩으로 보낸다(이미 %XX인 것은 그대로)
+        easy.setopt(pycurl.URL, requests.utils.requote_uri(url))
         easy.setopt(pycurl.NOSIGNAL, 1)
         easy.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
         easy.setopt(pycurl.PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)

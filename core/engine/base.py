@@ -164,6 +164,17 @@ _STALL_CANCEL_SECONDS = 10.0
 _STALLED_LOST_SECONDS = float(REQUEST_TIMEOUT)
 
 
+def _free_stall_requeues() -> int:
+    """한 항목이 실패로 세지 않고 멎어 취소될 수 있는 횟수 (#396).
+
+    넘으면 그 뒤의 멎음 취소는 연결 오류로 세어 재큐 상한 · 대기를 거친다 — 매번 같은 첫 조각만
+    보내고 멎는 서버에서 같은 세그먼트를 끝없이 다시 받지 않는다. 끊김 한 번은 늦은 판정
+    (_STALLED_LOST_SECONDS) 안에 끝나고 한 항목은 취소 시간마다 한 번 취소되므로, 그 몫(30 / 10 =
+    3번)까지는 끊김으로 본다. 호출 때 계산한다 — 두 시간을 바꾸면 따라 바뀐다.
+    """
+    return math.ceil(_STALLED_LOST_SECONDS / _STALL_CANCEL_SECONDS)
+
+
 DISK_SPACE_SHORT = "Not enough disk space"  # 저장 폴더의 여유 공간이 만들 구간 파일보다 적다
 # 구간 없는 세그먼트 다운로드 — 저장 폴더나 임시 폴더의 여유 공간이 받을 양보다 적다.
 # 구간 파일을 만들지 않는 다운로드라 안내가 구간 파일을 말하지 않는다
@@ -626,6 +637,10 @@ class BaseDownloader(ABC):
         self.future_dict: dict = {}
         # 항목별 오류 재큐 횟수 (#131) — 상한 판정용. 저속 재큐는 세지 않는다
         self._error_requeues: dict = {}
+        # 항목별 멎음 취소 횟수 (#396) — _free_stall_requeues()를 넘으면 연결 오류로 센다
+        self._stall_requeues: dict = {}
+        # 멎은 시간을 마지막으로 맞춘 때의 일시정지 합(초) (#396) — 바뀌었으면 표본 사이에 일시정지했다
+        self._stall_paused_seen = 0.0
         # 오류로 재큐해 대기 중인 항목 → 다시 꺼낼 수 있는 시각(_retry_now 기준) (#329).
         # 항목은 remaining_ranges에 그대로 있고, 이 시각 전에는 실행 루프가 꺼내지 않는다
         self._retry_at: dict = {}
@@ -794,6 +809,12 @@ class BaseDownloader(ABC):
         취소된 작업자는 ``TransferCancelled``를 받아 받기 루프의 요청 예외 처리로 빠지고,
         ``_requeue_failed``가 실패와 따로 세어 곧바로 다시 요청한다.
         """
+        paused = self.s.model.paused_seconds
+        if paused != self._stall_paused_seen:
+            # 지난 표본 뒤에 일시정지했다가 재개했다 — 그 시간은 멎은 시간이 아니다
+            self._stall_paused_seen = paused
+            self._restart_stall_clocks()
+            return
         for watch in list(self._watches.values()):
             watch.cancel_if_stalled(_STALL_CANCEL_SECONDS)
 
@@ -1531,6 +1552,7 @@ class BaseDownloader(ABC):
                     self.s.future_count = 0
                     self.future_dict = {}
                     self._error_requeues = {}
+                    self._stall_requeues = {}
                     self._retry_at = {}
                     self._retry_heap = []
                     self._failing_slots = set()
@@ -1813,6 +1835,11 @@ class BaseDownloader(ABC):
         if self._fatal_claimed:
             return _Requeue(part_num)
         now = self._retry_now()
+        if cancelled:
+            stalls = self._stall_requeues.get(item, 0) + 1
+            self._stall_requeues[item] = stalls
+            # 같은 항목이 거듭 멎는다 — 그 뒤로는 연결 오류처럼 센다
+            cancelled = stalls <= _free_stall_requeues()
         if cancelled:
             self._failing_slots.discard(part_num)
             self._stalled_slots.add(part_num)
@@ -2099,6 +2126,7 @@ class BaseDownloader(ABC):
         samples = 0
         self._measured_at = self._now()
         self._measured_paused = self.s.model.paused_seconds
+        self._stall_paused_seen = self._measured_paused
         self._monitor_stop.wait(sample_seconds)
         deadline = self._now()
         while self._monitoring():

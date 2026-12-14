@@ -4,6 +4,7 @@
 같은 모양 · 같은 예외 위계를 내는지, 엔진이 바깥에서 건 취소로 기다리던 전송이 바로 돌아오는지 잰다.
 """
 
+import math
 import socket
 import threading
 import time
@@ -193,29 +194,71 @@ def test_closing_a_half_read_response_lets_the_next_request_through(
 ) -> None:
     """반쯤 읽은 응답을 닫으면 같은 전송의 다음 요청이 온전히 받아야 한다.
 
-    첫 GET에서 조각 하나만 읽고 close, 같은 전송으로 다시 GET
-    -> 둘째 본문이 BODY 전체
+    첫 GET은 8192바이트 보낸 뒤 멈춤 — 조각 하나만 읽고 close, 같은 전송으로 다시 GET
+    -> close 전 전송 중 1개 · 뒤 0개, 둘째 본문이 BODY 전체
     """
-    with scripted_server(_range_script) as server:
+
+    def script(request: SeenRequest) -> Reply:
+        if request.index == 0:
+            return Reply(body=BODY, stall_after=CHUNK)
+        return Reply(body=BODY)
+
+    with scripted_server(script) as server:
         first = transport.get(server.url(), stream=True, timeout=5)
         next(iter(first.iter_content(CHUNK)))
+        active_before = len(transport._active)
         first.close()
+        active_after = len(transport._active)
         second = transport.get(server.url(), timeout=5)
 
+    assert (active_before, active_after) == (1, 0)
     assert second.content == BODY
 
 
 def test_leaving_with_closes_the_response_and_drops_the_rest(transport: CurlTransport) -> None:
     """with를 나가면 응답이 닫혀 남은 본문을 더 내주지 않아야 한다.
 
-    with 안에서 조각 하나만 읽고 나감
-    -> 나간 뒤 iter_content가 아무것도 내주지 않음
+    서버가 8192바이트 보낸 뒤 멈춤 — with 안에서 조각 하나만 읽고 나감
+    -> 나간 뒤 전송 중 0개, iter_content가 아무것도 내주지 않음
     """
-    with scripted_server(_range_script) as server:
+    with scripted_server(lambda request: Reply(body=BODY, stall_after=CHUNK)) as server:
         with transport.get(server.url(), stream=True, timeout=5) as response:
             next(iter(response.iter_content(CHUNK)))
+        active_after = len(transport._active)
 
+    assert active_after == 0
     assert list(response.iter_content(CHUNK)) == []
+
+
+def test_a_failed_status_check_closes_the_transfer(transport: CurlTransport) -> None:
+    """raise_for_status가 4xx · 5xx로 던질 때 본문이 남은 전송을 끊어야 한다.
+
+    503 머리 뒤 본문 8192바이트 보내고 멈춤(stream=True)
+    -> HTTPError, 그 뒤 전송 중 0개
+    """
+    reply = Reply(status=503, body=BODY, stall_after=CHUNK)
+    with scripted_server(lambda request: reply) as server:
+        response = transport.get(server.url(), stream=True, timeout=5)
+        with pytest.raises(requests.HTTPError):
+            response.raise_for_status()
+        active_after = len(transport._active)
+
+    assert active_after == 0
+
+
+def test_a_non_ascii_path_is_sent_percent_encoded(transport: CurlTransport) -> None:
+    """주소에 비ASCII 문자가 있으면 requests처럼 UTF-8 퍼센트 인코딩으로 보내야 한다.
+
+    GET /가.m4s, /%EA%B0%80b.m4s(이미 인코딩된 것)
+    -> 서버가 받은 대상 /%EA%B0%80.m4s · /%EA%B0%80b.m4s, 둘 다 200
+    """
+    with scripted_server(lambda request: Reply(body=b"ok")) as server:
+        first = transport.get(server.url("/가.m4s"), timeout=5)
+        second = transport.get(server.url("/%EA%B0%80b.m4s"), timeout=5)
+        targets = [request.target for request in server.seen()]
+
+    assert targets == ["/%EA%B0%80.m4s", "/%EA%B0%80b.m4s"]
+    assert (first.status_code, second.status_code) == (200, 200)
 
 
 def test_waiting_longer_than_the_timeout_between_reads_does_not_time_out(
@@ -556,14 +599,18 @@ def test_the_threads_requests_session_hooks_see_curl_responses() -> None:
 
 
 def _cancel_when_stalled(watch: transport_module.TransferWatch, after: float) -> list[float]:
-    """다른 스레드에서 멎은 시간이 after초를 넘으면 취소를 걸고, 건 시각을 적는다."""
+    """다른 스레드에서 멎은 시간이 after초를 넘으면 취소를 걸고, 건 시각을 적는다.
+
+    10초 안에 after초에 닿지 않으면 시각 대신 nan을 적고 취소한다 — 테스트의 시각 단언이 실패한다.
+    """
     marks: list[float] = []
 
     def run() -> None:
         deadline = time.monotonic() + 10
         while watch.stalled_seconds() < after and time.monotonic() < deadline:
             time.sleep(0.02)
-        marks.append(time.monotonic())
+        reached = watch.stalled_seconds() >= after
+        marks.append(time.monotonic() if reached else math.nan)
         watch.cancel(transport_module.CANCEL_STALL, watch.stalled_seconds())
 
     threading.Thread(target=run, daemon=True).start()
@@ -596,15 +643,16 @@ def test_waiting_for_response_headers_returns_at_once_when_cancelled(
     """응답 머리를 기다리는 요청도 취소를 걸면 곧바로 TransferCancelled로 돌아와야 한다.
 
     서버가 연결만 받고 답하지 않음(timeout=30), 멎은 지 0.5초에 취소
-    -> get이 TransferCancelled, 취소 뒤 CANCEL_RETURN초 안에 돌아옴
+    -> get이 TransferCancelled, 멎은 시간 0.5초 이상, 취소 뒤 CANCEL_RETURN초 안에 돌아옴
     """
     with scripted_server(lambda request: Reply(silent=True)) as server:
         with transport_module.watching() as watch:
             marks = _cancel_when_stalled(watch, 0.5)
-            with pytest.raises(TransferCancelled):
+            with pytest.raises(TransferCancelled) as caught:
                 transport.get(server.url(), stream=True, timeout=30)
             returned = time.monotonic()
 
+    assert caught.value.stalled_seconds >= 0.5
     assert returned - marks[0] < CANCEL_RETURN
 
 
