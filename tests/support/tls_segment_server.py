@@ -1,0 +1,137 @@
+"""벤치마크용 루프백 HTTPS 세그먼트 서버 — 별 프로세스로 띄운다 (#396).
+
+전송 벤치마크(``tests/bench/engine/test_transport_bench.py``)가 쓴다. 서버를 받는 쪽과 다른
+프로세스로 띄워 받는 쪽 CPU 시간에 서버 몫이 섞이지 않게 한다.
+
+인증서는 그 자리에서 만든 자기 서명 인증서다(주체 대체 이름 IP 127.0.0.1). pycryptodome(이미
+의존성이다)으로 RSA 키를 만들고 X.509 인증서를 DER로 직접 엮는다 — 키 파일을 저장소에 두지
+않는다. 받는 쪽은 ``REQUESTS_CA_BUNDLE``에 이 인증서를 넣어 확인을 켠 채로 받는다.
+
+서버는 모든 GET에 같은 본문(``size``바이트)을 200으로 답한다. ``pace``를 주면 연결 하나가 초당
+그 바이트만큼만 보내고(CDN 한 연결의 속도 흉내), ``ttfb``를 주면 머리를 보내기 전에 그 시간을
+쉰다(요청 왕복 흉내).
+
+실행: ``python -m tests.support.tls_segment_server <인증서> <키> <size> <pace> <ttfb>`` —
+듣는 포트를 표준 출력 첫 줄에 적는다.
+"""
+
+import datetime
+import os
+import ssl
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from Crypto.Hash import SHA256
+from Crypto.PublicKey import RSA
+from Crypto.Signature import pkcs1_15
+
+_PACE_STEP = 64 * 1024  # 속도를 줄 때 한 번에 보내는 바이트 — 그만큼 보내고 쉰다
+_KEY_BITS = 2048  # 인증서 RSA 키 길이(비트)
+_VALID_DAYS = 2  # 인증서 유효 기간(일) — 벤치마크 한 번만 쓴다
+
+# X.509에 쓰는 객체 식별자(DER로 인코딩한 값)
+_OID_SHA256_RSA = bytes.fromhex("2a864886f70d01010b")  # sha256WithRSAEncryption
+_OID_COMMON_NAME = bytes.fromhex("550403")  # commonName
+_OID_SUBJECT_ALT_NAME = bytes.fromhex("551d11")  # subjectAltName
+_OID_BASIC_CONSTRAINTS = bytes.fromhex("551d13")  # basicConstraints
+
+
+def _tlv(tag: int, value: bytes) -> bytes:
+    """DER 값 하나(태그 · 길이 · 값)를 만든다."""
+    length = len(value)
+    if length < 0x80:
+        size = bytes([length])
+    else:
+        raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+        size = bytes([0x80 | len(raw)]) + raw
+    return bytes([tag]) + size + value
+
+
+def _seq(*items: bytes) -> bytes:
+    return _tlv(0x30, b"".join(items))
+
+
+def _utc(moment: datetime.datetime) -> bytes:
+    return _tlv(0x17, moment.strftime("%y%m%d%H%M%SZ").encode("ascii"))
+
+
+def make_certificate(directory: Path) -> tuple[Path, Path]:
+    """127.0.0.1용 자기 서명 인증서와 키를 directory에 PEM으로 쓴다.
+
+    Returns:
+        (인증서 경로, 키 경로)
+    """
+    key = RSA.generate(_KEY_BITS)
+    algorithm = _seq(_tlv(0x06, _OID_SHA256_RSA), _tlv(0x05, b""))
+    name = _seq(_tlv(0x31, _seq(_tlv(0x06, _OID_COMMON_NAME), _tlv(0x0C, b"127.0.0.1"))))
+    now = datetime.datetime.now(datetime.UTC)
+    validity = _seq(
+        _utc(now - datetime.timedelta(hours=1)), _utc(now + datetime.timedelta(days=_VALID_DAYS))
+    )
+    alt_name = _seq(_tlv(0x87, bytes([127, 0, 0, 1])))  # iPAddress
+    ca = _seq(_tlv(0x01, b"\xff"))  # cA TRUE — 자기 서명 인증서를 신뢰 시작점으로 쓴다
+    extensions = _tlv(
+        0xA3,
+        _seq(
+            _seq(_tlv(0x06, _OID_BASIC_CONSTRAINTS), _tlv(0x04, ca)),
+            _seq(_tlv(0x06, _OID_SUBJECT_ALT_NAME), _tlv(0x04, alt_name)),
+        ),
+    )
+    serial = int.from_bytes(os.urandom(8), "big") >> 1
+    tbs = _seq(
+        _tlv(0xA0, _tlv(0x02, b"\x02")),  # 판 v3
+        _tlv(0x02, serial.to_bytes(8, "big")),
+        algorithm,
+        name,
+        validity,
+        name,
+        key.publickey().export_key("DER"),
+        extensions,
+    )
+    signature = pkcs1_15.new(key).sign(SHA256.new(tbs))
+    der = _seq(tbs, algorithm, _tlv(0x03, b"\x00" + signature))
+    cert_path = directory / "segment-cert.pem"
+    key_path = directory / "segment-key.pem"
+    cert_path.write_text(ssl.DER_cert_to_PEM_cert(der), encoding="ascii")
+    key_path.write_bytes(key.export_key("PEM", pkcs=8))
+    return cert_path, key_path
+
+
+def serve(cert: str, key: str, size: int, pace: float, ttfb: float) -> None:
+    """HTTPS 세그먼트 서버를 띄우고 듣는 포트를 표준 출력에 적은 뒤 멈출 때까지 답한다."""
+    body = os.urandom(size)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 — 부모 이름
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 — http.server 이름
+            if ttfb:
+                time.sleep(ttfb)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Type", "video/mp4")
+            self.end_headers()
+            if not pace:
+                self.wfile.write(body)
+                return
+            for offset in range(0, len(body), _PACE_STEP):
+                self.wfile.write(body[offset : offset + _PACE_STEP])
+                time.sleep(_PACE_STEP / pace)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    sys.stdout.write(f"{server.server_address[1]}\n")
+    sys.stdout.flush()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    serve(sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]))
