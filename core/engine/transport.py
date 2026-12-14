@@ -5,22 +5,143 @@
 응답과 같은 모양의 응답(``TransportResponse``)을 돌려준다. 클라이언트를 바꿀 때는 이 모듈의
 구현만 바꾸고 받기 루프는 그대로 둔다(#396 — 바깥에서 읽기를 끊을 수 있는 클라이언트로 바꾼다).
 
-지금 구현(``RequestsTransport``)은 ``requests`` 그대로다. 시간 제한 · 쿠키 · 리다이렉트 ·
-프록시 · CA · 예외는 전에 ``requests.Session``을 직접 부를 때와 같다. 전송 계층은 예외를
-감싸지 않는다 — ``requests`` 예외가 그대로 올라와 엔진의 연결 오류 판정(``NetworkLostError``)과
-실패 키가 그대로 받는다.
+구현은 둘이다.
+
+- ``CurlTransport``(기본, #396): pycurl(libcurl)로 받는다. 워커가 전송 안에서 기다리는 동안 엔진이
+  ``TransferWatch``로 멎은 시간을 읽고 바깥에서 취소할 수 있다 — requests는 읽기 시간 제한 말고는
+  기다리는 읽기를 끊을 수단이 없었다. 시간 제한 · 쿠키 · 리다이렉트 · 프록시 · CA는 requests와
+  맞추고, 오류는 requests가 같은 상황에서 던지는 예외로 올린다 — 엔진의 연결 오류 판정
+  (``NetworkLostError``)과 실패 키가 그대로 받는다
+- ``RequestsTransport``: ``requests`` 그대로다. 환경 변수 ``CVDV2_HTTP_TRANSPORT=requests``로
+  고른다(되돌리기 · 비교용). 기다리는 읽기를 끊지 못하므로 멎은 요청 취소가 듣지 않는다
 
 테스트는 받기 모듈의 ``get_thread_session`` 자리에 가짜 세션을 꽂는다. 그 이름이 이 이음매다.
 가짜 세션은 아래 두 Protocol의 모양만 맞추면 된다 — ``requests.Session``도 그 모양이다.
 """
 
-from collections.abc import Iterator, Mapping
+import math
+import os
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from datetime import timedelta
 from types import TracebackType
 from typing import Protocol, Self
 
+import pycurl
 import requests
+import requests.certs
+import requests.utils
+from requests.structures import CaseInsensitiveDict
 
 from core.engine import session as requests_sessions
+
+# 이 환경 변수가 "requests"면 다운로드 경로가 pycurl 대신 requests 구현으로 받는다(#396) — 되돌리기 ·
+# 비교용이다. 요청마다 읽으므로 실행 중에 바꾸면 그 뒤에 만드는 요청부터 따른다
+TRANSPORT_ENV = "CVDV2_HTTP_TRANSPORT"
+REQUESTS_TRANSPORT = "requests"  # TRANSPORT_ENV에 넣으면 requests 구현을 쓰는 값
+
+CANCEL_STALL = "stall"  # 받은 바이트 없이 정한 시간이 지나 엔진이 취소했다(#396)
+CANCEL_STOP = "stop"  # 다운로드를 중지해 엔진이 취소했다
+
+_PUMP_WAIT_SECONDS = 0.1  # 받을 것이 없을 때 소켓을 기다리는 한 번의 길이(초) — 취소를 보는 간격
+_IDLE_SLEEP_SECONDS = 0.01  # libcurl이 기다릴 소켓을 주지 않을 때 쉬는 시간(초) — 헛돌기 막기
+_MAX_REDIRECTS = 30  # GET이 따라가는 리다이렉트 수 한도 — requests 기본값과 같다
+_SUPPRESS_CONNECT_HEADERS = 265  # CURLOPT_SUPPRESS_CONNECT_HEADERS — pycurl에 이름이 없다
+# libcurl이 풀 수 있는 본문 압축만 알린다. requests가 알리는 목록(gzip · deflate)과 같다
+_DECODABLE = {"gzip": pycurl.VERSION_LIBZ, "deflate": pycurl.VERSION_LIBZ}
+
+
+class TransferCancelled(requests.ConnectionError):
+    """엔진이 전송을 취소했다 — 받기 루프의 요청 예외 처리가 그대로 받는다 (#396).
+
+    연결 오류의 하위다. 엔진은 사유(``reason``)를 보고 실패와 따로 센다 — 멎어서 취소한 요청은
+    다시 요청하고, 중지로 취소한 요청은 다시 넣지 않는다.
+    """
+
+    def __init__(self, reason: str, stalled_seconds: float = 0.0) -> None:
+        super().__init__(f"전송 취소 — {reason}")
+        self.reason = reason  # CANCEL_STALL · CANCEL_STOP
+        self.stalled_seconds = stalled_seconds  # 취소할 때까지 받은 바이트 없이 지난 시간(초)
+
+
+class TransferWatch:
+    """워커 스레드 하나의 전송을 지켜보고 바깥에서 취소하는 자리 (#396).
+
+    엔진의 관측 루프가 ``stalled_seconds``로 멎은 시간을 읽고 ``cancel``로 취소를 건다. 전송은
+    받는 동안 이 객체에 진행을 적고, 취소가 걸려 있으면 그 자리에서 ``TransferCancelled``를 던진다.
+
+    멎은 시간은 **워커가 전송 안에서 기다리는 동안**만 센다 — 연결 · 응답 머리 대기 · 본문 대기를
+    모두 넣고, 바이트(머리 포함)가 올 때마다 다시 센다. 워커가 받은 조각을 쓰는 동안이나 일시정지로
+    서 있는 동안은 세지 않는다. 그래서 느리게라도 흐르는 연결은 멎은 것으로 보지 않는다(#347).
+    """
+
+    __slots__ = ("_reason", "_since", "_stalled")
+
+    def __init__(self) -> None:
+        self._reason: str | None = None  # 걸린 취소의 사유 — 처음 건 것만 남긴다
+        self._since: float | None = None  # 지금 기다림을 시작했거나 마지막으로 받은 시각
+        self._stalled = 0.0  # 취소를 걸 때 읽은 멎은 시간(초)
+
+    @property
+    def reason(self) -> str | None:
+        """걸린 취소의 사유. 취소가 없으면 None."""
+        return self._reason
+
+    def cancel(self, reason: str, stalled_seconds: float = 0.0) -> None:
+        """취소를 건다 — 다른 스레드에서 불러도 된다. 이미 걸려 있으면 처음 것을 둔다."""
+        if self._reason is None:
+            self._stalled = stalled_seconds
+            self._reason = reason
+
+    def stalled_seconds(self) -> float:
+        """워커가 전송 안에서 받은 바이트 없이 기다린 시간(초). 기다리고 있지 않으면 0."""
+        since = self._since
+        return 0.0 if since is None else time.monotonic() - since
+
+    def restart_clock(self) -> None:
+        """멎은 시간을 지금부터 다시 센다 — 일시정지에서 재개한 뒤 엔진이 부른다."""
+        if self._since is not None:
+            self._since = time.monotonic()
+
+    def raise_if_cancelled(self) -> None:
+        """취소가 걸려 있으면 ``TransferCancelled``를 던진다."""
+        if self._reason is not None:
+            raise TransferCancelled(self._reason, self._stalled)
+
+    def _enter(self) -> None:
+        self._since = time.monotonic()
+
+    def _progress(self) -> None:
+        if self._since is not None:
+            self._since = time.monotonic()
+
+    def _leave(self) -> None:
+        self._since = None
+
+
+_watch_local = threading.local()
+
+
+@contextmanager
+def watching() -> Iterator[TransferWatch]:
+    """이 블록 안에서 호출한 스레드가 보내는 요청을 지켜볼 ``TransferWatch``를 건다 (#396).
+
+    엔진이 워커의 항목 하나를 받는 동안 건다. 블록을 나가면 뗀다. 겹쳐 걸면 안쪽 것이 이긴다.
+    """
+    previous = getattr(_watch_local, "watch", None)
+    watch = TransferWatch()
+    _watch_local.watch = watch
+    try:
+        yield watch
+    finally:
+        _watch_local.watch = previous
+
+
+def _current_watch() -> TransferWatch | None:
+    return getattr(_watch_local, "watch", None)
 
 
 class TransportResponse(Protocol):
@@ -182,14 +303,507 @@ class RequestsTransport:
         return RequestsResponse(self._session.head(url, timeout=timeout))
 
 
+def _default_headers() -> list[str]:
+    """요청마다 싣는 헤더 — requests가 기본으로 싣는 것과 같다(본문 압축 목록은 따로 넣는다)."""
+    headers = requests.utils.default_headers()
+    return [f"{name}: {value}" for name, value in headers.items() if name != "Accept-Encoding"]
+
+
+def _accept_encoding() -> str:
+    """알릴 본문 압축 목록 — requests가 알리는 것 가운데 libcurl이 풀 수 있는 것만."""
+    features = pycurl.version_info()[4]
+    wanted = requests.utils.default_headers()["Accept-Encoding"].split(",")
+    names = [name.strip() for name in wanted]
+    return ", ".join(name for name in names if features & _DECODABLE.get(name, 0))
+
+
+def _ca_bundle() -> str:
+    """서버 인증서를 확인할 CA 묶음 — requests와 같은 차례로 고른다(환경 변수 → certifi)."""
+    return (
+        os.environ.get("REQUESTS_CA_BUNDLE")
+        or os.environ.get("CURL_CA_BUNDLE")
+        or requests.certs.where()
+    )
+
+
+def _proxy_for(url: str) -> str:
+    """url에 쓸 프록시 — requests와 같이 정한다. 없으면 빈 문자열(프록시 안 씀).
+
+    환경 변수와 OS 설정(Windows 레지스트리 · macOS 시스템 설정)을 ``urllib.request.getproxies``로
+    읽고 ``no_proxy``를 따른다. libcurl은 레지스트리를 읽지 않으므로 여기서 정해 넘긴다.
+    """
+    proxies = requests.utils.get_environ_proxies(url)
+    return requests.utils.select_proxy(url, proxies) or ""
+
+
+# 받다가 끊긴 오류 — 응답 머리 전이면 연결 오류, 본문을 받는 중이면 requests처럼 ChunkedEncodingError
+_CUT_ERRORS = frozenset(
+    {pycurl.E_PARTIAL_FILE, pycurl.E_RECV_ERROR, pycurl.E_GOT_NOTHING, pycurl.E_SEND_ERROR}
+)
+_SSL_ERRORS = frozenset(
+    {
+        pycurl.E_SSL_CONNECT_ERROR,
+        pycurl.E_PEER_FAILED_VERIFICATION,
+        pycurl.E_SSL_CACERT_BADFILE,
+        pycurl.E_SSL_CERTPROBLEM,
+        pycurl.E_SSL_CIPHER,
+    }
+)
+
+
+def _request_error(
+    code: int, message: str, headers_ready: bool, connected: bool
+) -> requests.RequestException:
+    """libcurl 오류 번호를 requests가 같은 상황에서 던지는 예외로 바꾼다.
+
+    엔진의 재요청 · 회선 끊김 판정(``_is_network_error``)과 실패 키가 requests 예외 위계를 보므로
+    그 위계 그대로 올린다. 모르는 번호는 연결 오류로 본다 — 다시 요청할 여지를 남긴다.
+    """
+    if code == pycurl.E_OPERATION_TIMEDOUT:
+        if headers_ready:
+            # requests도 본문을 받다가 읽기 시간이 다하면 연결 오류로 올린다
+            return requests.ConnectionError(message)
+        if not connected:
+            return requests.exceptions.ConnectTimeout(message)
+        return requests.exceptions.ReadTimeout(message)
+    if code in _CUT_ERRORS:
+        if headers_ready:
+            return requests.exceptions.ChunkedEncodingError(message)
+        return requests.ConnectionError(message)
+    if code in _SSL_ERRORS:
+        return requests.exceptions.SSLError(message)
+    if code == pycurl.E_COULDNT_RESOLVE_PROXY:
+        return requests.exceptions.ProxyError(message)
+    if code == pycurl.E_TOO_MANY_REDIRECTS:
+        return requests.TooManyRedirects(message)
+    if code == pycurl.E_UNSUPPORTED_PROTOCOL:
+        return requests.exceptions.InvalidSchema(message)
+    if code == pycurl.E_URL_MALFORMAT:
+        return requests.exceptions.InvalidURL(message)
+    if code == pycurl.E_BAD_CONTENT_ENCODING:
+        return requests.exceptions.ContentDecodingError(message)
+    return requests.ConnectionError(message)
+
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})  # libcurl이 GET에서 따라가는 상태
+
+
+class CurlResponse:
+    """pycurl easy handle 하나의 응답 — ``TransportResponse`` 모양이다 (#396).
+
+    본문은 워커가 읽을 때만 받는다(``iter_content``가 multi handle을 돌린다). 그래서 워커가 조각을
+    쓰거나 일시정지로 서 있는 동안은 소켓에서 더 읽지 않는다 — requests의 스트리밍과 같다.
+    전송이 끝나면(다 받음 · 오류 · 취소) easy handle을 전송에 돌려준다. 닫으면 남은 본문을 버리고
+    연결을 끊는다.
+    """
+
+    def __init__(
+        self,
+        transport: "CurlTransport",
+        easy: pycurl.Curl,
+        url: str,
+        follow: bool,
+    ) -> None:
+        self._transport = transport
+        self._easy: pycurl.Curl | None = easy
+        self._watch = _current_watch()
+        self._follow = follow
+        self._chunks: deque[bytes] = deque()  # 받아 두었지만 아직 내주지 않은 본문 조각
+        self._buffered = 0  # _chunks의 바이트 합
+        self._block_status: int | None = None  # 지금 받는 머리 묶음의 상태 코드
+        self._block_reason = ""
+        self._block_headers: CaseInsensitiveDict = CaseInsensitiveDict()
+        self._status = 0
+        self._reason = ""
+        self._headers: CaseInsensitiveDict = CaseInsensitiveDict()
+        self._headers_ready = False  # 마지막(리다이렉트 · 1xx가 아닌) 응답의 머리를 다 받았다
+        self._done = False  # 전송이 끝났다(다 받음 · 오류 · 취소)
+        self._error: BaseException | None = None  # 전송이 오류로 끝났으면 그 예외
+        self._started = time.monotonic()
+        self._elapsed = timedelta(0)  # 요청부터 응답 머리를 다 받을 때까지 걸린 시간
+        self._content: bytes | None = None  # content로 한 번 읽은 본문
+        self.url = url  # 마지막으로 받은 주소 — 리다이렉트를 따라갔으면 옮겨 간 주소
+
+    # ------------------------------------------------------------ libcurl 콜백
+
+    def _on_header(self, line: bytes) -> None:
+        if self._watch is not None:
+            self._watch._progress()
+        text = line.decode("iso-8859-1")
+        if text.startswith("HTTP/"):
+            parts = text.split(None, 2)
+            self._block_status = int(parts[1]) if len(parts) > 1 else 0
+            self._block_reason = parts[2].strip() if len(parts) > 2 else ""
+            self._block_headers = CaseInsensitiveDict()
+            return
+        if text in ("\r\n", "\n"):
+            self._end_header_block()
+            return
+        name, sep, value = text.partition(":")
+        if not sep:
+            return
+        name, value = name.strip(), value.strip()
+        if name in self._block_headers:
+            value = f"{self._block_headers[name]}, {value}"  # requests처럼 같은 이름은 잇는다
+        self._block_headers[name] = value
+
+    def _end_header_block(self) -> None:
+        status = self._block_status or 0
+        if 100 <= status < 200:
+            return  # 중간 응답 — 뒤에 진짜 응답이 온다
+        if self._follow and status in _REDIRECT_STATUSES and "location" in self._block_headers:
+            return  # libcurl이 따라간다
+        self._status = status
+        self._reason = self._block_reason
+        self._headers = self._block_headers
+        if not self._headers_ready:
+            self._headers_ready = True
+            self._elapsed = timedelta(seconds=time.monotonic() - self._started)
+
+    def _on_body(self, data: bytes) -> None:
+        if self._watch is not None:
+            self._watch._progress()
+        self._chunks.append(data)
+        self._buffered += len(data)
+
+    # ------------------------------------------------------------ 받기
+
+    def _pump(self, ready: Callable[[], bool]) -> None:
+        """``ready()``가 참이 되거나 전송이 끝날 때까지 multi handle을 돌린다.
+
+        이 안에서 기다리는 시간이 멎은 시간이다(``TransferWatch``). 취소는 소켓을 기다리는 사이마다
+        (``_PUMP_WAIT_SECONDS``) 본다 — 걸려 있으면 연결을 끊고 ``TransferCancelled``를 던진다.
+        libcurl의 진행 콜백으로 보지 않는 까닭: libcurl 8.23은 연결을 맺는 동안 진행 콜백을 부르지
+        않아, 연결 단계에서 건 취소가 연결 시간 제한까지 늦었다(#396 실측).
+        """
+        watch = self._watch
+        if watch is not None:
+            watch._enter()
+        try:
+            while not ready() and not self._done:
+                if watch is not None and watch.reason is not None:
+                    self._abort()
+                    watch.raise_if_cancelled()
+                self._transport._drive()
+                if ready() or self._done:
+                    break
+                if self._transport._multi.select(_PUMP_WAIT_SECONDS) == -1:
+                    time.sleep(_IDLE_SLEEP_SECONDS)
+        finally:
+            if watch is not None:
+                watch._leave()
+
+    def _finish(self, code: int, message: str) -> None:
+        """전송이 끝났을 때 전송(``CurlTransport``)이 부른다 — 오류면 예외로 바꿔 둔다."""
+        easy = self._easy
+        if easy is None:
+            return
+        if code:
+            connected = bool(easy.getinfo(pycurl.PRIMARY_IP))
+            error = _request_error(code, message, self._headers_ready, connected)
+            error.__cause__ = pycurl.error(code, message)
+            self._error = error
+        else:
+            self.url = easy.getinfo(pycurl.EFFECTIVE_URL) or self.url
+            if not self._headers_ready:
+                # 머리 끝 줄을 못 본 채 끝났다 — libcurl이 아는 상태 코드로 채운다
+                self._status = easy.getinfo(pycurl.RESPONSE_CODE)
+                self._headers = self._block_headers
+                self._headers_ready = True
+                self._elapsed = timedelta(seconds=time.monotonic() - self._started)
+        self._done = True
+        self._easy = None
+        self._transport._release(easy)
+
+    def _abort(self) -> None:
+        """전송을 끊고 easy handle을 돌려준다 — 받지 않은 본문은 버린다."""
+        easy = self._easy
+        if easy is None:
+            return
+        self._done = True
+        self._easy = None
+        self._transport._release(easy, abort=True)
+
+    def _wait_for_headers(self) -> None:
+        self._pump(lambda: self._headers_ready)
+        if self._error is not None and not self._headers_ready:
+            raise self._error
+        if self._headers_ready:
+            self._call_session_hooks()
+
+    def _call_session_hooks(self) -> None:
+        """그 스레드 requests 세션의 응답 hook을 부른다 — requests 구현과 같은 자리에서 불린다.
+
+        구간 입력의 조회 시간 재기가 이 hook으로 요청 수 · 크기를 센다. 세션이 아직 없으면 단
+        hook도 없다.
+        """
+        session = requests_sessions.existing_thread_session()
+        if session is None:
+            return
+        for hook in list(session.hooks.get("response", [])):
+            hook(self)
+
+    def _read_all(self) -> bytes:
+        self._pump(lambda: False)
+        if self._error is not None:
+            raise self._error
+        body = b"".join(self._chunks)
+        self._chunks.clear()
+        self._buffered = 0
+        return body
+
+    # ------------------------------------------------------------ TransportResponse
+
+    @property
+    def status_code(self) -> int:
+        """HTTP 상태 코드."""
+        return self._status
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        """응답 헤더 — 이름의 대소문자를 가리지 않는다."""
+        return self._headers
+
+    @property
+    def reason(self) -> str:
+        """상태 줄의 사유 문구."""
+        return self._reason
+
+    @property
+    def elapsed(self) -> timedelta:
+        """요청부터 응답 머리를 다 받을 때까지 걸린 시간 — requests의 ``elapsed``와 같은 뜻."""
+        return self._elapsed
+
+    @property
+    def content(self) -> bytes:
+        """본문 전체 — 스트리밍 응답이면 남은 본문을 다 받는다. 처음 읽은 값을 둔다."""
+        cached = self._content
+        if cached is None:
+            cached = self._read_all()
+            self._content = cached
+        return cached
+
+    @property
+    def text(self) -> str:
+        """본문을 응답 헤더의 문자 인코딩으로 푼 문자열.
+
+        헤더가 인코딩을 말하지 않으면 requests와 같이 ``text/*``는 ISO-8859-1이고, 그 밖은
+        UTF-8로 푼다(requests는 내용으로 짐작한다 — 다운로드 경로의 플레이리스트는 ASCII다).
+        """
+        encoding = requests.utils.get_encoding_from_headers(self._headers) or "utf-8"
+        try:
+            return str(self.content, encoding, errors="replace")
+        except LookupError:
+            return str(self.content, "utf-8", errors="replace")
+
+    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+        """본문을 ``chunk_size``바이트씩 읽는다(마지막 조각은 짧을 수 있다).
+
+        끊김 · 시간 초과는 requests 예외로, 엔진의 취소는 ``TransferCancelled``로 올라온다.
+        """
+        while True:
+            if self._buffered < chunk_size and not self._done:
+                self._pump(lambda: self._buffered >= chunk_size)
+            if self._buffered >= chunk_size or (self._done and self._buffered):
+                yield self._take(chunk_size)
+                continue
+            if self._error is not None:
+                raise self._error
+            return
+
+    def _take(self, size: int) -> bytes:
+        pieces: list[bytes] = []
+        wanted = size
+        while wanted and self._chunks:
+            head = self._chunks[0]
+            if len(head) <= wanted:
+                pieces.append(self._chunks.popleft())
+                wanted -= len(head)
+            else:
+                pieces.append(head[:wanted])
+                self._chunks[0] = head[wanted:]
+                wanted = 0
+        taken = pieces[0] if len(pieces) == 1 else b"".join(pieces)
+        self._buffered -= len(taken)
+        return taken
+
+    def raise_for_status(self) -> None:
+        """4xx · 5xx면 ``requests.HTTPError``를 던진다 — 문구와 ``response``는 requests와 같다."""
+        status = self._status
+        if 400 <= status < 500:
+            kind = "Client Error"
+        elif 500 <= status < 600:
+            kind = "Server Error"
+        else:
+            return
+        raise requests.HTTPError(
+            f"{status} {kind}: {self._reason} for url: {self.url}", response=self
+        )
+
+    def close(self) -> None:
+        """응답을 닫는다 — 다 받지 않았으면 남은 본문을 버리고 연결을 끊는다."""
+        self._abort()
+        self._chunks.clear()
+        self._buffered = 0
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+class CurlTransport:
+    """pycurl로 요청을 보내는 전송 — 워커 스레드 하나가 하나를 쓴다 (#396).
+
+    요청마다 easy handle 하나를 쓰고, 끝난 handle은 다음 요청에 다시 쓴다. handle들은 이 전송의
+    multi handle 하나에 붙어 연결 캐시를 같이 쓴다 — 같은 서버로 가는 다음 요청이 연결을 다시
+    쓴다(requests의 스레드별 세션과 같다). HTTP/1.1만 쓴다.
+
+    requests와 맞춘 것: 시간 제한(연결 · 받은 바이트 없는 시간 각각 ``timeout``초), GET만
+    리다이렉트를 따라감(HTTP · HTTPS로만, 30번까지), 기본 헤더, 본문 압축 풀기, 프록시(환경 변수 ·
+    OS 설정 · ``no_proxy``), CA 묶음(certifi), 쿠키를 싣지도 저장하지도 않음, 예외 위계.
+    """
+
+    def __init__(self) -> None:
+        self._multi = pycurl.CurlMulti()
+        self._idle: list[pycurl.Curl] = []  # 다시 쓸 easy handle
+        self._active: dict[int, CurlResponse] = {}  # id(easy) → 전송 중인 응답
+        self._headers = _default_headers()
+        self._encoding = _accept_encoding()
+
+    def get(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        stream: bool = False,
+        timeout: float | None = None,
+    ) -> CurlResponse:
+        """GET을 보낸다. 리다이렉트는 따라간다.
+
+        Args:
+            headers: 이 요청에만 더할 헤더(범위 요청의 ``Range`` 등)
+            stream: 참이면 본문을 ``iter_content``로 나눠 읽는다. 거짓이면 다 받아 둔다
+            timeout: 연결 · 받은 바이트 없는 시간 각각의 한도(초)
+        """
+        response = self._start(url, headers, timeout, head=False)
+        response._wait_for_headers()
+        if not stream:
+            response.content  # noqa: B018 — 본문을 다 받아 둔다(requests의 stream=False와 같다)
+        return response
+
+    def head(self, url: str, *, timeout: float | None = None) -> CurlResponse:
+        """HEAD를 보낸다. 리다이렉트는 따라가지 않는다."""
+        response = self._start(url, None, timeout, head=True)
+        response._wait_for_headers()
+        response._read_all()
+        return response
+
+    def _start(
+        self,
+        url: str,
+        headers: Mapping[str, str] | None,
+        timeout: float | None,
+        head: bool,
+    ) -> CurlResponse:
+        watch = _current_watch()
+        if watch is not None:
+            watch.raise_if_cancelled()
+        easy = self._idle.pop() if self._idle else pycurl.Curl()
+        easy.reset()
+        response = CurlResponse(self, easy, url, follow=not head)
+        easy.setopt(pycurl.URL, url)
+        easy.setopt(pycurl.NOSIGNAL, 1)
+        easy.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
+        easy.setopt(pycurl.PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
+        easy.setopt(pycurl.REDIR_PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
+        if head:
+            easy.setopt(pycurl.NOBODY, 1)
+        else:
+            easy.setopt(pycurl.HTTPGET, 1)
+            easy.setopt(pycurl.FOLLOWLOCATION, 1)
+            easy.setopt(pycurl.MAXREDIRS, _MAX_REDIRECTS)
+        extra = [f"{name}: {value}" for name, value in (headers or {}).items()]
+        easy.setopt(pycurl.HTTPHEADER, self._headers + extra)
+        easy.setopt(pycurl.ACCEPT_ENCODING, self._encoding)
+        if timeout is not None:
+            easy.setopt(pycurl.CONNECTTIMEOUT_MS, max(1, int(timeout * 1000)))
+            # 받은 바이트가 timeout초 동안 없으면 끝낸다 — requests의 읽기 시간 제한과 같은 뜻
+            easy.setopt(pycurl.LOW_SPEED_LIMIT, 1)
+            easy.setopt(pycurl.LOW_SPEED_TIME, max(1, math.ceil(timeout)))
+        bundle = _ca_bundle()
+        easy.setopt(pycurl.CAPATH if os.path.isdir(bundle) else pycurl.CAINFO, bundle)
+        easy.setopt(pycurl.PROXY, _proxy_for(url))
+        easy.setopt(_SUPPRESS_CONNECT_HEADERS, 1)
+        easy.setopt(pycurl.HEADERFUNCTION, response._on_header)
+        easy.setopt(pycurl.WRITEFUNCTION, response._on_body)
+        self._active[id(easy)] = response
+        self._multi.add_handle(easy)
+        return response
+
+    def _drive(self) -> None:
+        """multi handle을 한 번 돌리고 끝난 전송을 그 응답에 알린다."""
+        while True:
+            status, _running = self._multi.perform()
+            if status != pycurl.E_CALL_MULTI_PERFORM:
+                break
+        while True:
+            queued, finished, failed = self._multi.info_read()
+            for easy in finished:
+                self._finished(easy, 0, "")
+            for easy, code, message in failed:
+                self._finished(easy, code, message)
+            if not queued:
+                break
+
+    def _finished(self, easy: pycurl.Curl, code: int, message: str) -> None:
+        response = self._active.get(id(easy))
+        if response is not None:
+            response._finish(code, message)
+
+    def _release(self, easy: pycurl.Curl, abort: bool = False) -> None:
+        """easy handle을 multi handle에서 떼어 다시 쓸 목록에 둔다.
+
+        끝나지 않은 전송을 떼면 libcurl이 그 연결을 닫는다 — 다음 요청이 반쯤 읽은 연결을 다시
+        쓰지 않는다.
+        """
+        self._active.pop(id(easy), None)
+        try:
+            self._multi.remove_handle(easy)
+        except pycurl.error:
+            pass
+        if abort:
+            # 반쯤 받은 handle은 버린다 — 다시 쓰면 libcurl이 남은 상태를 끌고 올 수 있다
+            easy.close()
+            return
+        self._idle.append(easy)
+
+
+_curl_local = threading.local()
+
+
 def get_thread_session() -> Transport:
     """호출한 스레드의 전송을 돌려준다 — 다운로드 경로의 이음매다.
 
-    전송은 그 스레드 전용 ``requests.Session``(``core.engine.session.get_thread_session``)을
-    부를 때마다 찾아 감싼다. 그래서 같은 스레드의 세션에 단 응답 hook(구간 입력의 조회 시간
-    재기)이 이 전송으로 보낸 요청에도 그대로 불린다.
+    기본은 그 스레드 전용 ``CurlTransport``다(#396 — 바깥에서 전송을 끊을 수 있다). 환경 변수
+    ``CVDV2_HTTP_TRANSPORT``가 ``requests``면 그 스레드 전용 ``requests.Session``
+    (``core.engine.session.get_thread_session``)을 감싼 ``RequestsTransport``를 돌려준다 —
+    되돌리기 · 비교용이다. 두 구현 모두 같은 스레드의 requests 세션에 단 응답 hook(구간 입력의
+    조회 시간 재기)을 부른다.
 
     받기 모듈은 이 함수를 같은 이름으로 가져와 부른다. 테스트가 그 이름에 가짜 세션을 꽂으므로
     이름을 바꾸지 않는다.
     """
-    return RequestsTransport(requests_sessions.get_thread_session())
+    if os.environ.get(TRANSPORT_ENV, "").strip().lower() == REQUESTS_TRANSPORT:
+        return RequestsTransport(requests_sessions.get_thread_session())
+    transport = getattr(_curl_local, "transport", None)
+    if transport is None:
+        transport = CurlTransport()
+        _curl_local.transport = transport
+    return transport
