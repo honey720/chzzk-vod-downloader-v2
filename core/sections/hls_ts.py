@@ -31,7 +31,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from core.media.hls import HlsPlaylist, parse_media_playlist
 from core.media.mpegts import TS_UNSUPPORTED, TsError, parse_ts
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.engine import integrity
 from core.engine.base import REQUEST_TIMEOUT
 from core.engine.decrypt import DecryptionError, decrypt_segment, looks_like_ts, sequence_iv

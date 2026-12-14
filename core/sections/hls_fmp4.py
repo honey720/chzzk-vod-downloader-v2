@@ -30,7 +30,7 @@ from urllib.parse import urljoin
 from core.media.fmp4 import parse_init_segment, read_media_segment
 from core.media.hls import parse_media_playlist
 from core.media.mp4 import MP4_UNSUPPORTED, Mp4Error
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.engine import integrity
 from core.engine.base import REQUEST_TIMEOUT
 from core.media.fmp4_index import Fmp4Head, Fmp4Init, Fmp4Segment

@@ -55,7 +55,7 @@ from dataclasses import dataclass
 import requests
 
 from core.media.mp4 import MP4_UNSUPPORTED, Mp4Error, fetch_mp4_head
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.engine.base import (
     DISK_SPACE_SHORT_WHOLE,
     REQUEST_TIMEOUT,

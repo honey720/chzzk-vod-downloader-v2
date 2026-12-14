@@ -72,7 +72,7 @@ from core.sections.hls_ts import (
     ts_segment_file_name,
 )
 from core.media.mpegts import TsError, parse_ts
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.engine.decrypt import DecryptionError, decrypt_segment, looks_like_ts
 from core.models.content import Content, ContentType

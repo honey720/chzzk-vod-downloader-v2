@@ -32,7 +32,7 @@ from fractions import Fraction
 from itertools import accumulate, chain, compress, islice, repeat
 from operator import add, le, mul, sub, truediv
 
-from core.engine.session import get_thread_session
+from core.engine.transport import get_thread_session
 from core.media.mp4_index import (
     Mp4Head,
     Mp4Index,
