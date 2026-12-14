@@ -9,8 +9,8 @@
 - `requests` — `CVDV2_HTTP_TRANSPORT=requests`
 - `curl` — 제품 그대로
 - `curl+<옵션>` — 제품에 libcurl 옵션 하나를 더 건다. 옵션마다 전후를 보려는 판이다
-- `curl+busywait` — 고침 전 대기 루프(libcurl이 정한 다음 호출 시각을 보지 않고 소켓만 0.1초까지
-  기다림)를 흉내 낸 대조군
+- `curl+waitfix` — 대기 루프 고침 후보를 흉내 낸다(소켓을 기다리기 전에 libcurl이 정한 다음 호출
+  시각을 본다)
 
 링크(link):
 

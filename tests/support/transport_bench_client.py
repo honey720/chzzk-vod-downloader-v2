@@ -31,22 +31,22 @@ OPTIONS: dict[str, tuple[str, int]] = {
     "nodelay": ("TCP_NODELAY", 1),
     "keepalive": ("TCP_KEEPALIVE", 1),
 }
-VARIANTS = ("requests", "curl", "curl+busywait", *(f"curl+{name}" for name in OPTIONS))
-_BUSYWAIT_SECONDS = 0.1  # 고침 전 대기 루프가 소켓을 기다리던 한 번의 길이(초)
+VARIANTS = ("requests", "curl", "curl+waitfix", *(f"curl+{name}" for name in OPTIONS))
 _CURL_TIMES = ("namelookup", "connect", "appconnect", "starttransfer", "total")  # libcurl 시간 칸
 
 
 class _MultiProxy:
-    """multi handle을 감싸 easy handle을 붙일 때 옵션을 더 걸거나, 고침 전 대기 루프를 흉내 낸다.
+    """multi handle을 감싸 easy handle을 붙일 때 옵션을 더 걸거나, 소켓 대기를 줄인다.
 
-    고침 전 대기 루프는 libcurl이 정한 다음 호출 시각(``timeout``)을 보지 않고 소켓만 0.1초까지
-    기다렸다 — ``busywait``면 그렇게 답한다.
+    ``waitfix``는 고침 후보를 흉내 낸다 — 전송의 대기 루프가 소켓을 기다리기 전에 libcurl이 정한
+    다음 호출 시각(``timeout``)을 보고, 0이면 기다리지 않고 바로 돌아오며, 그보다 길게 기다리지
+    않는다. 제품의 대기 루프는 소켓만 ``_PUMP_WAIT_SECONDS``까지 기다린다.
     """
 
-    def __init__(self, multi: object, option: tuple[int, int] | None, busywait: bool) -> None:
+    def __init__(self, multi: object, option: tuple[int, int] | None, waitfix: bool) -> None:
         self._multi = multi
         self._option = option
-        self._busywait = busywait
+        self._waitfix = waitfix
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._multi, name)
@@ -57,13 +57,15 @@ class _MultiProxy:
             easy.setopt(*self._option)
         self._multi.add_handle(easy)
 
-    def timeout(self) -> int:
-        """libcurl이 정한 다음 호출까지의 시간(ms) — busywait면 늘 모른다(-1)."""
-        return -1 if self._busywait else self._multi.timeout()
-
     def select(self, seconds: float) -> int:
-        """소켓을 기다린다 — busywait면 늘 0.1초까지."""
-        return self._multi.select(_BUSYWAIT_SECONDS if self._busywait else seconds)
+        """소켓을 기다린다 — waitfix면 libcurl이 정한 다음 호출 시각을 넘기지 않는다."""
+        if self._waitfix:
+            remaining = self._multi.timeout()
+            if remaining == 0:
+                return 0
+            if remaining > 0:
+                seconds = min(seconds, remaining / 1000)
+        return self._multi.select(seconds)
 
 
 def install_variant(variant: str) -> None:
@@ -81,14 +83,14 @@ def install_variant(variant: str) -> None:
     if name in OPTIONS:
         option_name, value = OPTIONS[name]
         option = (getattr(pycurl, option_name), value)
-    elif name != "busywait":
+    elif name != "waitfix":
         raise SystemExit(f"모르는 판: {variant}")
-    busywait = name == "busywait"
+    waitfix = name == "waitfix"
     original = transport.CurlTransport.__init__
 
     def init(self: transport.CurlTransport) -> None:
         original(self)
-        self._multi = _MultiProxy(self._multi, option, busywait)
+        self._multi = _MultiProxy(self._multi, option, waitfix)
 
     transport.CurlTransport.__init__ = init
 

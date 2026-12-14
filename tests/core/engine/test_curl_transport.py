@@ -701,3 +701,61 @@ def test_a_request_under_a_cancelled_watch_is_not_sent(transport: CurlTransport)
 
     assert caught.value.reason == transport_module.CANCEL_STOP
     assert seen == []
+
+
+# ================================================================ 연결 재사용 · 대기 루프 비용
+
+PUMP_OVERHEAD_LIMIT = 0.05  # 연속 요청 하나에 걸려도 되는 시간(초) — 소켓 대기 한 번(0.1초)의 절반
+
+
+def test_same_host_requests_reuse_one_connection_per_worker() -> None:
+    """작업자 여럿이 같은 호스트에서 거듭 받으면 서버가 받은 연결 수가 작업자 수 이하여야 한다.
+
+    작업자 3개, 작업자마다 get(stream=True) · iter_content를 10번
+    -> 서버가 받아들인 연결 3개 이하, 30번 모두 본문 전체를 받음
+    """
+    workers = 3
+    received: list[bytes] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+    with scripted_server(lambda request: Reply(body=BODY)) as server:
+
+        def work() -> None:
+            try:
+                for _ in range(10):
+                    response = transport_module.get_thread_session().get(
+                        server.url(), stream=True, timeout=10
+                    )
+                    body = b"".join(response.iter_content(CHUNK))
+                    with lock:
+                        received.append(body)
+            except BaseException as exc:  # noqa: BLE001 — 작업자 예외를 본 스레드에서 단언한다
+                errors.append(exc)
+
+        threads = [threading.Thread(target=work) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        accepted = server.accepted
+
+    assert errors == []
+    assert received == [BODY] * 30
+    assert accepted <= workers
+
+
+def test_back_to_back_requests_add_no_socket_wait(transport: CurlTransport) -> None:
+    """같은 연결로 연달아 받으면 요청 하나가 소켓 대기 한 번(0.1초)만큼의 시간을 더하지 않아야 한다.
+
+    본문 20480바이트를 같은 전송으로 20번 연달아 get(stream=True) · iter_content
+    -> 요청당 걸린 시간의 중앙값이 PUMP_OVERHEAD_LIMIT(0.05초) 아래
+    """
+    spans: list[float] = []
+    with scripted_server(lambda request: Reply(body=BODY)) as server:
+        for _ in range(20):
+            start = time.perf_counter()
+            response = transport.get(server.url(), stream=True, timeout=10)
+            assert b"".join(response.iter_content(CHUNK)) == BODY
+            spans.append(time.perf_counter() - start)
+
+    assert sorted(spans)[len(spans) // 2] < PUMP_OVERHEAD_LIMIT

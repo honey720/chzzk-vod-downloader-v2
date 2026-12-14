@@ -86,6 +86,7 @@ class ScriptedServer:
         self._closing = threading.Event()
         self.stalled = threading.Event()  # 응답 하나라도 멈추기 시작했다
         self._sockets: set[socket.socket] = set()
+        self.accepted = 0  # 받아들인 연결 수 — 끊긴 연결도 센다
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._server.daemon_threads = True
         self._server.block_on_close = False
@@ -151,6 +152,7 @@ class ScriptedServer:
                 super().setup()
                 with server._lock:
                     server._sockets.add(self.connection)
+                    server.accepted += 1
 
             def finish(self) -> None:
                 with server._lock:
