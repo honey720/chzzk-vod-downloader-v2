@@ -86,7 +86,7 @@ def _client(url: str, cert: Path, variant: str, workers: int, count: int, size: 
         timeout=CLIENT_TIMEOUT,
         check=False,
     )
-    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.returncode == 0, f"작업자 {workers}: {done.stderr[-2000:]}"
     return json.loads(done.stdout.splitlines()[-1])
 
 

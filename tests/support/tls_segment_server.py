@@ -28,6 +28,7 @@ from Crypto.PublicKey import RSA
 from Crypto.Signature import pkcs1_15
 
 _PACE_STEP = 64 * 1024  # 속도를 줄 때 한 번에 보내는 바이트 — 그만큼 보내고 쉰다
+_BACKLOG = 128  # 듣기 대기열 길이 — 작업자가 한꺼번에 연결해도 거절하지 않는다(기본 5)
 _KEY_BITS = 2048  # 인증서 RSA 키 길이(비트)
 _VALID_DAYS = 2  # 인증서 유효 기간(일) — 벤치마크 한 번만 쓴다
 
@@ -123,11 +124,18 @@ def serve(cert: str, key: str, size: int, pace: float, ttfb: float) -> None:
                 self.wfile.write(body[offset : offset + _PACE_STEP])
                 time.sleep(_PACE_STEP / pace)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        request_queue_size = _BACKLOG
+        daemon_threads = True
+
+    server = Server(("127.0.0.1", 0), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # TLS 핸드셰이크는 연결마다 그 처리 스레드에서 한다 — 받아들이는 스레드 하나에서 차례로
+    # 하면 한꺼번에 들어온 연결이 대기열에 쌓인다
+    server.socket = context.wrap_socket(
+        server.socket, server_side=True, do_handshake_on_connect=False
+    )
     sys.stdout.write(f"{server.server_address[1]}\n")
     sys.stdout.flush()
     server.serve_forever()
