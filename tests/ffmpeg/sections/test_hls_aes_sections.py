@@ -31,12 +31,14 @@ HlsAesDownloader를 구간과 함께 실제로 돌려 구간 파일이 나오는
 import errno
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import types
 from collections.abc import Callable, Iterator
 
 import pytest
+import requests
 from Crypto.Cipher import AES
 
 import core.sections.hls_ts as hls_ts_module
@@ -56,6 +58,7 @@ from core.engine.decrypt import DecryptionError, sequence_iv
 from core.sources.hls_aes_downloader import HlsAesDownloader
 from core.models.content import StreamKey
 from core.models.download_data import DownloadData
+from core.models.engine_wire import PlaylistFingerprint
 from core.models.plan import TimeRange
 from core.sections.check import check_cut
 from core.sections.cut import CutFrames, CutResult
@@ -68,7 +71,14 @@ from core.sections.ts_sections import choose_ts_frame_rate, plan_ts_sections
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure
 from tests.support.range_host import RangeHost
 from tests.ffmpeg.section_packets import JoinedSource, assert_section_matches
-from tests.ffmpeg.sections.section_retry import OUTPUT_ARG, CutCalls, hand_over, snapshot
+from tests.ffmpeg.sections.section_retry import (
+    OUTPUT_ARG,
+    CutCalls,
+    contents,
+    hand_over,
+    hand_over_record,
+    snapshot,
+)
 from tests.support.undeletable import Undeletable
 from typing import IO, Never
 
@@ -995,6 +1005,159 @@ WORK_ARG = 0  # cut_ts_section의 첫 위치 인자 — 그 구간의 작업 폴
 # 긴 구간부터 만든다 — 구간 셋(1.5 · 1.8 · 1.4초)의 컷은 `_2` · `_1` · `_3`의 순서로 불린다
 SECOND_SECTION_CALL = 1  # 둘째 구간(`_2`)의 컷이 불리는 차례
 THIRD_SECTION_CALL = 3  # 셋째 구간(`_3`)의 컷이 불리는 차례
+
+
+def _retry_once(host, folder, monkeypatch, *, via_record: bool) -> "_Run":
+    """둘째 구간의 컷만 실패한 실행을 이어받는다 — 넘기는 길만 고른다. 이어받은 실행을 돌려준다."""
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    assert len(failed.failures) == 1
+    cuts.restart()
+    give = hand_over_record if via_record else hand_over
+    return give(failed, _Run(host, folder, THREE)).start()
+
+
+def test_retry_from_a_record_makes_the_same_bytes_as_the_retry_from_the_object(
+    vod, host, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행의 구간 파일은 객체로 넘겨 이어받은 실행의 것과 바이트가 같아야 한다.
+
+    구간 셋, 둘째 컷만 실패한 실행을 폴더 둘에서 따로 돌림 → 한쪽은 남긴 것을 객체 그대로,
+    다른 쪽은 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 두 이어받은 실행 모두 완료 1회 · 실패 0건, 구간 파일 셋의 이름 · 내용이 같다
+    """
+    by_object = _retry_once(host, tmp_path / "a", monkeypatch, via_record=False)
+    by_record = _retry_once(host, tmp_path / "b", monkeypatch, via_record=True)
+
+    assert (by_object.finished, by_object.failures) == (1, [])
+    assert (by_record.finished, by_record.failures) == (1, [])
+    assert contents(by_record.paths) == contents(by_object.paths)
+
+
+def test_retry_from_a_record_cuts_only_the_failed_section_and_reads_the_kept_segments(
+    vod, host, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행은 둘째만 잘라야 하고 기록에 적힌 세그먼트를 요청하지 않아야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 남긴 것을 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 컷 호출 1회(`_2`), 완료 1회, 이어받은 실행 동안 media.m3u8 요청 한 번,
+       기록의 stored에 든 세그먼트 요청 0건, `_1` · `_3`의 수정 시각 · 내용이 그대로,
+       구간 상태 == (전체 3, 완료 3, 실패 0, 이어받음 2)
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    kept = snapshot([failed.paths[0], failed.paths[2]])
+    head = failed.data.section_resume.ts_head
+    stored = {f"vod/{head.playlist.segments[index]}" for index in head.stored}
+    requests_before = len(host.requests)
+    cuts.restart()
+
+    again = hand_over_record(failed, _Run(host, folder, THREE)).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert cuts.outputs == [THREE_FILES[1]]
+    asked = [request[1] for request in host.requests[requests_before:]]
+    assert asked.count("vod/media.m3u8") == 1
+    assert stored, "전제: 기록에 받아 둔 세그먼트가 있다"
+    assert stored.isdisjoint(asked)
+    assert snapshot(kept) == kept
+    data = again.data
+    assert (
+        data.sections_total,
+        data.sections_done,
+        data.sections_failed,
+        data.sections_resumed,
+    ) == (3, 3, 0, 2)
+
+
+def test_record_retry_whose_playlist_request_fails_keeps_the_kept_files(
+    vod, host, tmp_path, monkeypatch
+) -> None:
+    """기록으로 다시 만드는 요청이 실패하면 이전 실행의 임시 폴더와 끝낸 구간 파일이 그대로여야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 기록으로 넘겨 이어받되 fetch_ts_head가 ConnectionError (#812)
+    -> 이어받은 실행 실패 1건, 임시 폴더의 파일 목록 · `_1` · `_3`의 수정 시각 · 내용이 그대로
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    segment_dir = failed.data.section_resume.ts_head.segment_dir
+    listed = sorted(os.listdir(segment_dir))
+    kept = snapshot([failed.paths[0], failed.paths[2]])
+    cuts.restart()
+
+    def refused(*args, **kwargs) -> None:
+        raise requests.ConnectionError("시험용 연결 실패")
+
+    monkeypatch.setattr(aes_module, "fetch_ts_head", refused)
+    again = hand_over_record(failed, _Run(host, folder, THREE))
+    # 제품은 이어받을 경로를 넣은 뒤 엔진을 만든다 — 그 엔진의 임시 폴더는 기록의 폴더다.
+    # 이 도구는 엔진을 먼저 만들어 다른 이름의 폴더를 골랐으므로 제품과 같게 맞춘다
+    again.engine.temp_dir = segment_dir
+    again.start()
+
+    assert len(again.failures) == 1
+    assert sorted(os.listdir(segment_dir)) == listed
+    assert snapshot(kept) == kept
+
+
+def test_record_of_another_playlist_in_another_folder_has_that_folder_removed(
+    vod, host, tmp_path, monkeypatch
+) -> None:
+    """확인 값이 다른 기록의 임시 폴더가 이번 실행의 것과 다른 곳이어도 그 폴더를 지워야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 임시 폴더를 다른 곳에 복사, 기록의 temp_dir을 그곳 · 세그먼트 수를 하나
+    늘려 넘겨 이어받음 (#812)
+    -> 이어받은 실행 완료 1회, 복사한 폴더가 없다
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    head = failed.data.section_resume.ts_head
+    elsewhere = str(tmp_path / "elsewhere")
+    shutil.copytree(head.segment_dir, elsewhere)
+    other = PlaylistFingerprint(
+        segments=len(head.playlist.segments) + 1, duration=head.playlist.duration
+    )
+    cuts.restart()
+
+    again = hand_over_record(
+        failed, _Run(host, folder, THREE), temp_dir=elsewhere, playlist_fingerprint=other
+    ).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert not os.path.exists(elsewhere)
+
+
+def test_record_of_another_playlist_is_not_used(vod, host, tmp_path, monkeypatch) -> None:
+    """기록의 플레이리스트 확인 값이 다시 받은 플레이리스트와 다르면 기록을 버리고 모든 구간을 만들어야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 기록의 세그먼트 수를 하나 늘려 넘겨 이어받음 (#812)
+    -> 컷 호출 3회(구간 셋 모두), 완료 1회, 구간 상태의 이어받음 == 0
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    playlist = failed.data.section_resume.ts_head.playlist
+    other = PlaylistFingerprint(segments=len(playlist.segments) + 1, duration=playlist.duration)
+    cuts.restart()
+
+    again = hand_over_record(failed, _Run(host, folder, THREE), playlist_fingerprint=other).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert sorted(cuts.outputs) == THREE_FILES
+    assert again.data.sections_resumed == 0
 
 
 def test_retry_cuts_only_the_failed_section_from_the_kept_segments_without_requests(

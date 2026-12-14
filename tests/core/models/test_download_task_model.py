@@ -196,3 +196,32 @@ def test_state_enum_values_preserved() -> None:
     assert DownloadState.PAUSED.value == 2
     assert DownloadState.FINISHED.value == 3
     assert DownloadState.FAILED.value == 4
+
+
+def test_adopt_sets_the_state_without_checking_the_transition_and_reports_it() -> None:
+    """adopt는 전이 규칙을 보지 않고 상태를 옮겨야 하고, 상태 콜백을 한 번 불러야 한다 (#812).
+
+    WAITING 모델 → adopt(PAUSED)(WAITING → PAUSED는 전이 규칙에 없다)
+    -> 반환 True, state == PAUSED, 콜백이 받은 상태 == [PAUSED]
+    """
+    model = DownloadTaskModel()
+    seen: list[DownloadState] = []
+    model.set_on_state_change(seen.append)
+
+    assert model.adopt(DownloadState.PAUSED) is True
+    assert model.state == DownloadState.PAUSED
+    assert seen == [DownloadState.PAUSED]
+
+
+def test_adopt_of_the_same_state_changes_nothing() -> None:
+    """adopt에 지금과 같은 상태를 주면 False를 돌려주고 콜백을 부르지 않아야 한다 (#812).
+
+    RUNNING 모델 → adopt(RUNNING) -> 반환 False, 콜백 호출 0회
+    """
+    model = DownloadTaskModel()
+    model.start()
+    seen: list[DownloadState] = []
+    model.set_on_state_change(seen.append)
+
+    assert model.adopt(DownloadState.RUNNING) is False
+    assert seen == []

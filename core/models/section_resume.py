@@ -19,7 +19,8 @@ mp4의 임시 원본은 크기와 머리의 바이트). 확인을 통과하지 �
 
 엔진 프로세스와 주고받을 때는 JSON으로 보낼 수 있는 이어받기 기록(``ResumeRecord``)으로
 바꾼다(``to_record`` · ``from_record``, #810). 기록은 경로와 확인 값만 들어 해석된 객체
-(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 기록에서 되살아나지 않는다.
+(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 기록에서 되살아나지 않는다. 기록에서 만든 모델은
+그 기록을 ``record``에 든다 — HLS 엔진이 그 값으로 해석된 객체를 다시 만든다(#812).
 """
 
 import dataclasses
@@ -71,6 +72,10 @@ class SectionResume:
     # 암호화 VOD: 플레이리스트 · 프레임 정보와, 받아 둔 세그먼트(복호화한 것)의 폴더 · 목록.
     # 복호화 키는 들어 있지 않다
     ts_head: TsHead | None = field(default=None, repr=False)
+    # 이 모델을 만든 이어받기 기록(``from_record``가 채운다, #812). 해석된 객체가 없을 때 엔진이
+    # 이 기록의 임시 폴더 · 받아 둔 세그먼트 · 플레이리스트 확인 값 · 프레임률로 해석된 객체를
+    # 다시 만든다. 비교 · repr에는 넣지 않는다 — 같은 이어받기인지는 위의 값으로 가린다
+    record: ResumeRecord | None = field(default=None, repr=False, compare=False)
 
     def fits(self, selections: tuple[TimeRange, ...], paths: tuple[str, ...]) -> bool:
         """이 모델을 그 구간 목록 · 경로의 실행에 쓸 수 있는지 — 구간이 같고 끝낸 구간의 경로가 같은지."""
@@ -132,12 +137,17 @@ class SectionResume:
         없어 ``moov_file``은 늘 None이다. ``fmp4_head``와 ``ts_head``가 함께 있으면
         ``fmp4_head``를 쓴다 — ``playlist_ref``도 ``fmp4_head``를 따라 None이다.
 
+        해석된 객체가 없고 ``record``(이 모델을 만든 기록)가 있으면 HLS의 다섯 값(``temp_dir`` ·
+        ``stored`` · ``playlist_fingerprint`` · ``playlist_ref`` · ``frame_rate``)은 그 기록의 것을
+        그대로 옮긴다 (#812) — 기록 → 이 모델 → 기록에서 값을 잃지 않는다.
+
         Args:
             url · resolution · stream · output_path: 이 기록을 남긴 실행의 컨텐츠 값 —
                 같은 것을 받는 실행인지 가리는 데 쓴다
             written_at: 기록을 쓴 시각(UTC ISO 8601)
         """
         head = self.fmp4_head if self.fmp4_head is not None else self.ts_head
+        kept = self.record if head is None else None
         source = None
         if (self.source_path, self.source_size, self.source_sections) != (None, None, None):
             source = SourceRef(
@@ -157,30 +167,36 @@ class SectionResume:
                 output_path=output_path,
                 selections=self.selections,
             ),
-            temp_dir=None if head is None else head.segment_dir,
+            temp_dir=_kept_or(kept, "temp_dir", None if head is None else head.segment_dir),
             paths=self.paths,
             done=tuple(sorted(self.done)),
             done_sizes=self.done_sizes,
-            stored=() if head is None else tuple(sorted(head.stored)),
+            stored=_kept_or(kept, "stored", () if head is None else tuple(sorted(head.stored))),
             parts=(),
             source=source,
             moov_file=None,
-            playlist_fingerprint=(
+            playlist_fingerprint=_kept_or(
+                kept,
+                "playlist_fingerprint",
                 None
                 if head is None
                 else PlaylistFingerprint(
                     segments=len(head.playlist.segments), duration=head.playlist.duration
-                )
+                ),
             ),
-            playlist_ref=(
+            playlist_ref=_kept_or(
+                kept,
+                "playlist_ref",
                 None
                 if self.fmp4_head is not None or self.ts_head is None
-                else self.ts_head.playlist_ref
+                else self.ts_head.playlist_ref,
             ),
-            frame_rate=(
+            frame_rate=_kept_or(
+                kept,
+                "frame_rate",
                 None
                 if head is None or head.frame_rate is None
-                else f"{head.frame_rate.numerator}/{head.frame_rate.denominator}"
+                else f"{head.frame_rate.numerator}/{head.frame_rate.denominator}",
             ),
             written_at=written_at,
         )
@@ -190,7 +206,8 @@ class SectionResume:
         """이어받기 기록에서 이 모델을 만든다 (#810).
 
         해석된 객체(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 None이다 — 기록에는 그것을 다시
-        만들 바이트가 없다. 지금 엔진은 HLS 기록에서 이 객체가 None이면 기록을 쓰지 않는다.
+        만들 바이트가 없다. 기록은 ``record``에 그대로 붙인다(#812). HLS 엔진은 해석된 객체가
+        없으면 이 기록의 임시 폴더와 확인 값으로 해석된 객체를 다시 만든다.
 
         Raises:
             ValueError: 구간 다운로드의 기록(``kind == "sections"``)이 아닐 때
@@ -208,4 +225,10 @@ class SectionResume:
             source_sections=(
                 None if source is None or source.sections is None else frozenset(source.sections)
             ),
+            record=record,
         )
+
+
+def _kept_or[T](kept: ResumeRecord | None, name: str, value: T) -> T:
+    """기록에 옮길 값 — 원래 기록(kept)이 있으면 그 필드, 없으면 value."""
+    return value if kept is None else getattr(kept, name)

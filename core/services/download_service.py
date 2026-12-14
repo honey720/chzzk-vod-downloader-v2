@@ -33,16 +33,20 @@ import threading
 import weakref
 from collections import deque
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from core.engine.base import BaseDownloader
 from core.sources.file_downloader import FileDownloader
 from core.sources.hls_aes_downloader import HlsAesDownloader
 from core.sources.m3u8_downloader import M3U8Downloader
 from core.models.content import Content
+from core.models.content_spec import stream_spec
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.models.download_task import InvalidStateTransitionError
+from core.models.engine_wire import ResumeRecord
 from core.models.events import (
+    DownloadCounters,
     FailedCallback,
     FailedKeyCallback,
     FinishedCallback,
@@ -58,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 # Content를 받아 m3u8 플레이리스트 URL을 반환한다. 실패는 예외로 던진다.
 BaseUrlResolver = Callable[[Content], str]
+# 실패의 (안내 키, 실패하던 때의 값 묶음, 이어받기 기록) — 이어받을 것을 남기지 않은 실패는 기록이
+# None이다 (#812). 기록은 JSON으로 보낼 수 있는 꼴이라 해석된 객체가 들어 있지 않다
+FailedRecordCallback = Callable[[str | None, DownloadCounters, ResumeRecord | None], None]
 # (Content, 키 URI)를 받아 세그먼트 복호화 키(bytes)를 반환한다 (#57).
 # 인증 쿠키가 필요해 앱 계층이 구현한다 — 권한이 없으면 서버가 거절해 예외가 된다.
 KeyResolver = Callable[[Content, str], bytes]
@@ -84,6 +91,11 @@ class DownloadHandle:
     진행 · 완료 통지에는 엔진 카운터의 값 묶음을, 실패 통지에는 예외에서 고른 안내 키를 이 핸들이
     붙인다(#484) — 받는 쪽(화면)이 엔진 공유 데이터와 예외 객체를 직접 만지지 않게 한다.
 
+    기록 콜백(on_failed_record)이 있으면 실패 통지에 이어받기 기록(``ResumeRecord``)도 붙인다
+    (#812). 엔진이 공유 데이터에 남긴 ``section_resume``을 JSON으로 보낼 수 있는 기록으로 바꿔
+    싣고, 공유 데이터에서는 지운다 — 해석된 색인이 받는 쪽으로 넘어가지 않는다. 기록 콜백이
+    있으면 키 콜백(on_failed_key)은 부르지 않는다.
+
     상태 전이 메서드(pause/resume/stop)는 core 규칙대로 엄격하다 — 허용되지
     않는 전이는 InvalidStateTransitionError를 던진다. UI 타이밍 레이스 흡수는
     앱 계층 어댑터(app/download/task.py의 DownloadTask)의 몫이다.
@@ -100,6 +112,8 @@ class DownloadHandle:
         on_merge_start: Callable[[], None] | None = None,
         on_failed_key: FailedKeyCallback | None = None,
         on_finished_counters: FinishedCountersCallback | None = None,
+        on_failed_record: FailedRecordCallback | None = None,
+        on_done: Callable[[], None] | None = None,
     ) -> None:
         self.content = content
         self.data = data
@@ -113,6 +127,10 @@ class DownloadHandle:
         self.on_merge_start = on_merge_start
         self.on_failed_key = on_failed_key
         self.on_finished_counters = on_finished_counters
+        self.on_failed_record = on_failed_record
+        # 이 건의 처리가 끝났을 때(완료 · 실패 · 중단 · 건너뜀) 워커 스레드가 마지막으로 부른다
+        # (#812). 슬롯을 돌려준 뒤 잠금 밖에서 부른다
+        self.on_done = on_done
         # 병합 시작 통지를 받았는지 — 진행 통지의 값 묶음에 싣는다 (#484)
         self._merging = False
         self._cancelled = False
@@ -179,14 +197,43 @@ class DownloadHandle:
         """엔진 실패 콜백 → 핸들에 등록된 실패 콜백. 예외 객체를 그대로 전달한다.
 
         키 콜백이 있으면 예외에서 고른 안내 키와 지금 카운터의 값 묶음도 넘긴다 (#484) — 예외 콜백
-        다음에 부른다.
+        다음에 부른다. 기록 콜백이 있으면 키 콜백 대신 그것을 부르고 이어받기 기록을 함께 넘긴다
+        (#812).
         """
         cb = self.on_failed
         if cb is not None:
             cb(exc)
+        record_cb = self.on_failed_record
+        if record_cb is not None:
+            record_cb(
+                failure_message_key(exc),
+                self.data.counters(merging=self._merging),
+                self._take_record(),
+            )
+            return
         key_cb = self.on_failed_key
         if key_cb is not None:
             key_cb(failure_message_key(exc), self.data.counters(merging=self._merging))
+
+    def _take_record(self) -> ResumeRecord | None:
+        """엔진이 남긴 이어받기 모델을 기록으로 바꿔 돌려주고 공유 데이터에서 지운다 (#812).
+
+        엔진이 남기지 않았으면 None이다. 기록의 ``identity``는 이 건의 컨텐츠 값이다. 지우는 것은
+        기록이 해석된 색인(긴 영상은 수백 MB)을 들지 않아, 받는 쪽이 기록을 든 동안에도 색인이
+        풀리게 하려는 것이다.
+        """
+        resume = self.data.section_resume
+        if resume is None:
+            return None
+        self.data.section_resume = None
+        content = self.data.content
+        return resume.to_record(
+            url=content.url,
+            resolution=content.resolution,
+            stream=stream_spec(content.stream),
+            output_path=content.output_path,
+            written_at=datetime.now(UTC).isoformat(),
+        )
 
     def _relay_merge_start(self) -> None:
         """엔진 병합 시작 콜백 → 핸들에 등록된 병합 시작 콜백 (m3u8 전용)."""
@@ -243,6 +290,8 @@ class DownloadService:
         on_merge_start: Callable[[], None] | None = None,
         on_failed_key: FailedKeyCallback | None = None,
         on_finished_counters: FinishedCountersCallback | None = None,
+        on_failed_record: FailedRecordCallback | None = None,
+        on_done: Callable[[], None] | None = None,
     ) -> DownloadHandle:
         """다운로드를 제출한다. 빈 슬롯이 있으면 즉시, 없으면 큐 대기 후 시작된다.
 
@@ -258,6 +307,10 @@ class DownloadService:
             on_merge_start: m3u8 병합 시작 콜백
             on_failed_key: 실패의 안내 키를 받을 콜백 (#484) — 예외 콜백과 함께 쓸 수 있다
             on_finished_counters: 완료하던 때의 값 묶음을 받을 콜백 (#484) — 완료 콜백과 함께
+            on_failed_record: 실패의 안내 키 · 값 묶음 · 이어받기 기록을 받을 콜백 (#812). 주면
+                키 콜백 대신 불린다
+            on_done: 이 건의 처리가 끝나면(완료 · 실패 · 중단 · 건너뜀) 워커 스레드가 마지막으로
+                부를 콜백 (#812). 대기 큐에서 회수(abandon)한 건은 부르지 않는다
 
         Raises:
             ValueError: 지원하는 다운로더가 없는 컨텐츠이거나 data가 content와 불일치
@@ -282,6 +335,8 @@ class DownloadService:
             on_merge_start=on_merge_start,
             on_failed_key=on_failed_key,
             on_finished_counters=on_finished_counters,
+            on_failed_record=on_failed_record,
+            on_done=on_done,
         )
         handle.engine_cls = engine_cls
         with self._lock:
@@ -305,7 +360,7 @@ class DownloadService:
                 return downloader_cls
         raise ValueError(f"지원하지 않는 컨텐츠 타입: {content.content_type}")
 
-    def abandon(self, handle: DownloadHandle) -> None:
+    def abandon(self, handle: DownloadHandle) -> bool:
         """응답 없는 핸들을 큐·활성 집합에서 방출해 슬롯을 회수한다 (#137).
 
         파일 I/O에 갇힌 엔진 스레드는 중단시킬 수 없다 (#136 조사 — 파이썬
@@ -313,14 +368,21 @@ class DownloadService:
         스레드는 남겨 두되 동시 실행 슬롯만 되돌려, 갇힌 다운로드 하나가
         이후 다운로드의 시작을 영구히 막지 않게 한다. 갇혔던 스레드가 나중에
         깨어나 run()이 끝나면 _run_handle finally의 discard는 멱등이라 무해하다.
+
+        Returns:
+            대기 큐에서 뺐는지 — True면 그 핸들은 실행되지 않아 ``on_done``도 불리지 않는다.
+            부르는 쪽이 그 시도를 끝낸다 (#812)
         """
         with self._lock:
             self._active.discard(handle)
             try:
                 self._pending.remove(handle)
             except ValueError:
-                pass
+                dequeued = False
+            else:
+                dequeued = True
             self._dispatch_locked()
+        return dequeued
 
     @property
     def active_count(self) -> int:
@@ -418,6 +480,9 @@ class DownloadService:
                 with self._lock:
                     self._active.discard(handle)
                     self._dispatch_locked()
+                done = handle.on_done
+                if done is not None:
+                    done()
 
     def _create_engine(self, handle: DownloadHandle) -> BaseDownloader:
         """선택된 다운로더 클래스로 엔진을 만들고 콜백을 배선한다.

@@ -429,3 +429,62 @@ def test_record_does_not_show_keys_cookies_or_signed_addresses() -> None:
         for secret in ("SIGNED-SEGMENT-VALUE", "SIGNED-KEY-VALUE", "hdntl", "MOOV-BYTES-MARKER"):
             assert secret not in text
     assert not [key for key in _keys_of(wire) if "key" in key or "cookie" in key]
+
+
+def test_resume_from_a_record_keeps_that_record() -> None:
+    """기록으로 만든 SectionResume은 그 기록을 record로 들어야 한다 (#812).
+
+    stored (0, 2) · temp_dir "out/CVDv2_temp"인 fMP4 기록 -> from_record(기록).record == 기록
+    """
+    head = Fmp4Head(
+        playlist=PLAYLIST,
+        init_data=b"INIT",
+        init=Fmp4Init(video=VIDEO_TRACK, audio=None),
+        frame_rate=FRAME_RATE,
+        segment_dir="out/CVDv2_temp",
+        stored={2, 0},
+    )
+    resume = SectionResume(selections=SELECTIONS, paths=PATHS, done=frozenset({1}), fmp4_head=head)
+    record = _through_json(resume.to_record(**RECORD_IDENTITY))
+
+    assert SectionResume.from_record(record).record == record
+
+
+def test_record_of_a_resume_made_from_a_record_carries_what_the_first_record_received() -> None:
+    """해석된 객체 없이 기록만 든 SectionResume을 다시 기록으로 바꾸면 받아 둔 것은 처음 기록의 것이어야 한다 (#812).
+
+    stored (0, 2) · temp_dir · frame_rate 30000/1001 · 세그먼트 3개(5.5초)인 fMP4 기록 → from_record →
+    끝낸 구간을 {0, 1}로 바꿈 → to_record
+    -> 새 기록의 temp_dir · stored · frame_rate · playlist_fingerprint · playlist_ref가 처음 기록과 같다,
+       done == (0, 1)
+    """
+    head = Fmp4Head(
+        playlist=PLAYLIST,
+        init_data=b"INIT",
+        init=Fmp4Init(video=VIDEO_TRACK, audio=None),
+        frame_rate=FRAME_RATE,
+        segment_dir="out/CVDv2_temp",
+        stored={2, 0},
+    )
+    resume = SectionResume(selections=SELECTIONS, paths=PATHS, done=frozenset({1}), fmp4_head=head)
+    first = _through_json(resume.to_record(**RECORD_IDENTITY))
+    again = dataclasses.replace(SectionResume.from_record(first), done=frozenset({0, 1}))
+
+    second = _through_json(again.to_record(**RECORD_IDENTITY))
+
+    carried = ("temp_dir", "stored", "frame_rate", "playlist_fingerprint", "playlist_ref")
+    assert [getattr(second, name) for name in carried] == [getattr(first, name) for name in carried]
+    assert second.done == (0, 1)
+
+
+def test_kept_record_is_left_out_of_comparison_and_repr() -> None:
+    """record 필드는 SectionResume의 비교와 repr에 들지 않아야 한다 (#812).
+
+    기록에서 만든 SectionResume과 record만 None으로 바꾼 것
+    -> 둘이 같다, repr에 "record"가 없다
+    """
+    resume = SectionResume(selections=SELECTIONS, paths=PATHS, done=frozenset({0}))
+    restored = SectionResume.from_record(_through_json(resume.to_record(**RECORD_IDENTITY)))
+
+    assert restored == dataclasses.replace(restored, record=None)
+    assert "record" not in repr(restored)

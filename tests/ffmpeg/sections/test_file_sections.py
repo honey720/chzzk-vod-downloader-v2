@@ -92,7 +92,13 @@ from tests.ffmpeg.reference_cut import hybrid_cut
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure
 from core.engine.retry import RETRY_MAX_DELAY
 from tests.support.range_host import RangeHost
-from tests.ffmpeg.sections.section_retry import CutCalls, hand_over, snapshot
+from tests.ffmpeg.sections.section_retry import (
+    CutCalls,
+    contents,
+    hand_over,
+    hand_over_record,
+    snapshot,
+)
 from tests.support.undeletable import Undeletable
 from typing import IO, Any, Never
 
@@ -1142,6 +1148,69 @@ def test_retry_cuts_only_the_failed_section_from_the_kept_source_without_request
     assert again.listing() == THREE_FILES
     check = check_cut(_frames(sources["plain"]), again.engine.cut_results[0])
     assert check.ok, check.notes
+    data = again.data
+    assert (
+        data.sections_total,
+        data.sections_done,
+        data.sections_failed,
+        data.sections_resumed,
+    ) == (3, 3, 0, 2)
+
+
+def _retry_once(server, folder, monkeypatch, *, via_record: bool) -> "_Run":
+    """둘째 구간의 컷만 실패한 실행을 이어받는다 — 넘기는 길만 고른다. 이어받은 실행을 돌려준다."""
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, fd_module, "finish_section_file", source_arg=0)
+    cuts.fail_on = (2,)
+    failed = _Run(server, "plain", folder, _three()).start()
+    assert len(failed.failures) == 1
+    cuts.restart()
+    give = hand_over_record if via_record else hand_over
+    return give(failed, _Run(server, "plain", folder, _three())).start()
+
+
+def test_retry_from_a_record_makes_the_same_bytes_as_the_retry_from_the_object(
+    server, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행의 구간 파일은 객체로 넘겨 이어받은 실행의 것과 바이트가 같아야 한다.
+
+    구간 셋, 둘째 컷만 실패한 실행을 폴더 둘에서 따로 돌림 → 한쪽은 남긴 것을 객체 그대로,
+    다른 쪽은 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 두 이어받은 실행 모두 완료 1회 · 실패 0건, 구간 파일 셋의 이름 · 내용이 같다
+    """
+    by_object = _retry_once(server, tmp_path / "a", monkeypatch, via_record=False)
+    by_record = _retry_once(server, tmp_path / "b", monkeypatch, via_record=True)
+
+    assert (by_object.finished, by_object.failures) == (1, [])
+    assert (by_record.finished, by_record.failures) == (1, [])
+    assert contents(by_record.paths) == contents(by_object.paths)
+
+
+def test_retry_from_a_record_cuts_only_the_failed_section_and_asks_only_for_the_moov(
+    server, tmp_path, monkeypatch
+) -> None:
+    """기록으로 넘겨 이어받은 실행은 둘째만 잘라야 하고 moov 범위 말고는 요청하지 않아야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 남긴 것을 기록 → JSON → from_record로 넘겨 이어받음 (#812)
+    -> 컷 호출 1회(`_2`), 완료 1회 · 실패 0건, 이어받은 실행 동안 moov 뒤에서 시작하는 범위 요청 0건,
+       `_1` · `_3`의 수정 시각 · 내용이 그대로, 구간 상태 == (전체 3, 완료 3, 실패 0, 이어받음 2)
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, fd_module, "finish_section_file", source_arg=0)
+    cuts.fail_on = (2,)
+    failed = _Run(server, "plain", folder, _three()).start()
+    kept = snapshot([failed.paths[0], failed.paths[2]])
+    moov_last = failed.data.section_resume.mp4_head.index.moov_range[1]
+    requests_before = len(server.requests)
+    cuts.restart()
+
+    again = hand_over_record(failed, _Run(server, "plain", folder, _three())).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert cuts.outputs == [THREE_FILES[1]]
+    assert _spans_after_moov(server.requests[requests_before:], moov_last) == []
+    assert snapshot(kept) == kept
     data = again.data
     assert (
         data.sections_total,

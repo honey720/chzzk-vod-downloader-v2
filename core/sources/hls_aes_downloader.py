@@ -67,6 +67,7 @@ from core.sections.hls_ts import (
     playlist_ref,
     segment_iv,
     segment_streams,
+    stored_segment_streams,
     ts_key_uri,
     ts_segment_file_name,
 )
@@ -265,10 +266,15 @@ class HlsAesDownloader(BaseDownloader):
         self.cut_frames.clear()
         self.s.section_resume = None
         resume = content.section_resume
-        if resume is not None and (
-            resume.ts_head is None or not resume.fits(content.selections, content.selection_paths)
-        ):
+        if resume is not None and not resume.fits(content.selections, content.selection_paths):
             resume = None
+        if resume is not None and resume.ts_head is None:
+            # 기록에서 만든 이어받기 모델 — 해석된 객체를 기록의 임시 폴더로 다시 만든다 (#812).
+            # 다시 만드는 요청이 실패해도 실패 정리가 이전 실행의 임시 폴더를 지우지 않게, 이어받는
+            # 실행으로 둔 채 부른다. 쓸 수 없는 기록이면 아래에서 이어받지 않는 실행으로 돌린다
+            self._resumed = True
+            head = self._head_from_record(resume)
+            resume = None if head is None else dataclasses.replace(resume, ts_head=head)
         if resume is not None:
             # 끝낸 구간의 파일이 지워졌거나 바뀌었으면 그 구간은 다시 만든다
             resume = resume.with_files_checked()
@@ -308,6 +314,9 @@ class HlsAesDownloader(BaseDownloader):
         def segment_at(index: int) -> TsStreams:
             nonlocal confirmed
             found = head.segments.get(index)
+            if found is None:
+                # 받아 둔 복호화한 파일이 있으면 읽는다 — 키가 필요 없다 (#812)
+                found = stored_segment_streams(head, index)
             if found is None:
                 # 복호화 결과가 TS가 아니면 키가 틀린 것으로 보고 DecryptionError가 난다
                 found = segment_streams(head, self.s.base_url, index, key())
@@ -363,6 +372,43 @@ class HlsAesDownloader(BaseDownloader):
             requires_postprocess=True,
             selections=tuple(content.selections),
         )
+
+    def _head_from_record(self, resume: SectionResume) -> TsHead | None:
+        """이어받기 기록으로 ``TsHead``를 다시 만든다. 쓸 수 없는 기록이면 None (#812).
+
+        기록에는 플레이리스트 객체 · 프레임 정보가 없다. 받을 플레이리스트가 기록을 남긴 실행의
+        것과 같은 주소(``playlist_ref`` — 해상도)인지 먼저 보고, 다르면 받아 둔 폴더를 지운다 —
+        해석된 객체로 넘겨받았을 때와 같은 규칙이다. 같으면 플레이리스트를 다시 받아 세그먼트 수 ·
+        총 길이(``playlist_fingerprint``)를 비교하고(다르면 그 폴더를 지운다), 맞으면 받아 둔 세그먼트의 폴더 · 목록 ·
+        프레임률을 기록의 것으로 둔다. 프레임 정보는 계획할 때 받아 둔 파일에서 읽는다
+        (``stored_segment_streams``).
+
+        Raises:
+            DecryptionError · requests.RequestException: 플레이리스트를 받지 못했거나 암호화
+                정보가 맞지 않는 경우 — 처음부터 받을 때와 같은 실패다
+        """
+        record = resume.record
+        if record is None or record.temp_dir is None or record.playlist_fingerprint is None:
+            return None
+        if record.playlist_ref != playlist_ref(self.s.base_url):
+            # 다른 플레이리스트(해상도)에서 받아 둔 것이다. 어느 것인지 모르는 것(None)도 쓰지 않는다
+            if os.path.exists(record.temp_dir):
+                shutil.rmtree(record.temp_dir)
+            return None
+        head = fetch_ts_head(self.s.base_url, record.temp_dir)
+        fingerprint = record.playlist_fingerprint
+        if (len(head.playlist.segments), head.playlist.duration) != (
+            fingerprint.segments,
+            fingerprint.duration,
+        ):
+            # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다. 그 폴더는 이 기록만
+            # 가리키므로 지운다(이번 실행의 임시 폴더가 다른 곳일 수 있다)
+            if os.path.exists(record.temp_dir):
+                shutil.rmtree(record.temp_dir)
+            return None
+        head.stored = set(record.stored)
+        head.frame_rate = None if record.frame_rate is None else Fraction(record.frame_rate)
+        return head
 
     def _whole_stored_segments(self, head: TsHead, wanted: list[int]) -> dict[int, int]:
         """wanted 가운데 임시 폴더에 온전하게 받아 둔 세그먼트 — 인덱스 → 파일 크기.
