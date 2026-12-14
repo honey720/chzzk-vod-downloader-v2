@@ -179,10 +179,10 @@ def test_head_does_not_follow_redirects() -> None:
         sent.append(request.url)
         return _response(request, 302, b"", {"Location": "/moved", "Content-Length": "0"})
 
-    response = _scripted(answer).head("https://cdn.test/a.mp4", timeout=30)
+    response = _scripted(answer).head("https://example.invalid/a.mp4", timeout=30)
 
     assert response.status_code == 302
-    assert sent == ["https://cdn.test/a.mp4"]
+    assert sent == ["https://example.invalid/a.mp4"]
 
 
 def test_get_follows_redirects() -> None:
@@ -199,11 +199,11 @@ def test_get_follows_redirects() -> None:
             return _response(request, 302, b"", {"Location": "/b.mp4", "Content-Length": "0"})
         return _response(request, 200, b"ok", {"Content-Length": "2"})
 
-    response = _scripted(answer).get("https://cdn.test/a.mp4", timeout=30)
+    response = _scripted(answer).get("https://example.invalid/a.mp4", timeout=30)
 
     assert response.status_code == 200
     assert response.content == b"ok"
-    assert sent == ["https://cdn.test/a.mp4", "https://cdn.test/b.mp4"]
+    assert sent == ["https://example.invalid/a.mp4", "https://example.invalid/b.mp4"]
 
 
 def test_raise_for_status_raises_http_error_that_the_engine_counts_as_permanent(
@@ -275,7 +275,7 @@ def test_request_errors_come_up_unchanged_and_count_as_network_errors(error) -> 
     transport = _scripted(lambda request: error)
 
     with pytest.raises(type(error)) as caught:
-        transport.get("https://cdn.test/seg-1.ts", stream=True, timeout=30)
+        transport.get("https://example.invalid/seg-1.ts", stream=True, timeout=30)
 
     assert caught.value is error
     assert base_module._is_network_error(caught.value)
@@ -293,7 +293,7 @@ def test_a_body_cut_mid_way_comes_up_as_chunked_encoding_error() -> None:
 
     transport = _scripted(answer)
 
-    with transport.get("https://cdn.test/seg-1.ts", stream=True, timeout=30) as response:
+    with transport.get("https://example.invalid/seg-1.ts", stream=True, timeout=30) as response:
         with pytest.raises(requests.exceptions.ChunkedEncodingError) as caught:
             for _chunk in response.iter_content(chunk_size=CHUNK):
                 pass
