@@ -15,7 +15,7 @@ import pytest
 import core.engine.base as base_module
 import core.sources.file_downloader as fd_module
 from core.engine.base import NETWORK_LOST, NetworkLostError
-from core.engine.transport import TRANSPORT_ENV
+from core.engine.transport import CANCEL_STALL, TransferCancelled, TransferWatch
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.sources.file_downloader import FileDownloader
@@ -24,6 +24,7 @@ from tests.support.scripted_server import (
     Reply,
     ScriptedServer,
     SeenRequest,
+    isolate_loopback,
     range_reply,
     scripted_server,
 )
@@ -77,9 +78,9 @@ class Rig:
 
 
 @pytest.fixture(autouse=True)
-def _curl_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    """이 파일은 기본 전송(pycurl)으로 받는다 — 바깥 환경의 전환 값을 지운다."""
-    monkeypatch.delenv(TRANSPORT_ENV, raising=False)
+def _loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """기본 전송(pycurl)으로 프록시 없이 루프백에 닿게 한다 — 바깥 환경 변수를 지운다."""
+    isolate_loopback(monkeypatch)
 
 
 def _part_start(request: SeenRequest) -> int | None:
@@ -190,18 +191,24 @@ def test_cancelled_requests_do_not_count_as_failures_for_network_lost(
 ) -> None:
     """모든 요청이 멎어 취소돼도 전체 실패 판정 시간을 넘겨 회선 끊김으로 끝내지 않아야 한다.
 
-    _STALL_CANCEL_SECONDS=0.3, _ALL_FAILED_QUIET_SECONDS=1.0, 시작 뒤 3초 동안 오는 GET은 모두
-    머리 전에 멈췄다가 3초가 지나면 정상으로 답함(끊김이 끝나면 회선이 돌아온다)
+    _STALL_CANCEL_SECONDS=0.3, _ALL_FAILED_QUIET_SECONDS=1.0, 첫 GET이 온 뒤 3초 동안 오는 GET은
+    모두 머리 전에 멈췄다가 3초가 지나면 정상으로 답함(끊김이 끝나면 회선이 돌아온다)
     -> 실패 0(NetworkLostError 없음), 취소 줄 2 이상, 산출물 = 원본
     """
     monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", 0.3)
     monkeypatch.setattr(base_module, "_ALL_FAILED_QUIET_SECONDS", 1.0)
-    outage_ends = time.monotonic() + 3.0
+    outage_ends: list[float] = []  # 첫 GET이 온 뒤 3초 — 엔진 준비 시간을 끊김에 넣지 않는다
+    lock = threading.Lock()
 
     def outage(request: SeenRequest) -> Reply:
         reply = range_reply(CONTENT, request.headers.get("range"))
-        remaining = outage_ends - time.monotonic()
-        if request.method == "GET" and remaining > 0:
+        if request.method != "GET":
+            return reply
+        with lock:
+            if not outage_ends:
+                outage_ends.append(request.at + 3.0)
+        remaining = outage_ends[0] - time.monotonic()
+        if remaining > 0:
             time.sleep(remaining)  # 이 연결은 끊김이 끝날 때까지 답하지 않는다
         return reply
 
@@ -250,7 +257,8 @@ def test_requests_stalled_for_good_end_as_network_lost_after_the_late_limit(
 def test_stop_returns_at_once_while_every_request_is_stalled(tmp_path: Path) -> None:
     """요청이 모두 멎어 있을 때 중지하면 읽기 시간 제한을 기다리지 않고 곧바로 끝나야 한다.
 
-    GET은 모두 64KB 보낸 뒤 멈춤(풀리지 않음, 요청 시간 제한 30초), 1초 뒤 중지
+    GET은 모두 64KB 보낸 뒤 멈춤(풀리지 않음, 요청 시간 제한 30초), 서버가 멈추기 시작한 뒤 0.5초
+    지나 중지
     -> 실행이 중지 뒤 2초 안에 끝남, 산출물 지움, 실패 0 · 실패 줄 0 · 취소 줄 0
     """
 
@@ -261,7 +269,8 @@ def test_stop_returns_at_once_while_every_request_is_stalled(tmp_path: Path) -> 
     with scripted_server(_script(CONTENT, stall_all)) as server:
         rig = Rig(tmp_path, server, CONTENT)
         rig.start()
-        time.sleep(1.0)
+        assert server.stalled.wait(FINISH_TIMEOUT)
+        time.sleep(0.5)
         stopped = time.monotonic()
         rig.data.model.stop()
         assert rig.thread is not None
@@ -403,3 +412,81 @@ def test_a_resume_answered_with_200_falls_back_to_the_start_of_the_part(
     assert _part_start(last) == 0
     assert rig.output.read_bytes() == CONTENT
     assert rig.failures == []
+
+
+# ================================================================ 늦은 판정 — 방금 답한 슬롯은 빼기
+
+
+def _engine_with_two_stalled_slots(tmp_path: Path) -> tuple[FileDownloader, Path]:
+    """슬롯 0 · 1이 받는 중이고 둘 다 멎어 취소된 이력이 있으며 받은 바이트 없이 40초가 지난 엔진."""
+    data = DownloadData(
+        base_url="http://127.0.0.1:9/video.mp4",
+        vod_url="https://chzzk.naver.com/video/1",
+        output_path=str(tmp_path / "out.mp4"),
+        resolution=144,
+        content_type="video",
+    )
+    engine = FileDownloader(data, RunLogger(), on_finished=lambda: None, on_failed=lambda e: None)
+    data.model.start()
+    data.threads_progress = [0, 0]
+    engine.future_dict = {0: 0, 1: 1}
+    engine._stalled_slots = {0, 1}
+    engine._received_at = engine._retry_now() - 40.0  # _STALLED_LOST_SECONDS(30)를 넘김
+    return engine, tmp_path
+
+
+def _stall_cancel(stalled: float = 10.0) -> TransferCancelled:
+    return TransferCancelled(CANCEL_STALL, stalled)
+
+
+def test_a_slot_whose_new_request_just_got_headers_keeps_the_download_alive(
+    tmp_path: Path,
+) -> None:
+    """다른 슬롯이 방금 응답 머리를 받았으면 멎은 이력이 있어도 회선 끊김으로 끝내지 않아야 한다.
+
+    슬롯 0 · 1 모두 멎은 이력, 받은 바이트 없이 40초, 슬롯 0의 지금 요청이 방금 응답 머리를 받음,
+    슬롯 1이 멎어 취소됨
+    -> 실패 없이 슬롯 1을 다시 넣음(stalled_for 설정)
+    """
+    engine, _ = _engine_with_two_stalled_slots(tmp_path)
+    answered = TransferWatch()
+    answered._progress()  # 응답 머리 한 줄을 받은 것과 같다
+    engine._watches = {0: answered, 1: TransferWatch()}
+
+    requeue = engine._requeue_failed((0, PART - 1), 1, _stall_cancel())
+
+    assert requeue.failure is None
+    assert requeue.stalled_for == 10.0
+
+
+def test_slots_that_stay_silent_end_as_network_lost_after_the_late_limit(tmp_path: Path) -> None:
+    """모든 슬롯이 멎은 이력이 있고 아무도 답하지 않으면 늦은 판정으로 회선 끊김이어야 한다.
+
+    슬롯 0 · 1 모두 멎은 이력, 받은 바이트 없이 40초, 지금 요청 둘 다 받은 것 없음, 슬롯 1이 취소됨
+    -> failure가 NetworkLostError
+    """
+    engine, _ = _engine_with_two_stalled_slots(tmp_path)
+    engine._watches = {0: TransferWatch(), 1: TransferWatch()}
+
+    requeue = engine._requeue_failed((0, PART - 1), 1, _stall_cancel())
+
+    assert isinstance(requeue.failure, NetworkLostError)
+
+
+def test_progress_recorded_before_the_stall_check_prevents_the_cancel() -> None:
+    """멎은 시간을 넘긴 감시라도 판정 직전에 바이트가 오면 취소가 걸리지 않아야 한다.
+
+    기다린 지 20초 된 감시에 진행 1번 기록 뒤 cancel_if_stalled(10)
+    -> False, reason None. 다시 20초 멎은 상태로 cancel_if_stalled(10) -> True, reason stall
+    """
+    watch = TransferWatch()
+    watch._enter()
+    watch._since = time.monotonic() - 20.0
+    watch._progress()
+
+    assert watch.cancel_if_stalled(10.0) is False
+    assert watch.reason is None
+
+    watch._since = time.monotonic() - 20.0
+    assert watch.cancel_if_stalled(10.0) is True
+    assert watch.reason == CANCEL_STALL

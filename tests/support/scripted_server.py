@@ -6,7 +6,8 @@ requests 어댑터 자리에서 답할 수 없다. 그래서 루프백(127.0.0.1
 
 스크립트는 요청(``SeenRequest``)을 받아 답(``Reply``)을 돌려준다. 답은 본문을 나눠 보내는 속도,
 보내다 멈추기(``stall_after``) · 끊기(``cut_after``), 머리 전 멈추기를 정할 수 있다. 멈춘 응답은
-``release()``나 서버 종료로 풀린다. 받은 요청은 도착한 시각과 함께 남는다.
+``release()``나 서버 종료로 풀린다. 받은 요청은 도착한 시각과 함께 남고, 응답이 멈추기 시작하면
+``stalled`` 이벤트가 켜진다.
 """
 
 import re
@@ -17,6 +18,10 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from core.engine.transport import TRANSPORT_ENV
 
 _RANGE = re.compile(r"bytes=(\d+)-(\d*)")
 _FOREVER = 3600.0  # 멈춤에 시간을 주지 않았을 때 기다리는 한도(초) — 서버 종료가 먼저 푼다
@@ -31,6 +36,7 @@ class SeenRequest:
     target: str  # 요청 줄의 대상 — 프록시로 받으면 절대 주소
     headers: dict[str, str]  # 이름은 소문자
     at: float  # 도착한 시각(time.monotonic)
+    header_names: tuple[str, ...] = ()  # 받은 머리 이름 차례대로(소문자, 겹친 것도 그대로)
 
 
 @dataclass
@@ -50,12 +56,17 @@ class Reply:
 
 
 def range_reply(content: bytes, range_header: str | None, ignore_range: bool = False) -> Reply:
-    """``Range`` 머리대로 206 부분 응답을 만든다. 머리가 없거나 무시하면 200 전체 응답."""
+    """``Range`` 머리대로 206 부분 응답을 만든다. 머리가 없거나 무시하면 200 전체 응답.
+
+    시작이 본문 밖이거나 끝이 시작보다 앞이면 416과 ``Content-Range: bytes */길이``로 답한다.
+    """
     match = _RANGE.fullmatch(range_header or "")
     if match is None or ignore_range:
         return Reply(body=content)
     start = int(match.group(1))
     end = int(match.group(2)) if match.group(2) else len(content) - 1
+    if start >= len(content) or end < start:
+        return Reply(status=416, headers={"Content-Range": f"bytes */{len(content)}"})
     end = min(end, len(content) - 1)
     return Reply(
         status=206,
@@ -73,6 +84,7 @@ class ScriptedServer:
         self._lock = threading.Lock()
         self._release = threading.Event()
         self._closing = threading.Event()
+        self.stalled = threading.Event()  # 응답 하나라도 멈추기 시작했다
         self._sockets: set[socket.socket] = set()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._server.daemon_threads = True
@@ -119,9 +131,10 @@ class ScriptedServer:
         self._server.server_close()
 
     def _wait(self, seconds: float | None) -> None:
+        self.stalled.set()
         deadline = time.monotonic() + (_FOREVER if seconds is None else seconds)
         while not self._closing.is_set():
-            if seconds is None and self._release.is_set():
+            if self._release.is_set():
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -164,6 +177,7 @@ class ScriptedServer:
                         target=self.path,
                         headers={name.lower(): value for name, value in self.headers.items()},
                         at=time.monotonic(),
+                        header_names=tuple(name.lower() for name in self.headers.keys()),
                     )
                     server.requests.append(seen)
                 reply = server.script(seen)
@@ -187,28 +201,51 @@ class ScriptedServer:
                 if not send_body:
                     return
                 sent = 0
-                for piece in _pieces(reply.body, reply.chunk):
-                    if reply.stall_after is not None and sent >= reply.stall_after:
+                stall_at, cut_at = reply.stall_after, reply.cut_after
+                while True:
+                    if stall_at is not None and sent >= stall_at:
                         server._wait(reply.stall_for)
-                        reply.stall_after = None
-                    if reply.cut_after is not None and sent >= reply.cut_after:
+                        stall_at = None
+                    if cut_at is not None and sent >= cut_at:
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return
-                    self.wfile.write(piece)
+                    if sent >= len(reply.body):
+                        return
+                    # 조각은 다음 멈춤 · 끊김 지점을 넘지 않는다
+                    limit = min(
+                        mark for mark in (sent + reply.chunk, stall_at, cut_at) if mark is not None
+                    )
+                    self.wfile.write(reply.body[sent:limit])
                     self.wfile.flush()
-                    sent += len(piece)
+                    sent = min(limit, len(reply.body))
                     if reply.gap:
                         time.sleep(reply.gap)
-                if reply.stall_after is not None and sent >= reply.stall_after:
-                    server._wait(reply.stall_for)
 
         return Handler
 
 
-def _pieces(body: bytes, size: int) -> Iterator[bytes]:
-    for offset in range(0, len(body), size):
-        yield body[offset : offset + size]
+_PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+)  # 프록시를 정하는 환경 변수
+
+
+def isolate_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """루프백 요청이 바깥 환경을 타지 않게 한다 — 전송 전환 · 프록시 환경 변수를 지운다.
+
+    프록시 변수는 대 · 소문자 둘 다 지우고 ``NO_PROXY``에 루프백을 둔다. 그러면 OS 설정의 프록시
+    (Windows 레지스트리 · macOS 시스템 설정)도 루프백에는 쓰이지 않는다. 프록시를 재는 테스트는 이
+    뒤에 자기 값을 다시 둔다.
+    """
+    monkeypatch.delenv(TRANSPORT_ENV, raising=False)
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
 
 
 @contextmanager

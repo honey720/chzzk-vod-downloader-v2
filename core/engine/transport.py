@@ -78,11 +78,13 @@ class TransferWatch:
     서 있는 동안은 세지 않는다. 그래서 느리게라도 흐르는 연결은 멎은 것으로 보지 않는다(#347).
     """
 
-    __slots__ = ("_reason", "_since", "_stalled")
+    __slots__ = ("_last", "_lock", "_reason", "_since", "_stalled")
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()  # 관측 스레드의 멎음 판정과 워커의 진행 기록을 한 줄로 세운다
         self._reason: str | None = None  # 걸린 취소의 사유 — 처음 건 것만 남긴다
         self._since: float | None = None  # 지금 기다림을 시작했거나 마지막으로 받은 시각
+        self._last: float | None = None  # 이 감시에서 마지막으로 바이트(머리 포함)를 받은 시각
         self._stalled = 0.0  # 취소를 걸 때 읽은 멎은 시간(초)
 
     @property
@@ -92,19 +94,44 @@ class TransferWatch:
 
     def cancel(self, reason: str, stalled_seconds: float = 0.0) -> None:
         """취소를 건다 — 다른 스레드에서 불러도 된다. 이미 걸려 있으면 처음 것을 둔다."""
-        if self._reason is None:
-            self._stalled = stalled_seconds
-            self._reason = reason
+        with self._lock:
+            if self._reason is None:
+                self._stalled = stalled_seconds
+                self._reason = reason
+
+    def cancel_if_stalled(self, limit: float) -> bool:
+        """멎은 시간이 limit초 이상이면 멎음 사유로 취소를 건다. 걸었으면 참.
+
+        멎은 시간을 읽는 것과 취소를 거는 것을 진행 기록과 같은 락 안에서 한다 — 읽은 직후 바이트가
+        와도 그 바이트를 받은 연결을 끊지 않는다.
+        """
+        with self._lock:
+            stalled = self._stalled_unlocked()
+            if self._reason is not None or stalled < limit:
+                return False
+            self._stalled = stalled
+            self._reason = CANCEL_STALL
+            return True
 
     def stalled_seconds(self) -> float:
         """워커가 전송 안에서 받은 바이트 없이 기다린 시간(초). 기다리고 있지 않으면 0."""
+        with self._lock:
+            return self._stalled_unlocked()
+
+    def _stalled_unlocked(self) -> float:
         since = self._since
         return 0.0 if since is None else time.monotonic() - since
 
+    def received_within(self, seconds: float) -> bool:
+        """이 감시에서 최근 seconds초 안에 바이트(응답 머리 포함)를 받았는지."""
+        last = self._last
+        return last is not None and time.monotonic() - last < seconds
+
     def restart_clock(self) -> None:
         """멎은 시간을 지금부터 다시 센다 — 일시정지에서 재개한 뒤 엔진이 부른다."""
-        if self._since is not None:
-            self._since = time.monotonic()
+        with self._lock:
+            if self._since is not None:
+                self._since = time.monotonic()
 
     def raise_if_cancelled(self) -> None:
         """취소가 걸려 있으면 ``TransferCancelled``를 던진다."""
@@ -112,14 +139,19 @@ class TransferWatch:
             raise TransferCancelled(self._reason, self._stalled)
 
     def _enter(self) -> None:
-        self._since = time.monotonic()
-
-    def _progress(self) -> None:
-        if self._since is not None:
+        with self._lock:
             self._since = time.monotonic()
 
+    def _progress(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._last = now
+            if self._since is not None:
+                self._since = now
+
     def _leave(self) -> None:
-        self._since = None
+        with self._lock:
+            self._since = None
 
 
 _watch_local = threading.local()
@@ -303,10 +335,15 @@ class RequestsTransport:
         return RequestsResponse(self._session.head(url, timeout=timeout))
 
 
-def _default_headers() -> list[str]:
-    """요청마다 싣는 헤더 — requests가 기본으로 싣는 것과 같다(본문 압축 목록은 따로 넣는다)."""
+def _request_headers(extra: Mapping[str, str] | None) -> list[str]:
+    """요청에 실을 헤더 줄 — requests 기본 헤더에 요청별 헤더를 덮어쓴다(이름은 대소문자 무시).
+
+    본문 압축 목록(Accept-Encoding)은 libcurl이 풀 수 있는 것만 따로 알린다(``_accept_encoding``).
+    """
     headers = requests.utils.default_headers()
-    return [f"{name}: {value}" for name, value in headers.items() if name != "Accept-Encoding"]
+    del headers["Accept-Encoding"]
+    headers.update(extra or {})
+    return [f"{name}: {value}" for name, value in headers.items()]
 
 
 def _accept_encoding() -> str:
@@ -528,6 +565,10 @@ class CurlResponse:
         self._pump(lambda: self._headers_ready)
         if self._error is not None and not self._headers_ready:
             raise self._error
+        if self._easy is not None:
+            # 리다이렉트를 따라갔으면 옮긴 주소다 — hook · raise_for_status가 본다. libcurl 콜백
+            # 안에서는 getinfo를 부를 수 없어 펌프가 돌아온 뒤에 읽는다
+            self.url = self._easy.getinfo(pycurl.EFFECTIVE_URL) or self.url
         if self._headers_ready:
             self._call_session_hooks()
 
@@ -600,7 +641,13 @@ class CurlResponse:
         """본문을 ``chunk_size``바이트씩 읽는다(마지막 조각은 짧을 수 있다).
 
         끊김 · 시간 초과는 requests 예외로, 엔진의 취소는 ``TransferCancelled``로 올라온다.
+        ``content``로 이미 다 읽었으면 그 본문을 나눠 준다.
         """
+        if self._content is not None:
+            body = self._content
+            for offset in range(0, len(body), chunk_size):
+                yield body[offset : offset + chunk_size]
+            return
         while True:
             if self._buffered < chunk_size and not self._done:
                 self._pump(lambda: self._buffered >= chunk_size)
@@ -674,7 +721,6 @@ class CurlTransport:
         self._multi = pycurl.CurlMulti()
         self._idle: list[pycurl.Curl] = []  # 다시 쓸 easy handle
         self._active: dict[int, CurlResponse] = {}  # id(easy) → 전송 중인 응답
-        self._headers = _default_headers()
         self._encoding = _accept_encoding()
 
     def get(
@@ -693,16 +739,25 @@ class CurlTransport:
             timeout: 연결 · 받은 바이트 없는 시간 각각의 한도(초)
         """
         response = self._start(url, headers, timeout, head=False)
-        response._wait_for_headers()
-        if not stream:
-            response.content  # noqa: B018 — 본문을 다 받아 둔다(requests의 stream=False와 같다)
+        try:
+            response._wait_for_headers()
+            if not stream:
+                response.content  # noqa: B018 — 본문을 다 받아 둔다(requests의 stream=False와 같다)
+        except BaseException:
+            # 호출자는 응답을 받지 못했다 — 전송을 여기서 끊어야 다음 요청이 끌고 가지 않는다
+            response.close()
+            raise
         return response
 
     def head(self, url: str, *, timeout: float | None = None) -> CurlResponse:
         """HEAD를 보낸다. 리다이렉트는 따라가지 않는다."""
         response = self._start(url, None, timeout, head=True)
-        response._wait_for_headers()
-        response._read_all()
+        try:
+            response._wait_for_headers()
+            response._read_all()
+        except BaseException:
+            response.close()
+            raise
         return response
 
     def _start(
@@ -729,8 +784,7 @@ class CurlTransport:
             easy.setopt(pycurl.HTTPGET, 1)
             easy.setopt(pycurl.FOLLOWLOCATION, 1)
             easy.setopt(pycurl.MAXREDIRS, _MAX_REDIRECTS)
-        extra = [f"{name}: {value}" for name, value in (headers or {}).items()]
-        easy.setopt(pycurl.HTTPHEADER, self._headers + extra)
+        easy.setopt(pycurl.HTTPHEADER, _request_headers(headers))
         easy.setopt(pycurl.ACCEPT_ENCODING, self._encoding)
         if timeout is not None:
             easy.setopt(pycurl.CONNECTTIMEOUT_MS, max(1, int(timeout * 1000)))

@@ -795,9 +795,20 @@ class BaseDownloader(ABC):
         ``_requeue_failed``가 실패와 따로 세어 곧바로 다시 요청한다.
         """
         for watch in list(self._watches.values()):
-            stalled = watch.stalled_seconds()
-            if stalled >= _STALL_CANCEL_SECONDS:
-                watch.cancel(transport.CANCEL_STALL, stalled)
+            watch.cancel_if_stalled(_STALL_CANCEL_SECONDS)
+
+    def _answered_since_stall(self, part_num: int) -> bool:
+        """part_num 밖의 슬롯 가운데 지금 요청이 최근에 바이트(응답 머리 포함)를 받은 것이 있는지.
+
+        멎어 취소된 이력(``_stalled_slots``)은 본문 바이트가 와야 지워진다. 다시 보낸 요청이 응답
+        머리만 받은 참이면 이력은 남아 있어도 회선은 답하고 있다 — 늦은 회선 끊김 판정에서 뺀다.
+        self.lock 안에서 부른다.
+        """
+        return any(
+            watch.received_within(_STALL_CANCEL_SECONDS)
+            for slot, watch in list(self._watches.items())
+            if slot != part_num
+        )
 
     def _restart_stall_clocks(self) -> None:
         """멎은 시간을 지금부터 다시 센다 — 일시정지에서 재개한 직후 관측 루프가 부른다.
@@ -1823,6 +1834,7 @@ class BaseDownloader(ABC):
             quiet >= _STALLED_LOST_SECONDS
             and self._stalled_slots
             and (self._failing_slots | self._stalled_slots).issuperset(self.future_dict)
+            and not self._answered_since_stall(part_num)
         ):
             lost_reason = "every worker failing or stalled"
         if lost_reason is not None:

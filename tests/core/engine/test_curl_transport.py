@@ -16,7 +16,13 @@ import core.engine.base as base_module
 import core.engine.session as session_module
 import core.engine.transport as transport_module
 from core.engine.transport import CurlTransport, TransferCancelled
-from tests.support.scripted_server import Reply, SeenRequest, range_reply, scripted_server
+from tests.support.scripted_server import (
+    Reply,
+    SeenRequest,
+    isolate_loopback,
+    range_reply,
+    scripted_server,
+)
 
 CHUNK = 8192  # 받기 루프가 쓰는 조각 크기(바이트)
 BODY = bytes(range(256)) * 80  # 20480바이트 — CHUNK로 나누어떨어지지 않는다
@@ -27,6 +33,12 @@ CANCEL_RETURN = (
 
 def _range_script(request: SeenRequest) -> Reply:
     return range_reply(BODY, request.headers.get("range"))
+
+
+@pytest.fixture(autouse=True)
+def _loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """기본 전송(pycurl)으로 프록시 없이 루프백에 닿게 한다 — 바깥 환경 변수를 지운다."""
+    isolate_loopback(monkeypatch)
 
 
 @pytest.fixture
@@ -230,7 +242,8 @@ def test_requests_carry_requests_default_headers_and_no_cookie(
     """요청이 requests의 기본 헤더를 싣고 쿠키는 싣지 않아야 한다.
 
     GET 한 번
-    -> User-Agent · Accept · Accept-Encoding이 requests 기본값과 같고 Cookie 없음
+    -> User-Agent · Accept가 requests 기본값과 같고, Accept-Encoding은 requests 기본 목록 가운데
+       gzip · deflate만(libcurl이 이 둘만 풀 수 있다 — br 등은 알리지 않는다), Cookie 없음
     """
     with scripted_server(_range_script) as server:
         transport.get(server.url(), timeout=5)
@@ -239,8 +252,38 @@ def test_requests_carry_requests_default_headers_and_no_cookie(
     defaults = requests.utils.default_headers()
     assert seen.headers["user-agent"] == defaults["User-Agent"]
     assert seen.headers["accept"] == defaults["Accept"]
-    assert seen.headers["accept-encoding"] == defaults["Accept-Encoding"]
+    wanted = [name.strip() for name in defaults["Accept-Encoding"].split(",")]
+    expected = ", ".join(name for name in wanted if name in ("gzip", "deflate"))
+    assert seen.headers["accept-encoding"] == expected
     assert "cookie" not in seen.headers
+
+
+def test_a_request_header_replaces_the_default_of_the_same_name(transport: CurlTransport) -> None:
+    """요청별 헤더는 같은 이름의 기본 헤더를 바꿔야 한다(이름의 대소문자 무시).
+
+    GET headers={"accept": "application/octet-stream"}
+    -> 서버가 받은 Accept 머리가 1줄, 값 "application/octet-stream"
+    """
+    with scripted_server(_range_script) as server:
+        transport.get(server.url(), headers={"accept": "application/octet-stream"}, timeout=5)
+        seen = server.seen()[0]
+
+    assert seen.header_names.count("accept") == 1
+    assert seen.headers["accept"] == "application/octet-stream"
+
+
+def test_iter_content_after_content_gives_the_body_again(transport: CurlTransport) -> None:
+    """stream=False로 다 받은 응답의 iter_content는 받아 둔 본문을 조각으로 줘야 한다.
+
+    GET(stream=False) 뒤 iter_content(8192)
+    -> 8192 · 8192 · 4096바이트, 이어 붙이면 BODY
+    """
+    with scripted_server(_range_script) as server:
+        response = transport.get(server.url(), timeout=5)
+        chunks = list(response.iter_content(CHUNK))
+
+    assert [len(chunk) for chunk in chunks] == [8192, 8192, 4096]
+    assert b"".join(chunks) == BODY
 
 
 # ================================================================ 리다이렉트
@@ -268,6 +311,31 @@ def test_get_follows_a_redirect_and_reports_the_final_address(transport: CurlTra
     assert response.status_code == 200
     assert response.content == BODY
     assert response.url == final_url
+
+
+def test_a_streamed_response_after_a_redirect_reports_the_final_address_before_the_body(
+    transport: CurlTransport,
+) -> None:
+    """리다이렉트 뒤 응답은 본문을 받기 전에도 옮긴 주소를 url과 오류 문구에 내야 한다.
+
+    /moved → 302 Location /gone, /gone → 403 머리를 보낸 뒤 본문 전에 멈춤, stream=True
+    -> url이 /gone, raise_for_status의 HTTPError 문구에 /gone
+    """
+
+    def script(request: SeenRequest) -> Reply:
+        if request.target == "/moved":
+            return Reply(status=302, headers={"Location": "/gone"})
+        return Reply(status=403, body=b"denied", stall_after=0)
+
+    with scripted_server(script) as server:
+        response = transport.get(server.url("/moved"), stream=True, timeout=5)
+        final_url = server.url("/gone")
+        with pytest.raises(requests.HTTPError) as caught:
+            response.raise_for_status()
+        response.close()
+
+    assert response.url == final_url
+    assert final_url in str(caught.value)
 
 
 def test_head_does_not_follow_redirects(transport: CurlTransport) -> None:
@@ -409,6 +477,45 @@ def test_a_body_cut_mid_way_comes_up_as_chunked_encoding_error(transport: CurlTr
 # ================================================================ 구간 입력 조회 시간 재기와의 호환
 
 
+def test_a_hook_error_before_the_response_is_returned_closes_the_transfer() -> None:
+    """응답을 돌려주기 전에 응답 hook이 예외를 내면 전송을 끊고 다음 요청이 지나가야 한다.
+
+    새 스레드에서: 그 스레드 세션에 예외를 내는 hook, 본문이 멈춘 GET(stream=True)
+    -> hook의 예외가 올라옴, 전송 중인 요청 0개, hook을 뗀 뒤 같은 전송의 GET이 200 · BODY
+    """
+    results: list[object] = []
+
+    def script(request: SeenRequest) -> Reply:
+        if request.target == "/stall":
+            return Reply(body=BODY, stall_after=CHUNK)
+        return Reply(body=BODY)
+
+    def failing_hook(response: object, **kwargs: object) -> None:
+        raise RuntimeError("hook")
+
+    with scripted_server(script) as server:
+
+        def worker() -> None:
+            hooks = session_module.get_thread_session().hooks["response"]
+            transport = CurlTransport()
+            hooks.append(failing_hook)
+            try:
+                transport.get(server.url("/stall"), stream=True, timeout=5)
+            except RuntimeError as error:
+                results.append(error)
+            results.append(len(transport._active))
+            hooks.remove(failing_hook)
+            response = transport.get(server.url(), timeout=5)
+            results.append((response.status_code, response.content))
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(timeout=20)
+
+    assert isinstance(results[0], RuntimeError)
+    assert results[1:] == [0, (200, BODY)]
+
+
 def test_the_threads_requests_session_hooks_see_curl_responses() -> None:
     """pycurl 전송의 응답도 그 스레드 requests 세션의 응답 hook에 와야 한다.
 
@@ -520,10 +627,12 @@ def test_a_trickling_body_is_never_seen_as_stalled(transport: CurlTransport) -> 
 
             sampler = threading.Thread(target=sample, daemon=True)
             sampler.start()
-            response = transport.get(server.url(), stream=True, timeout=30)
-            received = b"".join(response.iter_content(CHUNK))
-            done.set()
-            sampler.join(timeout=5)
+            try:
+                response = transport.get(server.url(), stream=True, timeout=30)
+                received = b"".join(response.iter_content(CHUNK))
+            finally:
+                done.set()
+                sampler.join(timeout=5)
 
     assert received == body
     assert max(peaks) < 0.6
