@@ -168,7 +168,8 @@ def _free_stall_requeues() -> int:
     """한 항목이 실패로 세지 않고 멎어 취소될 수 있는 횟수 (#396).
 
     넘으면 그 뒤의 멎음 취소는 연결 오류로 세어 재큐 상한 · 대기를 거친다 — 매번 같은 첫 조각만
-    보내고 멎는 서버에서 같은 세그먼트를 끝없이 다시 받지 않는다. 끊김 한 번은 늦은 판정
+    보내고 멎는 서버에서 같은 세그먼트를 끝없이 다시 받지 않는다. 이어받는 파트가 취소 사이에 받아
+    둔 바이트를 늘렸으면 거듭된 것으로 보지 않는다. 끊김 한 번은 늦은 판정
     (_STALLED_LOST_SECONDS) 안에 끝나고 한 항목은 취소 시간마다 한 번 취소되므로, 그 몫(30 / 10 =
     3번)까지는 끊김으로 본다. 호출 때 계산한다 — 두 시간을 바꾸면 따라 바뀐다.
     """
@@ -637,7 +638,8 @@ class BaseDownloader(ABC):
         self.future_dict: dict = {}
         # 항목별 오류 재큐 횟수 (#131) — 상한 판정용. 저속 재큐는 세지 않는다
         self._error_requeues: dict = {}
-        # 항목별 멎음 취소 횟수 (#396) — _free_stall_requeues()를 넘으면 연결 오류로 센다
+        # 항목 → (이어받을 바이트가 늘지 않은 채 거듭된 멎음 취소 횟수, 마지막 취소 때 이어받을 바이트)
+        # (#396) — 횟수가 _free_stall_requeues()를 넘으면 연결 오류로 센다
         self._stall_requeues: dict = {}
         # 멎은 시간을 마지막으로 맞춘 때의 일시정지 합(초) (#396) — 바뀌었으면 표본 사이에 일시정지했다
         self._stall_paused_seen = 0.0
@@ -1836,9 +1838,12 @@ class BaseDownloader(ABC):
             return _Requeue(part_num)
         now = self._retry_now()
         if cancelled:
-            stalls = self._stall_requeues.get(item, 0) + 1
-            self._stall_requeues[item] = stalls
-            # 같은 항목이 거듭 멎는다 — 그 뒤로는 연결 오류처럼 센다
+            # 같은 항목이 이어받을 바이트를 늘리지 못한 채 거듭 멎으면 그 뒤로는 연결 오류처럼 센다.
+            # 이어받는 파트가 취소 사이에 받아 둔 바이트를 늘렸으면 처음부터 다시 센다
+            kept = self._kept_on_requeue(item)
+            stalls, kept_before = self._stall_requeues.get(item, (0, -1))
+            stalls = 1 if kept > kept_before else stalls + 1
+            self._stall_requeues[item] = (stalls, kept)
             cancelled = stalls <= _free_stall_requeues()
         if cancelled:
             self._failing_slots.discard(part_num)

@@ -36,6 +36,21 @@ FINISH_TIMEOUT = 60.0  # 완료를 기다리는 한도(초)
 CANCEL_LATE = 1.5  # 취소가 정한 시간보다 늦어도 되는 여유(초) — 관측 주기 0.25초 · 소켓 대기 0.1초
 
 
+class PauseWaitEvent(threading.Event):
+    """일시정지 Event — 받는 작업자 스레드가 일시정지 대기에 들어가면 ``worker_waiting``을 켠다."""
+
+    def __init__(self, worker_prefix: str) -> None:
+        super().__init__()
+        self.set()
+        self.worker_prefix = worker_prefix  # 작업자 풀 스레드 이름의 머리
+        self.worker_waiting = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if not self.is_set() and threading.current_thread().name.startswith(self.worker_prefix):
+            self.worker_waiting.set()
+        return super().wait(timeout)
+
+
 class Rig:
     """루프백 서버에서 받는 FileDownloader 한 벌."""
 
@@ -56,6 +71,8 @@ class Rig:
         )
         # 저속 판정은 끈다 — 이 파일은 멎은 요청 취소만 잰다(저속 규칙은 test_slow_judgement.py)
         self.engine._slow_speed_threshold_kb_s = 0
+        self.pause_event = PauseWaitEvent(self.engine.worker_pool_prefix)
+        self.data.model.pause_event = self.pause_event
         self.content = content
         self.thread: threading.Thread | None = None
 
@@ -309,7 +326,7 @@ def test_connections_dropped_while_paused_are_received_again_after_resume(
 ) -> None:
     """일시정지 중 서버가 연결을 모두 끊어도 재개하면 다시 받아 산출물이 원본과 같아야 한다.
 
-    받는 중 일시정지, 0.5초 뒤 서버가 열린 연결을 모두 끊음, 0.5초 뒤 재개
+    받는 중 일시정지, 작업자가 일시정지 대기에 들어간 뒤 서버가 열린 연결을 모두 끊음, 0.5초 뒤 재개
     -> 완료, 산출물 = 원본, 실패 0
     """
     with scripted_server(_throttled(CONTENT)) as server:
@@ -317,7 +334,7 @@ def test_connections_dropped_while_paused_are_received_again_after_resume(
         rig.start()
         rig.wait_for_progress()
         assert rig.data.model.pause() is True
-        time.sleep(0.5)
+        assert rig.pause_event.worker_waiting.wait(FINISH_TIMEOUT)
         server.drop_connections()
         time.sleep(0.5)
         assert rig.data.model.resume() is True
@@ -556,3 +573,57 @@ def test_a_pause_between_two_samples_is_not_counted_as_stalled_time(tmp_path: Pa
     engine._cancel_stalled()
 
     assert watch.reason == CANCEL_STALL
+
+
+def test_a_part_that_keeps_more_bytes_between_cancels_is_never_counted_as_a_failure(
+    tmp_path: Path,
+) -> None:
+    """이어받는 파트가 취소 사이마다 받아 둔 바이트를 늘리면 몇 번 멎어 취소돼도 실패로 세지 않아야 한다.
+
+    같은 항목을 5번 멎음 취소, 취소마다 이어받을 바이트가 64KB씩 늘어 있음
+    -> 5번 모두 stalled_for 설정, 실패 수 0
+    """
+    engine = _idle_engine(tmp_path)
+    engine._watches = {0: TransferWatch(), 1: TransferWatch()}
+    item = (0, PART - 1)
+    requeues = []
+    for round_ in range(1, 6):
+        engine._part_progress[item] = round_ * 64 * 1024
+        requeues.append(engine._requeue_failed(item, 0, _stall_cancel()))
+
+    assert [requeue.stalled_for for requeue in requeues] == [10.0] * 5
+    assert engine.s.failed_threads == 0
+
+
+def test_a_part_resumed_through_many_stalls_completes_without_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """파트가 이어받을 때마다 조금 받고 멎기를 여러 번 거듭해도 끝까지 받아 산출물이 원본과 같아야 한다.
+
+    _STALL_CANCEL_SECONDS=0.3, 파트 0의 GET 처음 5번은 64KB 보낸 뒤 멈춤(풀리지 않음)
+    -> 완료, 산출물 = 원본, 파트 0의 GET 6번 이상, 실패 수 0 · 실패 줄 0
+    """
+    monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", 0.3)
+    stalled_gets: list[int] = []
+    lock = threading.Lock()
+
+    def script(request: SeenRequest) -> Reply:
+        reply = range_reply(CONTENT, request.headers.get("range"))
+        start = _part_start(request)
+        if request.method == "GET" and start is not None and start < PART:
+            with lock:
+                if len(stalled_gets) < 5:
+                    stalled_gets.append(start)
+                    reply.stall_after = 64 * 1024
+        return reply
+
+    with scripted_server(script) as server:
+        rig = Rig(tmp_path, server, CONTENT)
+        rig.start()
+        rig.finish()
+        part_zero_gets = len(_gets(server, 0))
+
+    assert rig.output.read_bytes() == CONTENT
+    assert part_zero_gets >= 6
+    assert rig.data.failed_threads == 0
+    assert rig.logger.errors == []
