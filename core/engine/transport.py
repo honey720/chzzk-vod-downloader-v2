@@ -76,6 +76,21 @@ class TransferCancelled(requests.ConnectionError):
         self.stalled_seconds = stalled_seconds  # 취소할 때까지 받은 바이트 없이 지난 시간(초)
 
 
+class LinkDownError(requests.ConnectionError):
+    """pycurl 전송이 회선 끊김으로 본 실패 — 서버에 닿지 못했거나 응답 머리 전에 끊겼다 (#396).
+
+    연결 거부(``E_COULDNT_CONNECT``) · 이름 풀이 실패(``E_COULDNT_RESOLVE_HOST``) · 연결 시간 초과 ·
+    응답 머리 전 리셋이다. 엔진은 이 실패를 멎은 요청 취소처럼 센다 — 재큐 상한에 넣지 않고, 모든
+    작업자가 함께 기다리는 대기 뒤에 다시 요청하며, 늦은 회선 끊김 판정(30초)으로 끝낸다. 서버가 답한
+    오류(404 · 403 · 5xx)와 본문을 받다 끊긴 것은 넣지 않는다. requests 전송은 이 예외를 내지 않는다 —
+    requests 경로는 지금처럼 10초 전체 실패 판정(#329)을 탄다.
+    """
+
+
+class LinkDownTimeout(LinkDownError, requests.exceptions.ConnectTimeout):
+    """연결을 맺지 못한 채 시간 제한이 다했다 — requests의 ``ConnectTimeout``이기도 하다 (#396)."""
+
+
 class TransferWatch:
     """워커 스레드 하나의 전송을 지켜보고 바깥에서 취소하는 자리 (#396).
 
@@ -408,20 +423,23 @@ def _request_error(
 
     엔진의 재요청 · 회선 끊김 판정(``_is_network_error``)과 실패 키가 requests 예외 위계를 보므로
     그 위계 그대로 올린다. 모르는 번호는 연결 오류로 본다 — 다시 요청할 여지를 남긴다.
+    서버에 닿지 못한 실패와 응답 머리 전에 끊긴 실패는 그 하위인 ``LinkDownError``로 올린다(#396).
     """
     import pycurl
 
+    if code in (pycurl.E_COULDNT_CONNECT, pycurl.E_COULDNT_RESOLVE_HOST):
+        return LinkDownError(message)
     if code == pycurl.E_OPERATION_TIMEDOUT:
         if headers_ready:
             # requests도 본문을 받다가 읽기 시간이 다하면 연결 오류로 올린다
             return requests.ConnectionError(message)
         if not connected:
-            return requests.exceptions.ConnectTimeout(message)
+            return LinkDownTimeout(message)
         return requests.exceptions.ReadTimeout(message)
     if code in {getattr(pycurl, name) for name in _CUT_ERRORS}:
         if headers_ready:
             return requests.exceptions.ChunkedEncodingError(message)
-        return requests.ConnectionError(message)
+        return LinkDownError(message)
     if code in {getattr(pycurl, name) for name in _SSL_ERRORS}:
         return requests.exceptions.SSLError(message)
     if code == pycurl.E_COULDNT_RESOLVE_PROXY:
@@ -828,6 +846,9 @@ class CurlTransport:
             easy.setopt(pycurl.MAXREDIRS, _MAX_REDIRECTS)
         easy.setopt(pycurl.HTTPHEADER, _request_headers(headers))
         easy.setopt(pycurl.ACCEPT_ENCODING, self._encoding)
+        # 이름 풀이 결과를 캐시하지 않는다 — libcurl은 풀이 실패도 캐시해 회선이 돌아온 뒤에도 30초쯤
+        # 같은 실패를 낸다(#396). requests처럼 새 연결마다 OS에 묻는다. 다시 쓰는 연결은 풀이하지 않는다
+        easy.setopt(pycurl.DNS_CACHE_TIMEOUT, 0)
         if timeout is not None:
             easy.setopt(pycurl.CONNECTTIMEOUT_MS, max(1, int(timeout * 1000)))
             # 받은 바이트가 timeout초 동안 없으면 끝낸다 — requests의 읽기 시간 제한과 같은 뜻
