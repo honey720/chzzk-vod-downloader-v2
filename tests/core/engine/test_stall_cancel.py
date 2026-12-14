@@ -68,9 +68,9 @@ class Rig:
         self.thread.start()
 
     def finish(self) -> None:
-        assert self.finished.wait(FINISH_TIMEOUT), f"완료되지 않음: {self.failures}"
         assert self.thread is not None
-        self.thread.join(timeout=10)
+        self.thread.join(timeout=FINISH_TIMEOUT)  # 실패로 끝나면 완료를 기다리지 않는다
+        assert self.finished.is_set(), f"완료되지 않음: {self.failures}"
 
     def stall_warnings(self) -> list[str]:
         return [line for line in self.logger.warnings if "received no data" in line]
