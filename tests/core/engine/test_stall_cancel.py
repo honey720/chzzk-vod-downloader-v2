@@ -191,7 +191,7 @@ def test_cancelled_requests_do_not_count_as_failures_for_network_lost(
     """모든 요청이 멎어 취소돼도 전체 실패 판정 시간을 넘겨 회선 끊김으로 끝내지 않아야 한다.
 
     _STALL_CANCEL_SECONDS=0.3, _ALL_FAILED_QUIET_SECONDS=1.0, 시작 뒤 3초 동안 오는 GET은 모두
-    머리 전에 멈췄다가(silent) 3초가 지나면 끊김, 그 뒤 GET은 정상
+    머리 전에 멈췄다가 3초가 지나면 정상으로 답함(끊김이 끝나면 회선이 돌아온다)
     -> 실패 0(NetworkLostError 없음), 취소 줄 2 이상, 산출물 = 원본
     """
     monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", 0.3)
@@ -202,7 +202,7 @@ def test_cancelled_requests_do_not_count_as_failures_for_network_lost(
         reply = range_reply(CONTENT, request.headers.get("range"))
         remaining = outage_ends - time.monotonic()
         if request.method == "GET" and remaining > 0:
-            return Reply(silent=True, stall_for=remaining)
+            time.sleep(remaining)  # 이 연결은 끊김이 끝날 때까지 답하지 않는다
         return reply
 
     with scripted_server(outage) as server:
