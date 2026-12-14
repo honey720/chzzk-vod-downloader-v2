@@ -600,10 +600,12 @@ def test_a_part_resumed_through_many_stalls_completes_without_failures(
 ) -> None:
     """파트가 이어받을 때마다 조금 받고 멎기를 여러 번 거듭해도 끝까지 받아 산출물이 원본과 같아야 한다.
 
-    _STALL_CANCEL_SECONDS=0.3, 파트 0의 GET 처음 5번은 64KB 보낸 뒤 멈춤(풀리지 않음)
+    _STALL_CANCEL_SECONDS=0.3, _STALLED_LOST_SECONDS=1.2(진행 없이 거듭 멎어도 되는 횟수 4),
+    파트 0의 GET 처음 5번은 64KB 보낸 뒤 멈춤(풀리지 않음)
     -> 완료, 산출물 = 원본, 파트 0의 GET 6번 이상, 실패 수 0 · 실패 줄 0
     """
     monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", 0.3)
+    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 1.2)
     stalled_gets: list[int] = []
     lock = threading.Lock()
 
