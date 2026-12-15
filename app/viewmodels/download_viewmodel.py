@@ -208,8 +208,15 @@ class DownloadViewModel(QObject):
 
         엔진이 그 카드의 이어받기 기록(moov 파일)을 아직 읽고 있을 수 있다. 앱을 닫을 때 이 카드의
         기록 파일은 지우지 않는다. 그사이 끝난 시도는 목록에서 뺀다.
+
+        빼기 전에 큐에 남은 이 뷰모델의 통지를 받는다 (#819). 끝난 시도가 끝나기 전에 보낸 늦은 실패
+        기록이 아직 처리되지 않았을 수 있다 — 목록에서 먼저 빼면 그 기록이 어느 카드의 것인지 잃어
+        moov 파일이 남는다. 앱을 닫을 때는 이 뒤로 큐가 돌지 않는다.
         """
-        self._unended = [entry for entry in self._unended if not entry[0].wait(0)]
+        running = [entry for entry in self._unended if not entry[0].wait(0)]
+        if len(running) < len(self._unended):
+            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+        self._unended = running
         return {item for _handle, item, _attempt in self._unended if item is not None}
 
     def isDownloading(self) -> bool:
