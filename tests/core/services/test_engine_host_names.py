@@ -373,14 +373,14 @@ def test_host_removes_the_resume_records_moov_file_when_the_job_finishes(host, t
     assert not os.path.exists(moov.path)
 
 
-def test_host_removes_the_resume_records_moov_file_when_a_new_record_replaces_it(
+def test_host_keeps_the_resume_records_moov_file_when_the_job_fails_with_a_new_record(
     host, tmp_path
 ) -> None:
-    """이어받기 기록의 moov 파일은 다른 파일을 가리키는 새 기록과 함께 실패하면 지워야 한다.
+    """이어받기 기록의 moov 파일은 다른 파일을 가리키는 새 기록과 함께 실패해도 남겨야 한다.
 
     `old.mp4`를 가리키는 기록 · moov 파일 `new.mp4`로 다시 받기 제출 → `new.mp4`를 가리키는 새
     기록과 함께 실패 → 워커 끝 (#819)
-    -> ended.how == "failed", `old.mp4`가 없고 `new.mp4`가 있다
+    -> ended.how == "failed", `old.mp4` · `new.mp4` 둘 다 있다
     """
     service, lines, commands = host
     data = _data(tmp_path)
@@ -393,5 +393,5 @@ def test_host_removes_the_resume_records_moov_file_when_a_new_record_replaces_it
     calls["on_done"]()
 
     assert _ended(lines, "job-1", attempt=2).how == "failed"
-    assert not os.path.exists(old.path)
+    assert os.path.exists(old.path)
     assert os.path.exists(new.path)

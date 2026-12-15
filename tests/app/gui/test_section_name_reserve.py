@@ -8,7 +8,7 @@ mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadVie
 
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -59,11 +59,18 @@ class _Handle:
     def __init__(self, engine_started: bool = True) -> None:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object() if engine_started else None
+        # 정지 명령을 받을 때 엔진처럼 부를 함수 — 정지하는 사이에 오는 통지 (#819)
+        self.on_stop: Callable[[], None] | None = None
 
     def stop(self) -> bool:
+        if self.on_stop is not None:
+            self.on_stop()
         return True
 
-    pause = resume = stop
+    def pause(self) -> bool:
+        return True
+
+    resume = pause
 
 
 class _Service:
@@ -71,13 +78,16 @@ class _Service:
 
     def __init__(self) -> None:
         self.submissions: list[tuple[object, dict]] = []
+        self.handles: list[_Handle] = []
         self.engine_started = True  # False면 엔진을 만들기 전(대기 큐)에 있는 시도다
         self._lock = threading.Lock()
 
     def submit(self, content, **kwargs) -> _Handle:
+        handle = _Handle(self.engine_started)
         with self._lock:
+            self.handles.append(handle)
             self.submissions.append((content, kwargs))
-        return _Handle(self.engine_started)
+        return handle
 
     def abandon(self, handle) -> bool:
         return False
@@ -367,3 +377,113 @@ def test_released_card_removes_the_moov_file_kept_after_a_stopped_retry(qtbot, c
 
     assert kept
     assert not os.path.exists(moov_path)
+
+
+def _new_record(cards, content, name: str) -> tuple[object, str]:
+    """다시 받기가 둘째 구간만 실패하며 남기는 새 기록 — 새 moov 파일 ``name``을 가리킨다."""
+    path = str(cards.folder / name)
+    with open(path, "wb") as f:
+        f.write(b"new moov!!")
+    record = SectionResume(
+        selections=tuple(content.selections),
+        paths=tuple(content.selection_paths),
+        done=frozenset({0, 2}),
+        moov_file=FileRef(path=path, size=10),
+    ).to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-16T01:00:00+00:00",
+    )
+    return record, path
+
+
+def _record_moov_path(item: ContentItem) -> str | None:
+    """카드가 든 이어받기 기록이 가리키는 moov 파일 경로. 없으면 None."""
+    retry = item.section_retry
+    if retry is None or retry[1].moov_file is None:
+        return None
+    return retry[1].moov_file.path
+
+
+def test_stopping_a_retry_that_fails_with_a_new_record_keeps_the_cards_record_and_its_moov_file(
+    qtbot, cards
+) -> None:
+    """다시 받기를 정지하는 사이 새 기록과 함께 실패하면 카드의 기록과 그 moov 파일이 남아야 한다.
+
+    구간 셋, `kept-moov.mp4`를 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 정지 → 엔진 대역이
+    정지 명령을 받는 자리에서 `late-moov.mp4`를 가리키는 새 기록과 함께 실패 · 워커 끝 → 엔진 끝을
+    기다리고 정리(mainWindow.stopDownload와 같은 차례) (#819)
+    -> 카드 기록의 moov 경로 == `kept-moov.mp4`, `kept-moov.mp4`가 있다
+    """
+    item = cards.add()
+    moov_path = _fail_keeping_moov(qtbot, cards, item)
+    cards.harness.retryCard(item)
+    cards.manager.downloadItem()
+    again, again_calls = cards.submitted(qtbot, 2)
+    record, _late_path = _new_record(cards, again, "late-moov.mp4")
+
+    def fail_on_stop() -> None:
+        again_calls["on_failed_record"]("cut_failed", DownloadCounters(), record)
+        again_calls["on_done"]()
+
+    cards.service.handles[1].on_stop = fail_on_stop
+    cards.viewmodel.stop()
+    cards.viewmodel.removeThreads()
+    cards.qapp.processEvents()
+
+    assert _record_moov_path(item) == moov_path
+    assert os.path.exists(moov_path)
+
+
+def test_stopping_a_retry_that_fails_with_a_new_record_removes_the_new_records_moov_file(
+    qtbot, cards
+) -> None:
+    """다시 받기를 정지하는 사이 새 기록과 함께 실패하면 카드가 받지 않은 그 기록의 moov 파일을 지워야 한다.
+
+    구간 셋, `kept-moov.mp4`를 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 정지 → 엔진 대역이
+    정지 명령을 받는 자리에서 `late-moov.mp4`를 가리키는 새 기록과 함께 실패 · 워커 끝 → 엔진 끝을
+    기다리고 정리(mainWindow.stopDownload와 같은 차례) (#819)
+    -> `late-moov.mp4`가 없다
+    """
+    item = cards.add()
+    _fail_keeping_moov(qtbot, cards, item)
+    cards.harness.retryCard(item)
+    cards.manager.downloadItem()
+    again, again_calls = cards.submitted(qtbot, 2)
+    record, late_path = _new_record(cards, again, "late-moov.mp4")
+
+    def fail_on_stop() -> None:
+        again_calls["on_failed_record"]("cut_failed", DownloadCounters(), record)
+        again_calls["on_done"]()
+
+    cards.service.handles[1].on_stop = fail_on_stop
+    cards.viewmodel.stop()
+    cards.viewmodel.removeThreads()
+    cards.qapp.processEvents()
+
+    assert not os.path.exists(late_path)
+
+
+def test_retry_that_fails_with_a_new_record_removes_the_old_records_moov_file(qtbot, cards) -> None:
+    """다시 받기가 다른 파일을 가리키는 새 기록과 함께 실패하면 카드가 바꾼 옛 기록의 moov 파일을 지워야 한다.
+
+    구간 셋, `kept-moov.mp4`를 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → `new-moov.mp4`를
+    가리키는 새 기록과 함께 둘째만 실패 · 워커 끝 (#819)
+    -> 카드 기록의 moov 경로 == `new-moov.mp4`, `kept-moov.mp4`가 없고 `new-moov.mp4`가 있다
+    """
+    item = cards.add()
+    moov_path = _fail_keeping_moov(qtbot, cards, item)
+    cards.harness.retryCard(item)
+    cards.manager.downloadItem()
+    again, again_calls = cards.submitted(qtbot, 2)
+    record, new_path = _new_record(cards, again, "new-moov.mp4")
+
+    again_calls["on_state_change"](DownloadState.WAITING)
+    again_calls["on_failed_record"]("cut_failed", DownloadCounters(), record)
+    again_calls["on_done"]()
+    qtbot.waitUntil(lambda: _record_moov_path(item) == new_path, timeout=WAIT_MS)
+
+    assert not os.path.exists(moov_path)
+    assert os.path.exists(new_path)

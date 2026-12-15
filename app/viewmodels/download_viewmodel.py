@@ -40,7 +40,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Protocol
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 
 from app.system.platform_adapter import begin_background_work, end_background_work
 from app.system.process_memory import log_process_memory
@@ -64,7 +64,7 @@ from core.utils.paths import resumed_section_candidates, section_output_candidat
 from core.sections.timecode import frame_index
 from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
-from app.download.moov_handoff import discard_record_moov
+from app.download.moov_handoff import discard_moov_file, discard_record_moov
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.download.task import DownloadTask
 
@@ -170,6 +170,9 @@ class DownloadViewModel(QObject):
         # 중지 · 정리 때 상한 안에 끝나지 않은 시도의 (핸들, 카드) (#818) — 엔진이 그 카드의
         # 이어받기 기록을 아직 읽고 있을 수 있다. 앱을 닫을 때 그 기록의 moov 파일을 남긴다
         self._unended: list[tuple[object, ContentItem | None]] = []
+        # 중지 · 정리로 마지막에 놓은 시도의 (번호, 카드) (#819) — 그 뒤에 도착한 그 시도의 실패
+        # 기록은 카드에 싣지 않고, 그 기록의 moov 파일을 지운다(_dropLateRecord)
+        self._released: tuple[int, ContentItem | None] | None = None
         self._content = content
         # 이 뷰모델이 사는 스레드(메인)의 id — 상태 콜백이 어느 스레드에서 불렸는지 가린다 (#484).
         # 워커 스레드에서 Qt API(QThread.currentThread)를 부르지 않으려고 파이썬 스레드 id로 견준다
@@ -473,18 +476,30 @@ class DownloadViewModel(QObject):
         그때 수행된다. 재시작 충돌은 산출물 경로 유일화(#105)가 막는다.
 
         "준비 중" 타이머도 여기서 멈춘다 (#309) — 정리된 작업이나 지운 카드에 타이머가 닿지 않게.
+
+        상한 안에 끝났으면 큐에 남은 이 뷰모델의 통지를 여기서 받는다 (#819). 엔진은 끝나기 전에
+        실패 통지를 보낸다 — 정지를 기다리는 사이 새 기록과 함께 실패했으면 그 통지가 큐에 있다.
+        앱을 닫을 때는 이 뒤로 큐가 돌지 않아, 여기서 받지 않으면 그 기록의 moov 파일을 잃는다.
+        핸들을 비운 뒤에 받으므로 기록은 카드에 실리지 않는다(_dropLateRecord).
         """
         self._endPreparing()
-        if self.handle is not None and not self.handle.wait(_HANDLE_WAIT_TIMEOUT_S):
+        handle = self.handle
+        ended = True
+        if handle is not None and not handle.wait(_HANDLE_WAIT_TIMEOUT_S):
             logger.warning(
                 "워커가 %.0f초 안에 끝나지 않아 대기를 포기한다 — 슬롯 방출 (#137)",
                 _HANDLE_WAIT_TIMEOUT_S,
             )
-            self._service.abandon(self.handle)
-            self._unended.append((self.handle, self.item))
+            self._service.abandon(handle)
+            self._unended.append((handle, self.item))
+            ended = False
+        if handle is not None:
+            self._released = (self._attempt, self.item)
         self.handle = None
         self.task = None
         self._endWork()
+        if handle is not None and ended:
+            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
 
     # ============ 워커 스레드 콜백 (emit까지만 수행) ============
 
@@ -736,10 +751,10 @@ class DownloadViewModel(QObject):
         if attempt == self._attempt and self.item is not None:
             # 병합 표시는 실패면 끈다 — 같은 시도의 병합 시작보다 뒤에 와 그것을 덮는다 (#484)
             self.item.post_process = False
-        if attempt != self._attempt:
-            return
-        if self.handle is None:
-            # 실패 도착 전에 사용자가 중지·정리를 마친 경우 (완료 경로의 가드와 동일)
+        if attempt != self._attempt or self.handle is None:
+            # 앞 시도의 실패이거나, 실패 도착 전에 사용자가 중지·정리를 마쳤다 (완료 경로의 가드와
+            # 동일). 카드에 싣지 않는 기록의 moov 파일은 앱이 지운다 (#819)
+            self._dropLateRecord(attempt, record)
             return
         item = self.item
         if counters is not None:
@@ -750,7 +765,11 @@ class DownloadViewModel(QObject):
             # 처리한다. 남기지 않은 실패(전송 실패 등)는 아이템에 있던 것을 그대로 둔다.
             # 카드는 기록에서 만든 모델을 든다 — 해석된 객체는 없고, 엔진이 기록의 임시 폴더와
             # 확인 값으로 다시 만든다 (#812)
+            replaced = item.section_retry
             item.section_retry = (self._resume_key, SectionResume.from_record(record))
+            if _retry_moov_path(replaced) != _record_moov_path(record):
+                # 카드가 바꾼 옛 기록의 moov 파일 — 호스트는 남긴다. 카드가 받은 뒤에 지운다 (#819)
+                discard_record_moov(replaced)
         self._endPreparing()
         log_process_memory("다운로드 끝")
         self._dropHead()
@@ -760,6 +779,22 @@ class DownloadViewModel(QObject):
         self.task = None
         self._endWork()
         self.failed.emit(item, self._failure_message(key))
+
+    def _dropLateRecord(self, attempt: int, record: ResumeRecord | None) -> None:
+        """카드에 싣지 않는 실패 기록의 moov 파일을 지운다 (#819). 메인 스레드에서 돈다.
+
+        정지 · 정리로 놓은 시도의 기록만 다룬다. 카드는 정지로 끝났다 — 정지가 카드의 기록을 바꾸지
+        않듯 늦게 온 기록도 카드에 싣지 않는다. 호스트는 기록이 가리키는 파일을 남기므로, 아무도
+        들지 않는 그 파일은 여기서 지운다. 카드의 기록이 같은 파일을 가리키면 남긴다. 놓은 시도가
+        아니면(어느 카드의 것인지 모른다) 건드리지 않는다.
+        """
+        released = self._released
+        path = _record_moov_path(record)
+        if path is None or released is None or released[0] != attempt:
+            return
+        if path == _retry_moov_path(getattr(released[1], "section_retry", None)):
+            return
+        discard_moov_file(record.moov_file)
 
     def _failure_message(self, failure: str | BaseException | None) -> str:
         """실패 사유를 유저 표시용 번역 문자열로 바꾼다. 매핑에 없으면 빈 문자열.
@@ -859,6 +894,19 @@ def _engine_service() -> DownloadService:
         # 엔진이 moov 파일로 만든 색인이 사라지면 프로세스 메모리를 적는다 (#818)
         index_watcher=watch_section_head,
     )
+
+
+def _record_moov_path(record: ResumeRecord | None) -> str | None:
+    """실패 기록이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    if record is None or record.moov_file is None:
+        return None
+    return record.moov_file.path
+
+
+def _retry_moov_path(retry: tuple[object, SectionResume] | None) -> str | None:
+    """카드가 든 이어받기 기록(``item.section_retry``)이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    moov_file = None if retry is None else getattr(retry[1], "moov_file", None)
+    return None if moov_file is None else moov_file.path
 
 
 def _resume_key(item: ContentItem) -> tuple:

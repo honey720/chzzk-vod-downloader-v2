@@ -6,6 +6,8 @@
 """
 
 import os
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -33,10 +35,14 @@ class _Handle:
         self._service = service
         self.ends = True  # False면 엔진이 상한 안에 멈추지 않는다
         self.moov_at_wait: list[bool] = []
+        # wait 안에서 엔진처럼 부를 함수 — 멈추기를 기다리는 사이에 오는 통지 (#819)
+        self.while_waiting: Callable[[], None] | None = None
 
     def wait(self, timeout: float | None = None) -> bool:
         if self._service.moov_path is not None:
             self.moov_at_wait.append(os.path.exists(self._service.moov_path))
+        if self.while_waiting is not None:
+            self.while_waiting()
         return self.ends
 
     def elapsed_seconds(self) -> float:
@@ -223,3 +229,56 @@ def test_closing_while_downloading_keeps_the_moov_file_when_the_engine_does_not_
 
     assert event.isAccepted()
     assert os.path.exists(moov_path)
+
+
+def _late_record(folder: Path, submission: dict) -> tuple[object, str]:
+    """다시 받기가 둘째 구간만 실패하며 남기는 새 기록 — 새 moov 파일 `late-moov.mp4`를 가리킨다."""
+    content = submission["content"]
+    late_path = str(folder / "late-moov.mp4")
+    with open(late_path, "wb") as f:
+        f.write(b"late moov!")
+    record = SectionResume(
+        selections=tuple(content.selections),
+        paths=tuple(content.selection_paths),
+        done=frozenset({0, 2}),
+        moov_file=FileRef(path=late_path, size=10),
+    ).to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-16T01:00:00+00:00",
+    )
+    return record, late_path
+
+
+@pytest.mark.usefixtures("answers")
+def test_closing_while_downloading_removes_the_moov_file_of_a_record_that_arrives_while_stopping(
+    tmp_path: Path,
+) -> None:
+    """창을 닫으며 엔진 멈춤을 기다리는 사이 새 기록과 함께 실패하면 그 기록의 moov 파일도 지워야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작(받는 중) → 창 닫기 →
+    확인 창 예 → 핸들 wait 안에서 다른 스레드가 `late-moov.mp4`를 가리키는 새 기록과 함께 실패 통지 (#819)
+    -> 닫기 받아들임, 닫은 뒤 첫 기록의 moov 파일 · `late-moov.mp4` 둘 다 없음
+    """
+    win, service = _window(tmp_path)
+    item = _card(win, tmp_path)
+    moov_path = _fail_keeping_moov(win, service, item)
+    again = _retry_and_start(win, service, item)
+    record, late_path = _late_record(tmp_path, again)
+
+    def fail_from_the_engine_thread() -> None:
+        engine = threading.Thread(
+            target=again["on_failed_record"], args=("cut_failed", DownloadCounters(), record)
+        )
+        engine.start()
+        engine.join()
+
+    service.handles[-1].while_waiting = fail_from_the_engine_thread
+
+    event = _close(win)
+
+    assert event.isAccepted()
+    assert not os.path.exists(moov_path)
+    assert not os.path.exists(late_path)
