@@ -167,6 +167,9 @@ class DownloadViewModel(QObject):
         # 지금 시도의 번호 — start()마다 오른다. 엔진의 통지는 제출할 때의 번호를 싣고, 번호가
         # 다르면(중지한 뒤 다시 시작해 앞 시도의 엔진이 아직 돈다) 버린다 (#410)
         self._attempt = 0
+        # 중지 · 정리 때 상한 안에 끝나지 않은 시도의 (핸들, 카드) (#818) — 엔진이 그 카드의
+        # 이어받기 기록을 아직 읽고 있을 수 있다. 앱을 닫을 때 그 기록의 moov 파일을 남긴다
+        self._unended: list[tuple[object, ContentItem | None]] = []
         self._content = content
         # 이 뷰모델이 사는 스레드(메인)의 id — 상태 콜백이 어느 스레드에서 불렸는지 가린다 (#484).
         # 워커 스레드에서 Qt API(QThread.currentThread)를 부르지 않으려고 파이썬 스레드 id로 견준다
@@ -195,6 +198,15 @@ class DownloadViewModel(QObject):
         self.stopped.connect(content.stop)
         self.finished.connect(content.finish)
         self.failed.connect(content.fail)
+
+    def unendedItems(self) -> set[ContentItem]:
+        """중지 · 정리 때 상한 안에 끝나지 않았고 아직도 도는 시도의 카드를 돌려준다 (#818).
+
+        엔진이 그 카드의 이어받기 기록(moov 파일)을 아직 읽고 있을 수 있다. 앱을 닫을 때 이 카드의
+        기록 파일은 지우지 않는다. 그사이 끝난 시도는 목록에서 뺀다.
+        """
+        self._unended = [(handle, item) for handle, item in self._unended if not handle.wait(0)]
+        return {item for _handle, item in self._unended if item is not None}
 
     def isDownloading(self) -> bool:
         """활성 다운로드 핸들 존재 여부 — 구 d_thread/m_thread truthiness 폴링 대체."""
@@ -469,6 +481,7 @@ class DownloadViewModel(QObject):
                 _HANDLE_WAIT_TIMEOUT_S,
             )
             self._service.abandon(self.handle)
+            self._unended.append((self.handle, self.item))
         self.handle = None
         self.task = None
         self._endWork()

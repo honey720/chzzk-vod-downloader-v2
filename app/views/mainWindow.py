@@ -1813,5 +1813,8 @@ class VodDownloader(QMainWindow):
                 return
             else:
                 self.stopDownload()
+        # 카드 기록의 moov 파일은 엔진이 멈춘 뒤에 지운다 — stopDownload가 엔진의 끝을 상한까지
+        # 기다린다. 상한 안에 끝나지 않은 다운로드의 카드는 남긴다 (#818)
+        self.contentManager.discardRetryRecords(keep=self.downloadViewModel.unendedItems())
         self._rememberWindowState()  # 다음 실행의 창 크기·위치 (#253)
         event.accept()  # 창 닫기 진행
