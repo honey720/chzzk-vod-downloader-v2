@@ -54,11 +54,11 @@ def _environment(qapp, monkeypatch) -> None:
 
 
 class _Handle:
-    """서비스 핸들 대역 — 엔진을 만든 뒤의 핸들이다."""
+    """서비스 핸들 대역 — 엔진을 만들었는지는 서비스 대역이 정한다."""
 
-    def __init__(self) -> None:
+    def __init__(self, engine_started: bool = True) -> None:
         self.state = DownloadState.RUNNING
-        self.engine: object | None = object()
+        self.engine: object | None = object() if engine_started else None
 
     def stop(self) -> bool:
         return True
@@ -71,12 +71,13 @@ class _Service:
 
     def __init__(self) -> None:
         self.submissions: list[tuple[object, dict]] = []
+        self.engine_started = True  # False면 엔진을 만들기 전(대기 큐)에 있는 시도다
         self._lock = threading.Lock()
 
     def submit(self, content, **kwargs) -> _Handle:
         with self._lock:
             self.submissions.append((content, kwargs))
-        return _Handle()
+        return _Handle(self.engine_started)
 
     def abandon(self, handle) -> bool:
         return False
@@ -263,4 +264,106 @@ def test_whole_download_after_dropping_every_section_removes_the_old_records_moo
     qtbot.waitUntil(lambda: item.downloadState == DownloadState.FINISHED, timeout=WAIT_MS)
 
     assert again.selections == ()
+    assert not os.path.exists(moov_path)
+
+
+def _fail_keeping_moov(qtbot, cards, item: ContentItem) -> str:
+    """첫 다운로드를 둘째 구간만 실패로 끝낸다 — 기록은 moov 파일을 가리킨다. 그 파일 경로를 돌려준다.
+
+    끝낸 첫째 · 셋째 구간의 파일을 디스크에 둔다 — 없으면 앱이 그 기록을 쓰지 않고 버린다.
+    """
+    cards.manager.downloadItem()
+    content, calls = cards.submitted(qtbot, 1)
+    paths = tuple(content.selection_paths)
+    for number in (0, 2):
+        with open(paths[number], "wb") as f:
+            f.write(b"made by the first run")
+    moov_path = str(cards.folder / "kept-moov.mp4")
+    with open(moov_path, "wb") as f:
+        f.write(b"moov bytes")
+    record = SectionResume(
+        selections=tuple(content.selections),
+        paths=paths,
+        done=frozenset({0, 2}),
+        moov_file=FileRef(path=moov_path, size=10),
+    ).to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-15T00:00:00+00:00",
+    )
+    calls["on_state_change"](DownloadState.WAITING)
+    calls["on_failed_record"]("cut_failed", DownloadCounters(), record)
+    calls["on_done"]()
+    qtbot.waitUntil(lambda: item.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
+    release_output_paths(paths)  # 엔진은 실행이 끝날 때 이름의 예약을 푼다
+    return moov_path
+
+
+def _retry_and_stop_while_waiting(qtbot, cards, item: ContentItem, count: int) -> str | None:
+    """↻ → 다시 시작 → 엔진이 돌기 전에 정지한다. 그 다시 받기가 엔진에 넘긴 기록의 moov 파일 경로를 돌려준다.
+
+    호스트는 시도가 끝나면 content의 이어받기 모델을 놓는다 — 경로는 끝내기 전에 읽는다.
+    """
+    cards.service.engine_started = False
+    cards.harness.retryCard(item)
+    cards.manager.downloadItem()
+    again, again_calls = cards.submitted(qtbot, count)
+    handed = _resume_moov_path(again)
+    cards.viewmodel.stop()
+    cards.manager.stop(item)
+    again_calls["on_done"]()  # 대기 큐에서 빠진 시도 — 엔진 없이 끝난다
+    release_output_paths(again.selection_paths)
+    cards.qapp.processEvents()
+    cards.service.engine_started = True
+    return handed
+
+
+def _resume_moov_path(content) -> str | None:
+    """엔진이 받은 content의 이어받기 기록이 가리키는 moov 파일 경로. 없으면 None."""
+    resume = content.section_resume
+    if resume is None or resume.moov_file is None:
+        return None
+    return resume.moov_file.path
+
+
+def test_retry_after_stopping_a_waiting_retry_still_reads_the_records_moov_file(
+    qtbot, cards
+) -> None:
+    """다시 받기를 대기 중에 정지한 뒤 또 다시 받으면 엔진이 받은 기록의 moov 파일이 있어야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패(`_1` · `_3` 파일이 디스크에 있다) → ↻ →
+    다시 시작 → 엔진이 돌기 전에 정지(ended skipped) → ↻ → 다시 시작 (#819)
+    -> 둘째 · 셋째 제출의 이어받기 기록 moov_file 경로 == 그 파일, 셋째 제출 때 그 파일이 있다
+    """
+    item = cards.add()
+    moov_path = _fail_keeping_moov(qtbot, cards, item)
+    second = _retry_and_stop_while_waiting(qtbot, cards, item, 2)
+
+    cards.harness.retryCard(item)
+    cards.manager.downloadItem()
+    third, _third_calls = cards.submitted(qtbot, 3)
+
+    assert second == moov_path
+    assert _resume_moov_path(third) == moov_path
+    assert os.path.exists(moov_path)
+
+
+def test_released_card_removes_the_moov_file_kept_after_a_stopped_retry(qtbot, cards) -> None:
+    """다시 받기를 대기 중에 정지한 카드를 목록이 놓으면 기록의 moov 파일을 지워야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패(`_1` · `_3` 파일이 디스크에 있다) → ↻ →
+    다시 시작 → 엔진이 돌기 전에 정지 → 카드 지우기 → 목록이 카드를 놓음 (#819)
+    -> 정지 뒤 moov 파일이 있다, 놓은 뒤 moov 파일이 없다
+    """
+    item = cards.add()
+    moov_path = _fail_keeping_moov(qtbot, cards, item)
+    _retry_and_stop_while_waiting(qtbot, cards, item, 2)
+    kept = os.path.exists(moov_path)
+
+    cards.manager.removeItem(item)
+    cards.manager.model.release([item])
+
+    assert kept
     assert not os.path.exists(moov_path)

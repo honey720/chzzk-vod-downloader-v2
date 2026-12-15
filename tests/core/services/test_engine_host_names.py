@@ -18,6 +18,7 @@ from core.models.engine_wire import (
     AcceptedNotice,
     EndedNotice,
     FileRef,
+    ResumeRecord,
     SubmitCommand,
     decode,
     encode,
@@ -123,11 +124,12 @@ def _submit(
     attempt: int = 1,
     *,
     moov: FileRef | None = None,
+    resume: ResumeRecord | None = None,
 ) -> None:
     commands.put(
         encode(
             SubmitCommand(
-                job=job, attempt=attempt, content=spec_of(data.content), resume=None, moov=moov
+                job=job, attempt=attempt, content=spec_of(data.content), resume=resume, moov=moov
             )
         )
     )
@@ -163,11 +165,28 @@ def _ended(lines: _Lines, job: str, attempt: int = 1) -> EndedNotice:
     return found(lines.wait_for(lambda notices: found(notices) is not None))
 
 
-def _moov_file(folder) -> FileRef:
-    path = str(folder / "moov.mp4")
+def _moov_file(folder, name: str = "moov.mp4") -> FileRef:
+    path = str(folder / name)
     with open(path, "wb") as f:
         f.write(b"moov bytes")
     return FileRef(path=path, size=10)
+
+
+def _record(data: DownloadData, moov: FileRef | None) -> ResumeRecord:
+    """구간 하나를 끝내지 못한 이어받기 기록 — moov 파일로 ``moov``를 가리킨다."""
+    content = data.content
+    return SectionResume(
+        selections=content.selections,
+        paths=content.selection_paths,
+        done=frozenset(),
+        moov_file=moov,
+    ).to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-15T00:00:00+00:00",
+    )
 
 
 def test_host_gives_the_second_job_with_a_reserved_name_the_next_number(host, tmp_path) -> None:
@@ -277,3 +296,102 @@ def test_host_keeps_the_moov_file_that_the_failed_record_points_to(host, tmp_pat
 
     assert _ended(lines, "job-1").how == "failed"
     assert os.path.exists(moov.path)
+
+
+def test_host_keeps_the_resume_records_moov_file_when_the_job_ends_before_its_engine_ran(
+    host, tmp_path
+) -> None:
+    """이어받기 기록의 moov 파일은 엔진이 돌기 전에 끝난 시도(대기 중 정지)가 지우지 않아야 한다.
+
+    엔진을 만들지 않는 서비스 대역, moov 파일을 가리키는 기록으로 다시 받기 제출 → 워커 끝 (#819)
+    -> ended.how == "skipped", moov 파일이 그대로 있다
+    """
+    service, lines, commands = host
+    service.engine_started = False
+    data = _data(tmp_path)
+    moov = _moov_file(tmp_path)
+    _submit(commands, data, "job-1", attempt=2, resume=_record(data, moov))
+    service.wait_for(1)["on_done"]()
+
+    assert _ended(lines, "job-1", attempt=2).how == "skipped"
+    assert os.path.exists(moov.path)
+
+
+def test_host_keeps_the_resume_records_moov_file_when_the_job_is_stopped(host, tmp_path) -> None:
+    """이어받기 기록의 moov 파일은 엔진이 돌다 정지한 시도가 지우지 않아야 한다.
+
+    moov 파일을 가리키는 기록으로 다시 받기 제출 → 끝 통지 없이 워커 끝 (#819)
+    -> ended.how == "stopped", moov 파일이 그대로 있다
+    """
+    service, lines, commands = host
+    data = _data(tmp_path)
+    moov = _moov_file(tmp_path)
+    _submit(commands, data, "job-1", attempt=2, resume=_record(data, moov))
+    service.wait_for(1)["on_done"]()
+
+    assert _ended(lines, "job-1", attempt=2).how == "stopped"
+    assert os.path.exists(moov.path)
+
+
+def test_host_keeps_the_resume_records_moov_file_when_the_job_fails_without_a_record(
+    host, tmp_path
+) -> None:
+    """이어받기 기록의 moov 파일은 새 기록 없이 실패한 시도가 지우지 않아야 한다.
+
+    moov 파일을 가리키는 기록으로 다시 받기 제출 → 기록 없이 실패 → 워커 끝 (#819)
+    -> ended.how == "failed", moov 파일이 그대로 있다
+    """
+    service, lines, commands = host
+    data = _data(tmp_path)
+    moov = _moov_file(tmp_path)
+    _submit(commands, data, "job-1", attempt=2, resume=_record(data, moov))
+    calls = service.wait_for(1)
+
+    calls["on_failed_record"]("download_failed", DownloadCounters(), None)
+    calls["on_done"]()
+
+    assert _ended(lines, "job-1", attempt=2).how == "failed"
+    assert os.path.exists(moov.path)
+
+
+def test_host_removes_the_resume_records_moov_file_when_the_job_finishes(host, tmp_path) -> None:
+    """이어받기 기록의 moov 파일은 다시 받기가 끝나면 지워야 한다.
+
+    moov 파일을 가리키는 기록으로 다시 받기 제출 → finished → 워커 끝 (#819)
+    -> ended.how == "finished", moov 파일이 없다
+    """
+    service, lines, commands = host
+    data = _data(tmp_path)
+    moov = _moov_file(tmp_path)
+    _submit(commands, data, "job-1", attempt=2, resume=_record(data, moov))
+    calls = service.wait_for(1)
+
+    calls["on_finished_counters"](DownloadCounters())
+    calls["on_done"]()
+
+    assert _ended(lines, "job-1", attempt=2).how == "finished"
+    assert not os.path.exists(moov.path)
+
+
+def test_host_removes_the_resume_records_moov_file_when_a_new_record_replaces_it(
+    host, tmp_path
+) -> None:
+    """이어받기 기록의 moov 파일은 다른 파일을 가리키는 새 기록과 함께 실패하면 지워야 한다.
+
+    `old.mp4`를 가리키는 기록 · moov 파일 `new.mp4`로 다시 받기 제출 → `new.mp4`를 가리키는 새
+    기록과 함께 실패 → 워커 끝 (#819)
+    -> ended.how == "failed", `old.mp4`가 없고 `new.mp4`가 있다
+    """
+    service, lines, commands = host
+    data = _data(tmp_path)
+    old = _moov_file(tmp_path, "old.mp4")
+    new = _moov_file(tmp_path, "new.mp4")
+    _submit(commands, data, "job-1", attempt=2, moov=new, resume=_record(data, old))
+    calls = service.wait_for(1)
+
+    calls["on_failed_record"]("download_failed", DownloadCounters(), _record(data, new))
+    calls["on_done"]()
+
+    assert _ended(lines, "job-1", attempt=2).how == "failed"
+    assert not os.path.exists(old.path)
+    assert os.path.exists(new.path)

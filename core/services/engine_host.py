@@ -34,6 +34,10 @@ JSON으로 보낼 수 없는 둘(다운로드 로거 · ``abandon``)은 같은 �
 - 구간을 정할 때 받은 moov는 앱이 쓴 파일(``submit.moov``)로 온다. 이어받기 기록의 moov 파일
   (``resume.moov_file``)과 함께 엔진이 읽는다. 시도가 끝나면(어느 길로든) 호스트가 넘겨받은 moov
   파일을 지우고, 실패 기록이 가리키는 파일만 남긴다 — 그 기록으로 다시 받는 실행이 읽는다
+- 이어받기 기록의 파일은 앱 카드가 든 기록이 가리킨다. 그 기록이 끝났을 때만 지운다 — 완료했거나
+  새 기록과 함께 실패해 카드의 기록이 바뀌었을 때. 정지 · 대기 중 정지 · 기록 없는 실패 · 제출
+  실패에서는 카드가 그 기록을 그대로 들고 다음 다운로드에 다시 싣는다 — 지우면 moov를 다시 받는다
+  (#819). 카드가 기록을 버릴 때는 앱이 지운다(``app.download.moov_handoff``)
 """
 
 import logging
@@ -185,6 +189,9 @@ class _Job:
     # 넘겨받은 moov 파일의 경로(#818) — 제출의 것과 이어받기 기록의 것. 끝날 때 지운다
     moov_files: tuple[str, ...] = ()
     kept_moov: str | None = None  # 실패 기록이 가리켜 남기는 moov 파일의 경로
+    # 이어받기 기록이 가리키는 moov 파일의 경로 — 앱 카드가 그 기록을 든다. 기록이 끝날 때만 지운다 (#819)
+    resume_moov: str | None = None
+    record_replaced: bool = False  # 새 기록과 함께 실패했다 — 앱 카드의 기록이 그것으로 바뀐다
 
 
 class EngineHost:
@@ -328,7 +335,12 @@ class EngineHost:
         content.selection_paths = _reserve(content.selection_paths, command.resume)
         data = DownloadData.from_content(content)
         data.model.start()  # 앱 쪽 거울이 제출 전에 한 전이와 같다 — 통지하지 않는다
-        job = _Job(key, data, moov_files=_moov_paths(command))
+        job = _Job(
+            key,
+            data,
+            moov_files=_moov_paths(command),
+            resume_moov=_resume_moov_path(command),
+        )
         with self._jobs_lock:
             self._jobs[key] = job
         with job.lock:
@@ -380,9 +392,14 @@ class EngineHost:
         counters: DownloadCounters,
         record: ResumeRecord | None,
     ) -> None:
-        """실패를 알린다. 기록이 moov 파일을 가리키면 그 파일은 끝날 때 지우지 않는다 (#818)."""
-        if record is not None and record.moov_file is not None:
-            job.kept_moov = record.moov_file.path
+        """실패를 알린다. 기록이 moov 파일을 가리키면 그 파일은 끝날 때 지우지 않는다 (#818).
+
+        기록과 함께 실패하면 앱 카드의 기록이 그것으로 바뀐다 — 앞 기록의 파일은 끝날 때 지운다 (#819).
+        """
+        if record is not None:
+            job.record_replaced = True
+            if record.moov_file is not None:
+                job.kept_moov = record.moov_file.path
         self._emit(job, self._failed_notice(job.key, failure, counters, record), ends="failed")
 
     def _abandon(self, job: _Job, handle: DownloadHandle) -> None:
@@ -448,7 +465,7 @@ class EngineHost:
             # 엔진이 돌지 않았다(대기 중 정지 · 제출 실패) — 다운로더가 풀 예약을 호스트가 푼다 (#818).
             # 끝난 방식(how)으로 가리지 않는다 — 제출 실패는 failed로 끝난다
             release_output_paths(job.data.content.selection_paths)
-        _discard_moov_files(path for path in job.moov_files if path != job.kept_moov)
+        _discard_moov_files(path for path in job.moov_files if path not in _kept_moov_paths(job))
         if job.data is not None:
             # 넘겨받은 해석된 객체를 놓는다 — 엔진 객체는 실패의 traceback 등으로 순환 수집기가 돌
             # 때까지 남을 수 있다. 예전에는 뷰모델이 엔진과 같은 Content의 이 칸을 비웠다(#309)
@@ -517,6 +534,24 @@ def _moov_paths(command: SubmitCommand) -> tuple[str, ...]:
     """제출 명령이 넘긴 moov 파일의 경로 — 제출의 것과 이어받기 기록의 것 (#818)."""
     refs = (command.moov, None if command.resume is None else command.resume.moov_file)
     return tuple(dict.fromkeys(ref.path for ref in refs if ref is not None))
+
+
+def _resume_moov_path(command: SubmitCommand) -> str | None:
+    """제출 명령의 이어받기 기록이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    resume = command.resume
+    if resume is None or resume.moov_file is None:
+        return None
+    return resume.moov_file.path
+
+
+def _kept_moov_paths(job: _Job) -> frozenset[str | None]:
+    """시도가 끝날 때 지우지 않을 moov 파일 경로 (#819).
+
+    실패 기록이 가리키는 파일은 늘 남긴다. 이어받기 기록의 파일은 그 기록이 끝나지 않았으면(완료도
+    새 기록도 아니면) 남긴다 — 앱 카드가 그 기록을 다음 다운로드에 다시 싣는다.
+    """
+    record_ended = job.ended_by == "finished" or job.record_replaced
+    return frozenset({job.kept_moov} if record_ended else {job.kept_moov, job.resume_moov})
 
 
 def _discard_moov_files(paths) -> None:
