@@ -669,7 +669,10 @@ class DownloadViewModel(QObject):
             self.removeThreads()
             self.failed.emit(item, self._outsideVideoMessage())
             return
-        item.section_retry = None  # 모든 구간을 만들었다 — 이어받을 것이 없다
+        # 모든 구간을 만들었다 — 이어받을 것이 없다. 구간 없이 받은 카드에 남은 옛 기록의 moov
+        # 파일도 지운다 — 기록을 버리면 그 경로를 잃는다 (#818)
+        discard_record_moov(item.section_retry)
+        item.section_retry = None
         download_time = clock_text(self.handle.elapsed_seconds())
         self.removeThreads()
         self.finished.emit(item, download_time)

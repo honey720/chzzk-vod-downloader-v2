@@ -49,9 +49,12 @@ class _Service:
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.engine_started = True  # False면 엔진을 만들기 전에 끝난 시도다
+        self.fail_submit: Exception | None = None  # 있으면 submit이 이 예외를 낸다
         self._submitted = threading.Condition()
 
     def submit(self, content, **kwargs) -> _Handle:
+        if self.fail_submit is not None:
+            raise self.fail_submit
         with self._submitted:
             self.calls.append(kwargs)
             self._submitted.notify_all()
@@ -197,6 +200,24 @@ def test_host_releases_the_names_of_a_job_that_ended_before_its_engine_ran(host,
     _submit(commands, data, "job-1", attempt=1)
     service.wait_for(1)["on_done"]()
     assert _ended(lines, "job-1", attempt=1).how == "skipped"
+
+    _submit(commands, data, "job-1", attempt=2)
+
+    assert _accepted(lines, "job-1", attempt=2) == data.content.selection_paths
+
+
+def test_host_releases_the_names_of_a_job_whose_submit_failed(host, tmp_path) -> None:
+    """서비스가 제출을 받지 않은 시도의 이름은 호스트가 풀어, 다시 받기가 같은 이름을 받아야 한다.
+
+    submit이 ValueError를 내는 서비스 대역, 후보 `제목_1.mp4`로 제출 → 대역을 고침 → 같은 후보로 다시 제출
+    -> 첫 ended.how == "failed", 다시 받기의 accepted 경로 == 후보(" (1)" 없음)
+    """
+    service, lines, commands = host
+    service.fail_submit = ValueError("지원하지 않는 컨텐츠")
+    data = _data(tmp_path)
+    _submit(commands, data, "job-1", attempt=1)
+    assert _ended(lines, "job-1", attempt=1).how == "failed"
+    service.fail_submit = None
 
     _submit(commands, data, "job-1", attempt=2)
 

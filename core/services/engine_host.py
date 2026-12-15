@@ -444,8 +444,9 @@ class EngineHost:
             self._jobs_lock.notify_all()
         if self._handover is not None:
             self._handover.forget(key)
-        if how == "skipped" and job.data is not None:
-            # 엔진이 돌지 않았다 — 다운로더가 풀 예약을 호스트가 푼다 (#818)
+        if (handle is None or handle.engine is None) and job.data is not None:
+            # 엔진이 돌지 않았다(대기 중 정지 · 제출 실패) — 다운로더가 풀 예약을 호스트가 푼다 (#818).
+            # 끝난 방식(how)으로 가리지 않는다 — 제출 실패는 failed로 끝난다
             release_output_paths(job.data.content.selection_paths)
         _discard_moov_files(path for path in job.moov_files if path != job.kept_moov)
         if job.data is not None:

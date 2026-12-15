@@ -24,6 +24,7 @@ from app.viewmodels.name_template import fill_file_name
 from app.widgets.view import ContentListView
 from core.models.content_spec import stream_spec
 from core.models.download_state import DownloadState
+from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters
 from core.models.plan import TimeRange
 from core.models.section_resume import SectionResume
@@ -217,3 +218,49 @@ def test_retry_after_editing_a_finished_section_gets_the_engine_reserved_names(
     with open(paths[0], "rb") as f:
         assert f.read() == b"made by the first run"
     QApplication.processEvents()
+
+
+def test_whole_download_after_dropping_every_section_removes_the_old_records_moov_file(
+    qtbot, cards
+) -> None:
+    """구간을 모두 지우고 전체를 받아 끝내면 옛 이어받기 기록의 moov 파일을 지워야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → ↻ → 구간을 모두 지움 → 다시 시작 →
+    엔진 대역이 상태 FINISHED · 완료 통지 · 워커 끝
+    -> 다시 받기 제출의 구간 수 0, 카드가 완료, moov 파일이 없다
+    """
+    item = cards.add()
+    cards.manager.downloadItem()
+    content, calls = cards.submitted(qtbot, 1)
+    moov_path = str(cards.folder / "kept-moov.mp4")
+    with open(moov_path, "wb") as f:
+        f.write(b"moov bytes")
+    record = SectionResume(
+        selections=tuple(content.selections),
+        paths=tuple(content.selection_paths),
+        done=frozenset({0, 2}),
+        moov_file=FileRef(path=moov_path, size=10),
+    ).to_record(
+        url=content.url,
+        resolution=content.resolution,
+        stream=stream_spec(content.stream),
+        output_path=content.output_path,
+        written_at="2026-12-15T00:00:00+00:00",
+    )
+    calls["on_state_change"](DownloadState.WAITING)
+    calls["on_failed_record"]("cut_failed", DownloadCounters(), record)
+    calls["on_done"]()
+    qtbot.waitUntil(lambda: item.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
+    assert os.path.exists(moov_path), "전제: 실패 기록이 가리키는 moov 파일은 남는다"
+    cards.harness.retryCard(item)
+    item.selections = ()
+
+    cards.manager.downloadItem()
+    again, again_calls = cards.submitted(qtbot, 2)
+    again_calls["on_state_change"](DownloadState.FINISHED)
+    again_calls["on_finished_counters"](DownloadCounters())
+    again_calls["on_done"]()
+    qtbot.waitUntil(lambda: item.downloadState == DownloadState.FINISHED, timeout=WAIT_MS)
+
+    assert again.selections == ()
+    assert not os.path.exists(moov_path)
