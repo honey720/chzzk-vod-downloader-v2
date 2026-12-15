@@ -60,6 +60,7 @@ from core.sources.file_downloader import FileDownloader
 from core.engine.part_ranges import split_span
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
+from core.models.engine_wire import FileRef
 from core.models.plan import TimeRange
 from core.services.download_service import DownloadService
 from core.sections.check import check_cut
@@ -3138,3 +3139,110 @@ def test_section_frames_line_of_a_failed_cut_has_no_frame_count(
     assert (number, total, start, end, count) == (1, 1, selection.start, selection.end, None)
     assert first == pytest.approx(_seconds(35), abs=1e-9)
     assert last == pytest.approx(_seconds(80), abs=1e-9)
+
+
+# ================================================================ 앱이 쓴 moov 파일 (#818)
+
+
+def _write_moov_file(source: str, folder) -> FileRef:
+    """원본의 0부터 moov 끝까지의 바이트를 파일로 쓴다 — 앱 대리가 엔진에 넘기는 것과 같은 꼴."""
+    moov_last = _index(source).moov_range[1]
+    with open(source, "rb") as f:
+        head = f.read(moov_last + 1)
+    path = str(folder / "moov.mp4")
+    with open(path, "wb") as f:
+        f.write(head)
+    return FileRef(path=path, size=len(head))
+
+
+def test_section_from_a_moov_file_makes_the_same_bytes_as_from_the_handed_moov(
+    server, sources, tmp_path
+) -> None:
+    """moov 파일로 받은 구간 파일은 moov 객체를 넘겨 받은 구간 파일과 바이트가 같아야 한다.
+
+    기본 입력, 구간 둘. 폴더 a: content.mp4_head = fetch_mp4_head의 결과.
+    폴더 b: content.moov_file = 원본 0 ~ moov 끝을 쓴 파일
+    -> 두 실행 모두 완료 1회 · 실패 0건, b 실행 동안 moov와 겹치는 범위 요청 0건,
+       구간 파일 둘의 이름 · 내용이 같다
+    """
+    selections = [TimeRange(_seconds(35), _seconds(80)), TimeRange(_seconds(100), _seconds(110))]
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    by_object = _Run(server, "plain", tmp_path / "a", selections)
+    by_object.data.content.mp4_head = fetch_mp4_head(server.url("plain"))
+    by_object.start()
+    by_file = _Run(server, "plain", tmp_path / "b", selections)
+    by_file.data.content.moov_file = _write_moov_file(sources["plain"], tmp_path)
+    server.forget()
+
+    by_file.start()
+
+    assert (by_object.finished, by_object.failures) == (1, [])
+    assert (by_file.finished, by_file.failures) == (1, [])
+    assert _moov_requests(server, "plain", _index(sources["plain"])) == []
+    assert contents(by_file.paths) == contents(by_object.paths)
+
+
+def test_retry_from_a_record_reads_the_kept_moov_file_and_asks_for_no_moov(
+    server, sources, tmp_path, monkeypatch
+) -> None:
+    """moov 파일로 받다 일부 구간이 실패한 기록을 이어받으면 moov를 요청하지 않아야 한다.
+
+    구간 셋, content.moov_file = 원본 0 ~ moov 끝을 쓴 파일, 둘째 컷만 실패 → 남긴 것을
+    기록 → JSON → from_record로 넘겨 이어받음(이어받는 content에는 moov가 없다)
+    -> 실패한 실행의 기록 moov_file == 넘긴 파일, 이어받은 실행 완료 1회 · 실패 0건,
+       이어받은 실행 동안 moov와 겹치는 범위 요청 0건
+    """
+    cuts = CutCalls(monkeypatch, fd_module, "finish_section_file", source_arg=0)
+    cuts.fail_on = (2,)
+    moov_file = _write_moov_file(sources["plain"], tmp_path)
+    failed = _Run(server, "plain", tmp_path, _three())
+    failed.data.content.moov_file = moov_file
+    failed.start()
+    assert len(failed.failures) == 1
+    cuts.restart()
+    server.forget()
+
+    again = hand_over_record(failed, _Run(server, "plain", tmp_path, _three())).start()
+
+    assert failed.data.section_resume.moov_file == moov_file
+    assert (again.finished, again.failures) == (1, [])
+    assert _moov_requests(server, "plain", _index(sources["plain"])) == []
+
+
+def test_engine_hands_the_index_built_from_the_moov_file_to_the_watcher(
+    server, sources, tmp_path
+) -> None:
+    """엔진이 moov 파일로 만든 색인은 주입받은 감시 함수에 한 번 넘겨야 한다.
+
+    기본 입력, 구간 하나, content.moov_file = 원본 0 ~ moov 끝을 쓴 파일, set_index_watcher(목록에 담기)
+    -> 완료 1회, 감시 함수가 받은 값 1개 · Mp4Head이고 그 색인의 moov 범위 == 원본의 moov 범위
+    """
+    seen: list[object] = []
+    run = _Run(server, "plain", tmp_path, [TimeRange(_seconds(35), _seconds(80))])
+    run.data.content.moov_file = _write_moov_file(sources["plain"], tmp_path)
+    run.engine.set_index_watcher(seen.append)
+
+    run.start()
+
+    assert run.finished == 1
+    assert len(seen) == 1 and isinstance(seen[0], Mp4Head)
+    assert seen[0].index.moov_range == _index(sources["plain"]).moov_range
+
+
+def test_stopped_section_run_releases_reserved_names(server, tmp_path, monkeypatch) -> None:
+    """구간 다운로드를 도중에 중단하면 배정받은 구간 파일 이름의 예약이 풀려야 한다.
+
+    기본 입력, 구간 셋, 첫째 컷이 끝난 뒤 중단
+    -> 완료 0회, 실행 뒤 구간 경로 셋을 hold_output_paths로 잡으면 참(남은 예약 없음)
+    """
+    cuts = CutCalls(monkeypatch, fd_module, "finish_section_file", source_arg=0)
+    run = _Run(server, "plain", tmp_path, _three())
+    cuts.after = lambda _number: run.data.model.stop()
+
+    run.start()
+
+    assert run.finished == 0
+    with hold_output_paths(run.paths) as free:
+        pass
+    assert free is True
