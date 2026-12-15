@@ -183,6 +183,7 @@ def test_host_gives_the_second_job_with_a_reserved_name_the_next_number(host, tm
     first = _accepted(lines, "job-1")
     _submit(commands, data, "job-2")
     second = _accepted(lines, "job-2")
+    service.wait_for(2)  # accepted는 submit보다 먼저 온다 — 정리가 두 시도를 끝내게
 
     assert first == data.content.selection_paths
     assert second == (str(tmp_path / "제목_1 (1).mp4"),)
@@ -202,8 +203,10 @@ def test_host_releases_the_names_of_a_job_that_ended_before_its_engine_ran(host,
     assert _ended(lines, "job-1", attempt=1).how == "skipped"
 
     _submit(commands, data, "job-1", attempt=2)
+    again = _accepted(lines, "job-1", attempt=2)
+    service.wait_for(2)  # accepted는 submit보다 먼저 온다 — 정리가 다시 받기를 끝내게
 
-    assert _accepted(lines, "job-1", attempt=2) == data.content.selection_paths
+    assert again == data.content.selection_paths
 
 
 def test_host_releases_the_names_of_a_job_whose_submit_failed(host, tmp_path) -> None:
@@ -220,8 +223,10 @@ def test_host_releases_the_names_of_a_job_whose_submit_failed(host, tmp_path) ->
     service.fail_submit = None
 
     _submit(commands, data, "job-1", attempt=2)
+    again = _accepted(lines, "job-1", attempt=2)
+    service.wait_for(1)  # accepted는 submit보다 먼저 온다 — 정리가 다시 받기를 끝내게
 
-    assert _accepted(lines, "job-1", attempt=2) == data.content.selection_paths
+    assert again == data.content.selection_paths
 
 
 def test_host_removes_the_handed_moov_file_when_the_job_ends(host, tmp_path) -> None:
