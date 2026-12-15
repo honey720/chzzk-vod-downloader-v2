@@ -167,9 +167,10 @@ class DownloadViewModel(QObject):
         # 지금 시도의 번호 — start()마다 오른다. 엔진의 통지는 제출할 때의 번호를 싣고, 번호가
         # 다르면(중지한 뒤 다시 시작해 앞 시도의 엔진이 아직 돈다) 버린다 (#410)
         self._attempt = 0
-        # 중지 · 정리 때 상한 안에 끝나지 않은 시도의 (핸들, 카드) (#818) — 엔진이 그 카드의
-        # 이어받기 기록을 아직 읽고 있을 수 있다. 앱을 닫을 때 그 기록의 moov 파일을 남긴다
-        self._unended: list[tuple[object, ContentItem | None]] = []
+        # 중지 · 정리 때 상한 안에 끝나지 않은 시도의 (핸들, 카드, 시도 번호) (#818) — 엔진이 그
+        # 카드의 이어받기 기록을 아직 읽고 있을 수 있다. 앱을 닫을 때 그 기록의 moov 파일을 남긴다.
+        # 그 시도의 늦은 실패 기록이 오면 어느 카드의 것인지 여기서 찾는다 (#819)
+        self._unended: list[tuple[object, ContentItem | None, int]] = []
         # 중지 · 정리로 마지막에 놓은 시도의 (번호, 카드) (#819) — 그 뒤에 도착한 그 시도의 실패
         # 기록은 카드에 싣지 않고, 그 기록의 moov 파일을 지운다(_dropLateRecord)
         self._released: tuple[int, ContentItem | None] | None = None
@@ -208,8 +209,8 @@ class DownloadViewModel(QObject):
         엔진이 그 카드의 이어받기 기록(moov 파일)을 아직 읽고 있을 수 있다. 앱을 닫을 때 이 카드의
         기록 파일은 지우지 않는다. 그사이 끝난 시도는 목록에서 뺀다.
         """
-        self._unended = [(handle, item) for handle, item in self._unended if not handle.wait(0)]
-        return {item for _handle, item in self._unended if item is not None}
+        self._unended = [entry for entry in self._unended if not entry[0].wait(0)]
+        return {item for _handle, item, _attempt in self._unended if item is not None}
 
     def isDownloading(self) -> bool:
         """활성 다운로드 핸들 존재 여부 — 구 d_thread/m_thread truthiness 폴링 대체."""
@@ -491,7 +492,7 @@ class DownloadViewModel(QObject):
                 _HANDLE_WAIT_TIMEOUT_S,
             )
             self._service.abandon(handle)
-            self._unended.append((handle, self.item))
+            self._unended.append((handle, self.item, self._attempt))
             ended = False
         if handle is not None:
             self._released = (self._attempt, self.item)
@@ -788,13 +789,27 @@ class DownloadViewModel(QObject):
         들지 않는 그 파일은 여기서 지운다. 카드의 기록이 같은 파일을 가리키면 남긴다. 놓은 시도가
         아니면(어느 카드의 것인지 모른다) 건드리지 않는다.
         """
-        released = self._released
         path = _record_moov_path(record)
-        if path is None or released is None or released[0] != attempt:
+        found = self._releasedItem(attempt)
+        if path is None or found is None:
             return
-        if path == _retry_moov_path(getattr(released[1], "section_retry", None)):
+        if path == _retry_moov_path(getattr(found[0], "section_retry", None)):
             return
         discard_moov_file(record.moov_file)
+
+    def _releasedItem(self, attempt: int) -> tuple[ContentItem | None] | None:
+        """정지 · 정리로 놓은 그 시도의 카드를 찾는다. 놓은 시도가 아니면 None (#819).
+
+        마지막에 놓은 시도와, 상한 안에 끝나지 않아 아직 도는 시도(``_unended``)에서 찾는다 — 뒤의
+        시도를 정리해도 앞 시도의 늦은 기록이 어느 카드의 것인지 잃지 않는다. 카드가 없으면 (None,)이다.
+        """
+        released = self._released
+        if released is not None and released[0] == attempt:
+            return (released[1],)
+        for _handle, item, number in self._unended:
+            if number == attempt:
+                return (item,)
+        return None
 
     def _failure_message(self, failure: str | BaseException | None) -> str:
         """실패 사유를 유저 표시용 번역 문자열로 바꾼다. 매핑에 없으면 빈 문자열.

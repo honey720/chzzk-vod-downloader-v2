@@ -282,3 +282,36 @@ def test_closing_while_downloading_removes_the_moov_file_of_a_record_that_arrive
     assert event.isAccepted()
     assert not os.path.exists(moov_path)
     assert not os.path.exists(late_path)
+
+
+def test_late_record_of_an_attempt_that_did_not_stop_in_time_removes_its_moov_file_after_a_later_stop(
+    tmp_path: Path,
+) -> None:
+    """상한 안에 멈추지 않은 시도의 늦은 실패 기록은 다음 시도를 정리한 뒤에 와도 그 moov 파일을 지워야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 핸들 wait가 False → 정지 →
+    ↻ → 다시 시작 → 정지(wait True) → 첫 다시 받기가 다른 스레드에서 `late-moov.mp4`를 가리키는 새
+    기록과 함께 실패 (#819)
+    -> `late-moov.mp4`가 없다, 첫 기록의 moov 파일이 있다
+    """
+    win, service = _window(tmp_path)
+    item = _card(win, tmp_path)
+    moov_path = _fail_keeping_moov(win, service, item)
+    first = _retry_and_start(win, service, item)
+    service.handles[-1].ends = False
+    win.stopDownload()
+    footer._pump()
+    _retry_and_start(win, service, item)
+    win.stopDownload()
+    footer._pump()
+    record, late_path = _late_record(tmp_path, first)
+
+    engine = threading.Thread(
+        target=first["on_failed_record"], args=("cut_failed", DownloadCounters(), record)
+    )
+    engine.start()
+    engine.join()
+    footer._pump()
+
+    assert not os.path.exists(late_path)
+    assert os.path.exists(moov_path)
