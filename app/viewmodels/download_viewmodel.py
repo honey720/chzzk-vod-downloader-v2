@@ -60,14 +60,11 @@ from core.models.download_state import DownloadState
 from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.models.section_resume import SectionResume
 from core.services.failure_keys import failure_message_key as _failure_message_key
-from core.utils.paths import (
-    build_section_output_paths,
-    release_output_paths,
-    reserve_section_output_paths,
-)
+from core.utils.paths import resumed_section_candidates, section_output_candidates
 from core.sections.timecode import frame_index
 from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
+from app.download.moov_handoff import discard_record_moov
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.download.task import DownloadTask
 
@@ -132,6 +129,8 @@ class DownloadViewModel(QObject):
     # 내부 전용: 병합 시작 · 상태 전이 — 아이템은 메인 스레드에서만 적는다 (#484)
     _engineMerge = Signal(int)
     _engineState = Signal(int, object, object)
+    # 내부 전용: 엔진이 예약한 구간 파일 경로(tuple[str, ...]) — 후보와 다르면 카드에 옮긴다 (#818)
+    _engineAccepted = Signal(int, object)
     # 내부 전용: 받을 구간이 하나도 없는 카드 — 엔진에 넘기지 않고 실패로 끝낸다. 큐로 돌려
     # start()가 돌아간 뒤에 끝낸다(끝내는 통지가 다음 카드의 start()를 부른다)
     _nothingToReceive = Signal(object)
@@ -186,6 +185,7 @@ class DownloadViewModel(QObject):
         self._engineFailed.connect(self._onEngineFailed)
         self._engineMerge.connect(self._onEngineMerge)
         self._engineState.connect(self._onEngineState)
+        self._engineAccepted.connect(self._onEngineAccepted)
         self._nothingToReceive.connect(self._onNothingToReceive, Qt.ConnectionType.QueuedConnection)
         # 구 mainWindow.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
@@ -217,8 +217,8 @@ class DownloadViewModel(QObject):
         selections = tuple(getattr(item, "selections", ()) or ())
         self._excluded = 0
         if selections:
-            # 구간 다운로드 (#309) — 구간 파일명은 시작할 때 한꺼번에 배정한다. 예약은 엔진이
-            # 끝날 때 푼다.
+            # 구간 다운로드 (#309) — 구간 파일명의 후보는 시작할 때 한꺼번에 정한다. 예약은 엔진이
+            # 받을 때 하고(다른 다운로드가 쥔 이름이면 바꿔 accepted로 알린다), 끝날 때 푼다 (#818).
             # 받을 수 없는 구간(새 영상의 끝 이후에서 시작한다)은 엔진에 넘기지 않는다 — 엔진의
             # 길이 검사는 위반 구간이 하나라도 있으면 다운로드 전체를 실패시킨다. 그 구간만
             # 빼고 나머지를 받은 뒤, 뺀 수를 실패한 구간 수에 더해 일부 실패로 끝낸다
@@ -231,31 +231,32 @@ class DownloadViewModel(QObject):
             resume = _usable_resume(item, received)
             if resume is not None:
                 # 일부 구간만 실패한 다운로드를 이어서 처리한다 — 구간 파일 이름을 새로 배정하지
-                # 않고 그때의 경로를 그대로 쓴다. 새로 배정하면 남아 있는 구간 파일 때문에
-                # 모든 구간이 새 이름(" (n)")을 받는다
-                paths = reserve_section_output_paths(resume.paths, resume.done)
-                # 끝내지 않은 구간의 이름이 그사이 다른 것에 차지돼 바뀌었어도 기록의 경로는 앞 실행의
-                # 것 그대로 넘긴다 — 엔진이 그 경로에서 남긴 본문을 찾아 새 이름으로 옮긴다 (#392)
+                # 않고 그때의 경로를 후보로 보낸다. 새로 배정하면 남아 있는 구간 파일 때문에
+                # 모든 구간이 새 이름(" (n)")을 받는다. 끝내지 않은 구간의 이름을 디스크의 파일이
+                # 차지했으면 후보가, 다른 다운로드가 예약했으면 엔진이 바꾼다. 기록의 경로는
+                # 앞 실행의 것 그대로 넘긴다 — 엔진이 그 경로에서 남긴 본문을 찾아 새 이름으로
+                # 옮긴다 (#392)
+                paths = resumed_section_candidates(resume.paths, resume.done)
                 item.sections_done = len(resume.done)
             else:
+                # 기록을 쓰지 않는다 — 기록이 가리키는 moov 파일도 버린다 (#818)
+                discard_record_moov(item.section_retry)
                 item.section_retry = None
                 # 파일 번호는 구간 목록의 순서다 — 뺀 구간의 번호는 비운다(3개 중 2번을 빼면
                 # _1 · _3). 번호를 당기면 유저가 정한 순서와 파일 이름이 어긋난다
-                numbered = build_section_output_paths(
+                numbered = section_output_candidates(
                     item.download_path,
                     ensure_file_name(item),
                     item.resolution,
                     len(selections),
                     AS_IS_TEMPLATE,
                 )
-                release_output_paths(numbered[number] for number in unfit)
                 paths = tuple(numbered[number] for number in kept)
                 item.sections_done = 0
             item.sections_failed = 0
             if self._excluded and item.sections_done == len(kept):
                 # 받을 구간이 없다 — 전부 빠졌거나, 남은 구간은 이전 실행이 이미 끝냈다.
                 # 엔진에 넘기지 않고 실패로 끝낸다
-                release_output_paths(paths)
                 item.sections_failed = self._excluded
                 self._spec = None
                 self._moov = None
@@ -312,9 +313,19 @@ class DownloadViewModel(QObject):
             on_failed_key=partial(self._relay_failed, attempt),
             on_failed_record=partial(self._relay_failed_record, attempt),
             on_merge_start=partial(self._engineMerge.emit, attempt),
+            **self._acceptedRelay(attempt),
         )
         self.task.attach(self.handle)  # 엔진 대리면 버튼의 전이를 명령으로 보낸다 (#812)
         self._beginWork()
+
+    def _acceptedRelay(self, attempt: int) -> dict:
+        """엔진 대리에만 넘기는 받은 경로 콜백 (#818). 서비스(대역 포함)에는 받은 경로 통지가 없다.
+
+        서비스를 바로 쓰면 예약 · 경로는 부르는 쪽 그대로다 — 바꿀 것이 없다.
+        """
+        if not isinstance(self._service, EngineClient):
+            return {}
+        return {"on_accepted": partial(self._engineAccepted.emit, attempt)}
 
     def prepareRetry(self, item: ContentItem) -> None:
         """실패 카드의 재시도를 누른 순간에 한 번, 끝낸 구간의 파일이 그대로 있는지 확인한다 (#309).
@@ -581,6 +592,26 @@ class DownloadViewModel(QObject):
         """
         if attempt == self._attempt and self.task is not None:
             item.setDownloadState(state)
+
+    def _onEngineAccepted(self, attempt: int, paths: tuple[str, ...]) -> None:
+        """엔진이 예약한 구간 파일 경로를 카드와 제출한 값에 옮긴다 (#818). 메인 스레드에서 돈다.
+
+        후보와 같으면 할 일이 없다. 다르면(다른 다운로드가 쥔 이름이라 엔진이 바꿨다) 카드의
+        ``section_paths``(완료 카드의 폴더 열기)와 제출한 값(뺀 구간이 있는 완료가 이어받기 모델에
+        쓴다)을 바꾸고, 다운로드 로그에 바뀐 이름을 한 줄 적는다 — 시작 정보 블록은 후보로 적혀 있다.
+        앞 시도의 것은 버린다.
+        """
+        item, spec = self.item, self._spec
+        if attempt != self._attempt or item is None or spec is None or not paths:
+            return
+        paths = tuple(paths)
+        if paths == tuple(spec.selection_paths):
+            return
+        if self.task is not None:
+            self.task.logger.log_section_paths_changed(spec.selection_paths, paths)
+            self.task.data.content.selection_paths = paths
+        self._spec = dataclasses.replace(spec, selection_paths=paths)
+        item.section_paths = paths
 
     def _syncSections(self, *_args) -> None:
         """엔진의 구간 상태(완료 · 실패한 구간 수)를 아이템에 옮긴다 (#309). 메인 스레드에서 돈다.
@@ -870,8 +901,8 @@ def _resume_for_edited_sections(
     끝낸 구간이 하나도 없으면(순서를 바꾼 경우 등) None이다 — 기록을 버리고 처음부터 받는다.
 
     파일 이름은 번호를 따른다. 그때 있던 번호는 그때의 경로를 그대로 후보로 두고, 새로 생긴
-    번호만 새로 배정한다. 후보 자리에 이미 파일이 있으면(값이 바뀐 구간의 옛 파일) 시작할 때
-    ``reserve_section_output_paths``가 피한다 — 덮어쓰지 않는다.
+    번호만 새 후보를 만든다(예약하지 않는다, #818). 후보 자리에 이미 파일이 있거나 다른 다운로드가
+    쥔 이름이면(값이 바뀐 구간의 옛 파일 등) 엔진이 예약할 때 피한다 — 덮어쓰지 않는다.
 
     받아 둔 것 가운데 구간 목록에 묶인 것은 넘기지 않는다 — mp4의 임시 원본은 그때의 구간
     범위만 담고 있다. 구간과 무관한 것(moov · 플레이리스트 · 받아 둔 세그먼트)은 그대로 넘긴다.
@@ -895,15 +926,14 @@ def _resume_for_edited_sections(
     )
     if not kept:
         return None
-    # 새로 생긴 번호의 이름만 얻는다 — 배정은 예약까지 하므로 곧바로 풀고, 시작할 때 다시 예약한다
-    numbered = build_section_output_paths(
+    # 새로 생긴 번호의 이름만 얻는다 — 예약은 엔진이 받을 때 한다
+    numbered = section_output_candidates(
         item.download_path,
         ensure_file_name(item),
         item.resolution,
         len(selections),
         AS_IS_TEMPLATE,
     )
-    release_output_paths(numbered)
     paths = tuple(
         resume.paths[number] if number < len(resume.paths) else numbered[number]
         for number in range(len(selections))

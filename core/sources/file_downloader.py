@@ -19,7 +19,8 @@ core/engine/base.py의 BaseDownloader로 이주했다(#82). 이 클래스에는
 - prepare: moov를 받아(fetch_mp4_head) 구간을 검증하고, 구간마다 실제 프레임과 구간
   파일의 배치 · 대응표를 정한다(core/sections/mp4_writer.py). 받을 항목은 구간들이
   옮기는 바이트와 경계 GOP의 원본 샘플이고, 겹치는 범위는 한 번만 받는다. moov는 한 번만
-  받는다 — ``Content.mp4_head``로 이미 받은 것이 오면 받지 않는다
+  받는다 — ``Content.mp4_head``로 이미 받은 것이 오거나 앱이 쓴 moov 파일(``Content.moov_file``,
+  #818)이 오면 받지 않는다
 - 받은 바이트는 **대응표대로 구간 파일의 제자리에 바로 쓴다.** 한 조각이 구간 파일 여럿에
   걸칠 수 있다(겹치는 구간). 구간 길이만큼의 임시 원본은 두지 않는다
 - 다시 인코딩할 경계 GOP의 원본 샘플만 따로 **경계 원본**에 모은다 — 받은 범위만 이어 붙인
@@ -36,7 +37,9 @@ core/engine/base.py의 BaseDownloader로 이주했다(#82). 이 클래스에는
   (``DownloadData.section_resume``). 그것을 ``Content.section_resume``으로 받은 실행은
   끝나지 않은 구간만 끝낸다 — 경계 원본과 그 구간들의 본문이 그대로 있으면 다시 받지
   않고(요청 0건), 아니면 moov를 새로 받아 끝나지 않은 구간의 범위만 다시 받는다(남겨 둔
-  moov로 범위를 정하지 않는다 — 새로 받는 바이트는 지금의 파일의 것이다). 이전 실행의
+  moov로 범위를 정하지 않는다 — 새로 받는 바이트는 지금의 파일의 것이다). 남길 때 이 실행이
+  읽은 moov 파일을 함께 적어(``SectionResume.moov_file``) 다음 실행이 moov를 다시 받지 않게
+  한다(#818). 이전 실행의
   것(끝낸 구간 파일 · 다시 쓴 경계 원본과 본문)은 이 실행이 실패 · 중단해도 지우지 않는다
 - m3u8·hls_aes는 구간을 받지 않는다(베이스가 거부한다). clip도 받지 않는다
 
@@ -54,7 +57,13 @@ from dataclasses import dataclass
 
 import requests
 
-from core.media.mp4 import MP4_UNSUPPORTED, Mp4Error, fetch_mp4_head
+from core.media.mp4 import (
+    MP4_UNSUPPORTED,
+    Mp4Error,
+    fetch_mp4_head,
+    pending_mp4_head,
+    read_mp4_raw,
+)
 from core.engine.transport import get_thread_session
 from core.engine.base import (
     DISK_SPACE_SHORT_WHOLE,
@@ -67,10 +76,11 @@ from core.engine.base import (
 from core.engine.integrity import declared_content_length
 from core.engine.part_ranges import decide_part_size, split_ranges, split_span
 from core.models.content import Content, ContentType
+from core.models.engine_wire import FileRef
 from core.sections.cut import CutFrames, CutPiece, CutPlan, CutResult, CutSection
 from core.models.download_state import DownloadState
 from core.models.events import ProgressEvent
-from core.media.mp4_index import Mp4Index
+from core.media.mp4_index import Mp4Head, Mp4Index
 from core.models.plan import DownloadPlan
 from core.models.section_resume import SectionResume
 from core.sections.hybrid import (
@@ -307,6 +317,9 @@ class FileDownloader(BaseDownloader):
         # 이전 실행이 끝내 이번 실행이 건너뛰는 구간의 번호(0부터) — Content.section_resume에서 온다
         self._done_before: frozenset[int] = frozenset()
         self._mp4_head = None  # 구간을 정할 때 쓴 moov — 일부 실패로 끝나면 다음 실행에 넘긴다
+        # 구간을 정할 때 moov를 읽은 파일(#818). 일부 실패로 끝나면 기록에 적어 다음 실행이 읽는다.
+        # moov를 새로 받았거나 객체로 받았으면 None이다
+        self._moov_file: FileRef | None = None
         # 이전 실행이 전송을 끝낸 임시 원본을 그대로 쓰는지 — 쓰면 받지 않고 지우지도 않는다
         self._reuses_source: bool = False
         # 이번 실행이 연 받는 파일(전체 다운로드의 산출물 · 구간 다운로드의 경계 원본과 본문 파일)
@@ -379,6 +392,7 @@ class FileDownloader(BaseDownloader):
         이어받기 기록(공유 데이터의 section_resume)이 들고 있다 — 엔진이 따로 들 까닭이 없다.
         """
         self._mp4_head = None
+        self._moov_file = None
         self._index = None
         self._head = b""
         self._plans = {}  # 구간 파일의 계획은 샘플마다의 표를 든다
@@ -395,7 +409,9 @@ class FileDownloader(BaseDownloader):
     def _prepare_sections(self, content: Content) -> DownloadPlan:
         """구간 다운로드의 계획 — 구간마다의 바이트 범위를 받는다 (#309).
 
-        moov는 ``content.mp4_head``가 있으면 그것을 쓰고 없으면 여기서 한 번 받는다.
+        moov는 넘겨받은 것을 이 차례로 쓴다: 이전 실행의 ``mp4_head`` → ``content.mp4_head`` →
+        ``content.mp4_pending`` → 앱이 쓴 moov 파일(``content.moov_file``) → 이전 실행의 moov 파일
+        (``section_resume.moov_file``, #818). 아무것도 없거나 파일을 읽지 못하면 여기서 한 번 받는다.
         받을 항목에는 넣지 않는다 — 해석에 쓴 바이트로 임시 원본의 머리를 만든다.
 
         Raises:
@@ -421,10 +437,19 @@ class FileDownloader(BaseDownloader):
             # 끝낸 구간의 파일이 지워졌거나 바뀌었으면 그 구간은 다시 만든다
             resume = resume.with_files_checked()
         self._done_before = resume.done if resume is not None else frozenset()
-        handed = (resume.mp4_head if resume is not None else None) or content.mp4_head
+        kept_head = resume.mp4_head if resume is not None else None
+        handed = kept_head or content.mp4_head
         if handed is None and content.mp4_pending is not None:
             # 받아 둔 moov — 다시 받지 않는다. 다른 쪽이 해석하는 중이면 기다려 그 색인을 쓴다
             handed = content.mp4_pending.get()
+        self._moov_file = None
+        if handed is None:
+            handed = self._moov_from_file(content.moov_file)
+            self._moov_file = content.moov_file if handed is not None else None
+        if handed is None and resume is not None:
+            # 이전 실행이 읽은 moov 파일 — 그 파일의 moov도 남겨 둔 moov다
+            handed = kept_head = self._moov_from_file(resume.moov_file)
+            self._moov_file = resume.moov_file if handed is not None else None
         head = handed or fetch_mp4_head(self.s.base_url)
         self._moov_reused = handed is not None
         index, picked = self._pick_ranges(head, content)
@@ -445,11 +470,12 @@ class FileDownloader(BaseDownloader):
             stored = None
         if resume is not None and stored is None:
             self._drop_kept_files(resume, content.selection_paths, pending, source_path)
-        if resume is not None and stored is None and head is resume.mp4_head:
+        if resume is not None and stored is None and kept_head is not None and head is kept_head:
             # 남긴 것을 다시 쓸 수 없어 새로 받는다. 새로 받는 바이트는 지금의 파일의 것이다 —
             # 남겨 둔 moov가 아니라 지금의 moov로 범위를 정한다(그 사이 파일이 바뀌었을 수 있다)
             head = fetch_mp4_head(self.s.base_url)
             self._moov_reused = False
+            self._moov_file = None  # 남겨 둔 파일의 moov는 지금의 파일의 것이 아닐 수 있다
             index, picked = self._pick_ranges(head, content)
             plans = self._section_plans(head, index, picked, pending)
         self._reuses_source = stored is not None
@@ -782,6 +808,7 @@ class FileDownloader(BaseDownloader):
                 done=frozenset(done),
                 done_sizes=SectionResume.sizes_of(self.s.content.selection_paths, done),
                 mp4_head=self._mp4_head,
+                moov_file=self._moov_file,
                 source_path=self._source_path,
                 source_size=os.path.getsize(self._source_path),
                 source_sections=self._source_sections,
@@ -790,6 +817,35 @@ class FileDownloader(BaseDownloader):
                 f"후처리(cut) 실패: 구간 {len(failures)}개 — {failures[0]}"
             ) from failures[0]
         os.remove(self._source_path)
+
+    @staticmethod
+    def _moov_from_file(moov_file: FileRef | None) -> Mp4Head | None:
+        """넘겨받은 moov 파일을 읽어 해석한다 (#818). 없거나 읽지 못하면 None — 부르는 쪽이 새로 받는다.
+
+        파일은 원본의 0부터 moov 끝까지의 바이트라 원본을 읽던 것과 같은 차례로 moov를 찾는다.
+        크기가 적어 둔 값과 다르면(쓰다 만 파일 · 다른 파일) 쓰지 않는다. 해석은 앱 전체에서 한
+        번에 하나만 돈다(``pending_mp4_head``).
+
+        Raises:
+            Mp4Error: 찾은 moov를 해석하지 못한 경우 — 넘겨받은 moov를 해석하다 실패한 것과 같다
+        """
+        if moov_file is None:
+            return None
+        try:
+            if os.path.getsize(moov_file.path) != moov_file.size:
+                logger.warning("moov 파일의 크기가 달라 쓰지 않는다 — moov를 새로 받는다")
+                return None
+            with open(moov_file.path, "rb") as f:
+
+                def read(offset: int, length: int) -> bytes:
+                    f.seek(offset)
+                    return f.read(length)
+
+                raw = read_mp4_raw(read)
+        except (OSError, Mp4Error) as e:
+            logger.warning("moov 파일을 읽지 못해 moov를 새로 받는다: %s", e)
+            return None
+        return pending_mp4_head(raw).get()
 
     @staticmethod
     def _pick_ranges(head, content: Content) -> tuple[Mp4Index, list]:

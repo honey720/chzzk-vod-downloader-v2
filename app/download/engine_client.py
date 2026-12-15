@@ -13,8 +13,11 @@
   거울에 옮긴다 — 엔진이 거절하면(``rejected``) 뒤따르는 ``state``가 거울을 바로잡는다
 - 전송은 갈아 끼울 수 있다(``EngineTransport``). 이번에는 같은 프로세스 큐 전송만 둔다
   (``InProcessTransport``). 자식 프로세스 전송은 다음 단계(P3b)가 더한다
-- 같은 프로세스 전송은 JSON으로 보낼 수 없는 셋(moov · 다운로드 로거 · ``abandon``)을
-  ``InProcessHandover``로 옆에 넘긴다 — P3b · P4가 걷어 낸다
+- 같은 프로세스 전송은 JSON으로 보낼 수 없는 둘(다운로드 로거 · ``abandon``)을
+  ``InProcessHandover``로 옆에 넘긴다 — P3b가 걷어 낸다
+- 구간을 정할 때 받은 moov(``content.mp4_head`` · ``mp4_pending``)는 파일로 써 제출 명령의
+  ``moov``에 싣는다(``app/download/moov_handoff.py``, #818). 구간 파일 경로는 후보로 보내고, 엔진이
+  예약한 경로를 ``accepted`` 통지로 받아 ``on_accepted``로 넘긴다
 
 스레드는 첫 제출 때 띄운다 — 뷰모델만 만들고 받지 않는 곳에서 스레드가 생기지 않게.
 """
@@ -58,6 +61,8 @@ from core.models.events import (
 )
 from core.services.download_service import DownloadService, FailedRecordCallback
 from core.services.engine_host import BYTES_PER_MB, EngineHost, InProcessHandover
+
+from app.download.moov_handoff import write_moov_file
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +125,7 @@ class EngineJob:
         on_finished_counters: FinishedCountersCallback | None,
         on_failed_key: FailedKeyCallback | None,
         on_failed_record: FailedRecordCallback | None,
+        on_accepted: Callable[[tuple[str, ...]], None] | None = None,
     ) -> None:
         self._client = client
         self.key = key
@@ -129,6 +135,7 @@ class EngineJob:
         self.on_finished_counters = on_finished_counters
         self.on_failed_key = on_failed_key
         self.on_failed_record = on_failed_record
+        self.on_accepted = on_accepted  # 엔진이 예약한 구간 파일 경로를 받는다 (#818)
         self._lock = threading.Lock()
         self._pending = 0  # 보냈지만 답(state 통지)이 아직 오지 않은 상태 명령 수
         self._last_seq = 0  # 마지막으로 받은 seq
@@ -223,11 +230,17 @@ class EngineClient:
         on_finished_counters: FinishedCountersCallback | None = None,
         on_failed_key: FailedKeyCallback | None = None,
         on_failed_record: FailedRecordCallback | None = None,
+        on_accepted: Callable[[tuple[str, ...]], None] | None = None,
     ) -> EngineJob:
         """다운로드를 엔진에 제출한다 — 제출 명령을 보내고 바로 돌아온다.
 
         ``data.model``을 그 시도의 상태 거울로 쓴다(부르는 쪽이 제출 전에 RUNNING으로 둔다).
-        이어받기 모델(``content.section_resume``)은 기록으로 바꿔 싣는다.
+        이어받기 모델(``content.section_resume``)은 기록으로 바꿔 싣는다. 구간을 정할 때 받은
+        moov는 파일로 써 싣는다(#818) — 이 대리가 부르는 스레드(메인)에서 쓴다.
+
+        Args:
+            on_accepted: 엔진이 받아 예약한 구간 파일 경로(구간 목록 순서)를 받는 콜백 (#818).
+                읽기 스레드에서 불린다. 구간 다운로드가 아니면 빈 튜플이다
 
         Raises:
             ValueError: data.content가 content가 아닐 때
@@ -247,22 +260,18 @@ class EngineClient:
                 on_finished_counters=on_finished_counters,
                 on_failed_key=on_failed_key,
                 on_failed_record=on_failed_record,
+                on_accepted=on_accepted,
             )
             self._jobs[key] = job
         if transport.handover is not None:
-            transport.handover.hand(
-                key,
-                mp4_head=content.mp4_head,
-                mp4_pending=content.mp4_pending,
-                task_logger=task_logger,
-            )
+            transport.handover.hand(key, task_logger=task_logger)
         self._send(
             SubmitCommand(
                 job=key[0],
                 attempt=key[1],
                 content=spec_of(content),
                 resume=_record_of(content),
-                moov=None,
+                moov=write_moov_file(content.mp4_head or content.mp4_pending),
             )
         )
         return job
@@ -337,8 +346,12 @@ class EngineClient:
             with self._lock:
                 self._jobs.pop(key, None)
             job._ended.set()
-        elif isinstance(notice, (AcceptedNotice, RejectedNotice)):
-            # 받은 경로 · 거절은 거울을 바꾸지 않는다 — 거절 뒤에는 state 통지가 따른다
+        elif isinstance(notice, AcceptedNotice):
+            # 엔진이 예약한 구간 파일 경로 — 후보와 다를 수 있다 (#818). 거울은 바꾸지 않는다
+            if job.on_accepted is not None:
+                job.on_accepted(tuple(notice.section_paths))
+        elif isinstance(notice, RejectedNotice):
+            # 거절은 거울을 바꾸지 않는다 — 거절 뒤에는 state 통지가 따른다
             logger.debug("엔진 통지: %s %s", type(notice).__name__, key)
 
 
