@@ -70,6 +70,7 @@ from dataclasses import dataclass
 
 import requests
 
+from core.engine import transport
 from core.engine.segment_space import SectionUse, SegmentSpace, check_space
 from core.engine.thread_control import (
     EVAL_FILL,
@@ -146,6 +147,33 @@ _TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
 # - 항목 하나가 일시 오류 상한(재큐 10회)에 닿는 데 드는 대기의 합(흔들림을 넣어 약 28초)보다
 #   짧다 — 곧바로 실패하는 연결 오류에서 상한보다 이 판정이 먼저 와 사유가 회선 끊김으로 나간다
 _ALL_FAILED_QUIET_SECONDS = 10.0
+
+# ============ 멎은 요청 취소 (#396) ============
+# 받은 바이트(응답 머리 포함) 없이 이 시간(초)이 지난 요청은 엔진이 취소하고 곧바로 다시 요청한다.
+# 연결을 맺는 동안도 센다 — 끊김 중에 시작한 연결 시도는 SYN 재전송 간격대로 늦어져, 끊김이 끝난
+# 뒤에도 몇 초에서 십여 초를 더 기다린다. 다시 요청하면 새 연결 시도가 곧바로 나간다.
+# - 저속 판정 창(_SLOW_WINDOW_SECONDS, 3초)보다 길다 — 느리게라도 흐르는 연결은 바이트가 와서
+#   시계가 다시 시작하므로 끊지 않는다(#347). 느린 회선의 몇 초짜리 멈춤도 버틴다
+# - 요청 타임아웃(REQUEST_TIMEOUT, 30초)보다 짧다 — 멎은 연결이 읽기 시간 제한까지 서 있지 않는다
+# 취소한 요청은 실패로 세지 않는다 — 위의 전체 실패 판정(10초)에 넣지 않는다
+_STALL_CANCEL_SECONDS = 10.0
+# 받는 중인 모든 작업자가 연결 오류로 실패했거나 멎어 취소됐고 이 시간(초) 동안 아무것도 받지
+# 못했으면 회선이 끊긴 것으로 보고 끝낸다. 취소를 실패로 세지 않으면 응답이 영영 오지 않는 끊김
+# (패킷만 사라지는 끊김)에서 다운로드가 끝나지 않는다. 값은 요청 타임아웃과 같다 — 취소가 없던 때
+# 멎은 연결이 읽기 시간 제한으로 실패해 전체 실패 판정이 나던 시점이다
+_STALLED_LOST_SECONDS = float(REQUEST_TIMEOUT)
+
+
+def _free_stall_requeues() -> int:
+    """한 항목이 실패로 세지 않고 멎어 취소될 수 있는 횟수 (#396).
+
+    넘으면 그 뒤의 멎음 취소는 연결 오류로 세어 재큐 상한 · 대기를 거친다 — 매번 같은 첫 조각만
+    보내고 멎는 서버에서 같은 세그먼트를 끝없이 다시 받지 않는다. 이어받는 파트가 취소 사이에 받아
+    둔 바이트를 늘렸으면 거듭된 것으로 보지 않는다. 끊김 한 번은 늦은 판정
+    (_STALLED_LOST_SECONDS) 안에 끝나고 한 항목은 취소 시간마다 한 번 취소되므로, 그 몫(30 / 10 =
+    3번)까지는 끊김으로 본다. 호출 때 계산한다 — 두 시간을 바꾸면 따라 바뀐다.
+    """
+    return math.ceil(_STALLED_LOST_SECONDS / _STALL_CANCEL_SECONDS)
 
 
 DISK_SPACE_SHORT = "Not enough disk space"  # 저장 폴더의 여유 공간이 만들 구간 파일보다 적다
@@ -229,6 +257,9 @@ class _Requeue:
     retry_in: float | None = None  # 다시 꺼낼 수 있을 때까지의 대기(초). 재큐하지 않았으면 None
     failure: BaseException | None = None  # 다운로드를 실패로 끝낼 때 알릴 예외
     reason: str = ""  # 실패로 끝낼 때 로그에 남길 사유
+    stalled_for: float | None = None  # 멎어 취소한 요청을 다시 넣었으면 멎은 시간(초) (#396)
+    stopped: bool = False  # 중지로 취소된 요청 — 다시 넣지도 남기지도 않는다 (#396)
+    link_down: bool = False  # 회선 끊김 실패를 함께 쓰는 대기 뒤로 다시 넣었다 (#396)
 
 
 # 저장 폴더의 파일 시스템(FAT · FAT32)이 파일 하나에 담을 수 있는 크기보다 만들 파일이 크다
@@ -608,6 +639,11 @@ class BaseDownloader(ABC):
         self.future_dict: dict = {}
         # 항목별 오류 재큐 횟수 (#131) — 상한 판정용. 저속 재큐는 세지 않는다
         self._error_requeues: dict = {}
+        # 항목 → (이어받을 바이트가 늘지 않은 채 거듭된 멎음 취소 횟수, 마지막 취소 때 이어받을 바이트)
+        # (#396) — 횟수가 _free_stall_requeues()를 넘으면 연결 오류로 센다
+        self._stall_requeues: dict = {}
+        # 멎은 시간을 마지막으로 맞춘 때의 일시정지 합(초) (#396) — 바뀌었으면 표본 사이에 일시정지했다
+        self._stall_paused_seen = 0.0
         # 오류로 재큐해 대기 중인 항목 → 다시 꺼낼 수 있는 시각(_retry_now 기준) (#329).
         # 항목은 remaining_ranges에 그대로 있고, 이 시각 전에는 실행 루프가 꺼내지 않는다
         self._retry_at: dict = {}
@@ -617,6 +653,19 @@ class BaseDownloader(ABC):
         self._received_at: float | None = None
         # 마지막으로 받은 뒤 연결 오류로 실패한 작업자의 슬롯 — 전체 실패 판정용 (#329)
         self._failing_slots: set[int] = set()
+        # 마지막으로 받은 뒤 멎어 취소됐거나 pycurl 전송이 회선 끊김(LinkDownError)으로 실패한 적이
+        # 있는 작업자의 슬롯 (#396) — 다시 요청해도 지우지 않는다. 받거나 서버가 답하면 지운다.
+        # 회선 끊김의 늦은 판정(_STALLED_LOST_SECONDS)용
+        self._stalled_slots: set[int] = set()
+        # 회선 끊김(LinkDownError) 뒤 모든 작업자가 함께 기다리는 대기의 몇 번째 차례인가 (#396) —
+        # 받거나 서버가 답하면 0으로 돌린다
+        self._link_down_round = 0
+        # 이 시각(_retry_now 기준) 전에는 어떤 항목도 꺼내지 않는다 — 회선 끊김 뒤 함께 기다리는
+        # 대기의 끝 (#396). 새 항목도 이 대기를 따른다
+        self._link_down_until = 0.0
+        # 슬롯 → 그 작업자가 지금 받는 항목의 전송 감시 (#396) — 관측 루프가 멎은 요청을 취소하고,
+        # 중지하면 실행 루프가 모두 취소한다
+        self._watches: dict[int, transport.TransferWatch] = {}
         # 이번 실행을 실패로 끝내기로 정했는가 — 락 안에서 한 번만 정하고, 정한 뒤에는 새로
         # 꺼내지도 다시 알리지도 않는다 (#329)
         self._fatal_claimed = False
@@ -739,6 +788,66 @@ class BaseDownloader(ABC):
         close = getattr(response, "close", None)
         if close is not None:
             close()
+
+    # ============ 멎은 요청 취소 (#396) ============
+
+    def _watched_item(self, item, part_num: int) -> int:
+        """작업 1건을 전송 감시를 건 채 받는다 — 실행 루프가 워커 풀에 넘기는 일이다.
+
+        감시를 슬롯에 둔 동안 관측 루프는 멎은 요청을 취소하고(``_cancel_stalled``), 중지하면
+        실행 루프가 모두 취소한다. 감시를 둔 뒤에 중지를 한 번 더 본다 — 실행 루프가 취소를 돈
+        다음에 둔 감시도 중지로 끊기게 한다.
+        """
+        with transport.watching() as watch:
+            self._watches[part_num] = watch
+            try:
+                if self.state == DownloadState.WAITING:
+                    watch.cancel(transport.CANCEL_STOP)
+                return self._download_item(item, part_num)
+            finally:
+                if self._watches.get(part_num) is watch:
+                    del self._watches[part_num]
+
+    def _cancel_watches(self, reason: str) -> None:
+        """받는 중인 모든 요청에 취소를 건다."""
+        for watch in list(self._watches.values()):
+            watch.cancel(reason)
+
+    def _cancel_stalled(self) -> None:
+        """받은 바이트 없이 ``_STALL_CANCEL_SECONDS``가 지난 요청을 취소한다 — 관측 루프가 부른다.
+
+        취소된 작업자는 ``TransferCancelled``를 받아 받기 루프의 요청 예외 처리로 빠지고,
+        ``_requeue_failed``가 실패와 따로 세어 곧바로 다시 요청한다.
+        """
+        paused = self.s.model.paused_seconds
+        if paused != self._stall_paused_seen:
+            # 지난 표본 뒤에 일시정지했다가 재개했다 — 그 시간은 멎은 시간이 아니다
+            self._stall_paused_seen = paused
+            self._restart_stall_clocks()
+            return
+        for watch in list(self._watches.values()):
+            watch.cancel_if_stalled(_STALL_CANCEL_SECONDS)
+
+    def _answered_since_stall(self, part_num: int) -> bool:
+        """part_num 밖의 슬롯 가운데 지금 요청이 최근에 바이트(응답 머리 포함)를 받은 것이 있는지.
+
+        멎어 취소된 이력(``_stalled_slots``)은 본문 바이트가 와야 지워진다. 다시 보낸 요청이 응답
+        머리만 받은 참이면 이력은 남아 있어도 회선은 답하고 있다 — 늦은 회선 끊김 판정에서 뺀다.
+        self.lock 안에서 부른다.
+        """
+        return any(
+            watch.received_within(_STALL_CANCEL_SECONDS)
+            for slot, watch in list(self._watches.items())
+            if slot != part_num
+        )
+
+    def _restart_stall_clocks(self) -> None:
+        """멎은 시간을 지금부터 다시 센다 — 일시정지에서 재개한 직후 관측 루프가 부른다.
+
+        일시정지한 동안 받지 못한 시간은 멎은 시간이 아니다. 재개 직후 그 시간 때문에 취소하지 않는다.
+        """
+        for watch in list(self._watches.values()):
+            watch.restart_clock()
 
     # ============ 하위 다운로더의 책임 (추상) ============
 
@@ -1453,9 +1562,13 @@ class BaseDownloader(ABC):
                     self.s.future_count = 0
                     self.future_dict = {}
                     self._error_requeues = {}
+                    self._stall_requeues = {}
                     self._retry_at = {}
                     self._retry_heap = []
                     self._failing_slots = set()
+                    self._stalled_slots = set()
+                    self._link_down_round = 0
+                    self._link_down_until = 0.0
                     self._fatal_claimed = False
                     self._received_at = self._retry_now()
 
@@ -1481,7 +1594,7 @@ class BaseDownloader(ABC):
                                         self._peak_threads, self.s.future_count
                                     )
                                     self._log_item_start(part_num, item)
-                                    submitted = executor.submit(self._download_item, item, part_num)
+                                    submitted = executor.submit(self._watched_item, item, part_num)
                                     self.future_dict[part_num] = (item, submitted)
                             if submitted is not None:
                                 # 콜백 등록은 락 밖에서 한다 (#147) — 이미 끝난 future의
@@ -1499,6 +1612,11 @@ class BaseDownloader(ABC):
                     # (3) 남은 작업이 없고 스레드도 없으면 종료
                     if not self.s.remaining_ranges and not self.future_dict:
                         break
+
+                if self.state == DownloadState.WAITING:
+                    # 중지됐다 — 받는 중인 요청을 모두 끊는다 (#396). 풀을 나가며 작업자가 모두
+                    # 돌아오기를 기다리는데, 멎은 요청이 읽기 시간 제한까지 서 있지 않게 한다
+                    self._cancel_watches(transport.CANCEL_STOP)
 
             # 전송이 끝났다 — 후처리는 관측 대상이 아니므로 관측 스레드를 먼저
             # 정지한다 (#89). 병합 중 스레드 수가 절반씩 줄어드는 로그 꼬리와
@@ -1714,29 +1832,86 @@ class BaseDownloader(ABC):
         아무것도 받지 못했으면, 상한까지 끌지 않고 회선 끊김(NetworkLostError)으로 끝낸다.
 
         이미 실패로 끝내기로 정한 뒤에 온 실패는 재큐하지도 알리지도 않는다.
+
+        엔진이 취소한 요청(``TransferCancelled``)은 실패로 세지 않는다 (#396). 중지로 취소됐으면
+        다시 넣지도 남기지도 않는다. 멎어 취소됐으면 재큐 상한 · 대기 없이 곧바로 다시 넣는다 —
+        저속 재시작처럼 다시 시작한 수(``restart_threads``)로 센다. 멎어 취소된 작업자는 위의 전체
+        실패 판정에 넣지 않고, ``_STALLED_LOST_SECONDS`` 동안 아무것도 받지 못했을 때만 연결 오류로
+        실패한 작업자와 함께 회선 끊김으로 본다.
+
+        pycurl 전송이 회선 끊김으로 분류한 실패(``LinkDownError`` — 연결 거부 · 이름 풀이 실패 ·
+        연결 시간 초과 · 응답 머리 전 리셋)도 멎어 취소된 것처럼 다룬다 (#396). 재큐 상한에 세지 않고
+        10초 판정에 넣지 않으며, 30초 늦은 판정으로만 끝낸다. 다시 꺼내기 전 대기는 항목마다가 아니라
+        모든 작업자가 함께 쓴다(``_link_down_until``) — 대기가 끝난 뒤 처음 온 끊김 실패마다
+        0.5 · 1 · 2 · 4 · 4 …초로 늘리고, 그동안 새 항목도 꺼내지 않는다. requests 전송의 연결
+        오류는 이 예외가 아니므로 지금처럼 10초 판정을 탄다.
         """
+        cancelled = isinstance(exc, transport.TransferCancelled)
+        link_down = isinstance(exc, transport.LinkDownError)
+        if cancelled and (
+            exc.reason == transport.CANCEL_STOP or self.state == DownloadState.WAITING
+        ):
+            return _Requeue(part_num, stopped=True)
         if self._fatal_claimed:
             return _Requeue(part_num)
         now = self._retry_now()
-        if _is_network_error(exc):
+        if cancelled:
+            # 같은 항목이 이어받을 바이트를 늘리지 못한 채 거듭 멎으면 그 뒤로는 연결 오류처럼 센다.
+            # 이어받는 파트가 취소 사이에 받아 둔 바이트를 늘렸으면 처음부터 다시 센다
+            kept = self._kept_on_requeue(item)
+            stalls, kept_before = self._stall_requeues.get(item, (0, -1))
+            stalls = 1 if kept > kept_before else stalls + 1
+            self._stall_requeues[item] = (stalls, kept)
+            cancelled = stalls <= _free_stall_requeues()
+        if cancelled or link_down:
+            self._failing_slots.discard(part_num)
+            self._stalled_slots.add(part_num)
+        elif _is_network_error(exc):
             self._failing_slots.add(part_num)
         else:
-            self._failing_slots.discard(part_num)  # 서버가 답했다 — 회선은 살아 있다
+            # 서버가 답했다 — 회선은 살아 있다
+            self._failing_slots.discard(part_num)
+            self._stalled_slots.discard(part_num)
+            self._end_link_down_wait()
         quiet = now - self._received_at if self._received_at is not None else 0.0
+        lost_reason = None
         if (
             part_num in self._failing_slots
             and quiet >= _ALL_FAILED_QUIET_SECONDS
             and self._failing_slots.issuperset(self.future_dict)
         ):
+            lost_reason = "every worker failing"
+        elif (
+            quiet >= _STALLED_LOST_SECONDS
+            and self._stalled_slots
+            and (self._failing_slots | self._stalled_slots).issuperset(self.future_dict)
+            and not self._answered_since_stall(part_num)
+        ):
+            lost_reason = "every worker failing or stalled"
+        if lost_reason is not None:
             lost = NetworkLostError(quiet)
             lost.__cause__ = exc
             self._fatal_claimed = True
             return _Requeue(
                 part_num,
                 failure=lost,
-                reason=f"Part {part_num}: every worker failing with no data for "
+                reason=f"Part {part_num}: {lost_reason} with no data for "
                 f"{quiet:.1f}s — network connection lost",
             )
+        if cancelled:
+            self.s.restart_threads += 1
+            self._release_slot(item, part_num)
+            self.s.remaining_ranges.append(item)
+            return _Requeue(part_num, stalled_for=exc.stalled_seconds)
+        if link_down:
+            if now >= self._link_down_until:
+                # 함께 쓰는 대기가 끝난 뒤 처음 온 끊김 실패 — 대기를 한 차례 늘린다
+                self._link_down_round += 1
+                self._link_down_until = now + retry_delay(self._link_down_round)
+            self.s.failed_threads += 1
+            self._release_slot(item, part_num)
+            self.s.remaining_ranges.append(item)
+            return _Requeue(part_num, retry_in=self._link_down_until - now, link_down=True)
         count = self._error_requeues.get(item, 0)
         permanent = _is_permanent_error(exc)
         limit = _PERMANENT_ERROR_REQUEUE_LIMIT if permanent else _TRANSIENT_ERROR_REQUEUE_LIMIT
@@ -1759,6 +1934,11 @@ class BaseDownloader(ABC):
         heapq.heappush(self._retry_heap, (now + delay, self._retry_seq, item))
         return _Requeue(part_num, attempt=count + 1, retry_in=delay)
 
+    def _end_link_down_wait(self) -> None:
+        """회선 끊김 뒤 함께 기다리던 대기를 거둔다 — 받았거나 서버가 답했다. self.lock 안에서 부른다 (#396)."""
+        self._link_down_round = 0
+        self._link_down_until = 0.0
+
     def _settle_requeue(self, requeue: _Requeue, message: str, exc: BaseException) -> None:
         """오류 재큐의 결정을 로그와 실패 통지로 옮긴다 — 락을 놓은 뒤 부른다 (#329).
 
@@ -1771,10 +1951,23 @@ class BaseDownloader(ABC):
             message: 이 실패를 남길 줄 — 요약 스크립트가 읽는 형식("Part N download failed")
             exc: 이 작업자가 만난 예외
         """
+        if requeue.stopped:
+            return  # 중지로 끊긴 요청 — 실패가 아니다
+        if requeue.stalled_for is not None:
+            # 엔진이 멎은 요청을 끊었다 — 실패 줄("download failed")과 따로 남긴다 (#396)
+            self.logger.warning(
+                f"Part {requeue.part_num} received no data for {requeue.stalled_for:.1f}s "
+                "— cancelled, will retry"
+            )
+            return
         if requeue.failure is not None:
             self._announce_failure(requeue.failure, requeue.reason)
         self.logger.log_error(message, exc)
-        if requeue.retry_in is not None:
+        if requeue.link_down:
+            self.logger.warning(
+                f"Part {requeue.part_num} link down — all workers retry in {requeue.retry_in:.2f}s"
+            )
+        elif requeue.retry_in is not None:
             self.logger.warning(
                 f"Part {requeue.part_num} retry {requeue.attempt} in {requeue.retry_in:.2f}s"
             )
@@ -1806,6 +1999,8 @@ class BaseDownloader(ABC):
         queue = self.s.remaining_ranges
         if self._fatal_claimed or not queue:
             return None
+        if self._link_down_until > self._retry_now():
+            return None  # 회선 끊김 뒤 모든 작업자가 함께 기다리는 중이다 (#396)
         if not self._retry_at:
             return 0
         heap = self._retry_heap
@@ -1882,6 +2077,8 @@ class BaseDownloader(ABC):
             if self._received_at is None or received_at > self._received_at:
                 self._received_at = received_at
             self._failing_slots.clear()
+            self._stalled_slots.clear()
+            self._end_link_down_wait()
 
     def _complete_reused(self, part_num: int, size: int) -> None:
         """전송 단계 전에 받아 둔 항목을 받지 않고 끝낸 것으로 센다 (#376).
@@ -1974,6 +2171,7 @@ class BaseDownloader(ABC):
         samples = 0
         self._measured_at = self._now()
         self._measured_paused = self.s.model.paused_seconds
+        self._stall_paused_seen = self._measured_paused
         self._monitor_stop.wait(sample_seconds)
         deadline = self._now()
         while self._monitoring():
@@ -1985,6 +2183,7 @@ class BaseDownloader(ABC):
                     # 채 중단하면 중단 직전에 속도 줄이 하나 찍혔다
                     continue
                 self.measure_speed(since_pause=True)
+                self._restart_stall_clocks()
                 # 재개 직후 궤적 앵커 (#78) — 관측 로그가 스레드 수 변화 시에만
                 # 남으면 재개 후 재상승 여부를 로그로 확인할 수 없다. 기존
                 # 조정 로그와 같은 형식으로 현재 목표·속도를 한 줄 남긴다.
@@ -2003,6 +2202,7 @@ class BaseDownloader(ABC):
                 # 수를 고치지도 속도를 적지도 않는다(받는 스레드가 서 있어 값이 뜻이 없다)
                 self.measure_speed()
                 self._adjust_threads()
+                self._cancel_stalled()
                 samples += 1
                 if samples % progress_every == 0:
                     self.emit_progress()

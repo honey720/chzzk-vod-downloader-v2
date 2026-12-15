@@ -33,6 +33,15 @@ _session = _make_session()
 _thread_local = threading.local()
 
 
+def existing_thread_session() -> requests.Session | None:
+    """호출한 스레드 전용 Session이 이미 있으면 돌려준다 — 없으면 만들지 않고 None (#396).
+
+    pycurl 전송이 이 세션에 단 응답 hook을 부를 때 쓴다. hook을 단 적이 없는 스레드에 세션을
+    새로 만들지 않는다.
+    """
+    return getattr(_thread_local, "session", None)
+
+
 def get_thread_session() -> requests.Session:
     """호출한 스레드 전용 Session을 반환한다 (없으면 생성).
 

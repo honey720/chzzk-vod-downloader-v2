@@ -16,8 +16,10 @@ import sys
 import threading
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pluggy
+import pycurl
 import pytest
 import requests.adapters
 
@@ -168,6 +170,53 @@ class _NetworkGuard:
         return taken
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})  # libcurl이 닿아도 되는 주소
+
+
+def _is_loopback(host: str) -> bool:
+    """이 머신 안으로만 가는 주소인지 — 테스트가 띄운 로컬 서버만 허용한다."""
+    return host in _LOOPBACK_HOSTS or host.startswith("127.")
+
+
+def _guarded_curl(guard: "_NetworkGuard") -> type:
+    """libcurl 요청을 가드에 태우는 ``pycurl.Curl`` 하위 클래스를 만든다 (#396).
+
+    libcurl은 파이썬 socket을 쓰지 않아 위의 socket 차단을 지나지 않는다. 그래서 요청 주소를
+    정할 때(URL)와 소켓을 열 때(리다이렉트 · 프록시 포함) 두 자리에서 본다 — 루프백이 아니면
+    기록하고 막는다. 전송이 handle을 다시 쓰며 ``reset()``을 불러도 소켓 자리를 다시 건다.
+    """
+
+    def open_socket(purpose: int, address: tuple) -> socket.socket | int:
+        family, socktype, protocol, target = address
+        if not _is_loopback(str(target[0])):
+            try:
+                guard.record(f"curl socket {target[0]}:{target[1]}")
+            except NetworkAttemptBlocked:
+                return pycurl.SOCKET_BAD
+        return socket.socket(family, socktype, protocol)
+
+    class GuardedCurl(pycurl.Curl):
+        def __init__(self) -> None:
+            super().__init__()
+            super().setopt(pycurl.OPENSOCKETFUNCTION, open_socket)
+
+        def reset(self) -> None:
+            super().reset()
+            super().setopt(pycurl.OPENSOCKETFUNCTION, open_socket)
+
+        def setopt(self, option, value) -> None:
+            if option == pycurl.URL:
+                host = (urlsplit(value).hostname or "").strip("[]")
+                if not _is_loopback(host):
+                    try:
+                        guard.record(f"curl GET {value}")
+                    except NetworkAttemptBlocked:
+                        value = "http://127.0.0.1:9/"  # discard 포트 — 닿지 않고 연결 오류로 끝난다
+            super().setopt(option, value)
+
+    return GuardedCurl
+
+
 def _describe_socket_target(address) -> str:
     """socket 주소 튜플을 `socket host:port`로 — 기록·실패 메시지용. 쿠키·헤더는 없다."""
     try:
@@ -204,6 +253,7 @@ def network_guard() -> Iterator[_NetworkGuard]:
     socket.socket.connect_ex = blocked_connect
     socket.create_connection = blocked_create_connection
     requests.adapters.HTTPAdapter.send = blocked_send
+    pycurl.Curl = _guarded_curl(guard)  # libcurl 전송(#396)도 루프백 밖으로 나가지 않는다
     yield guard
     # 마지막 테스트의 끝 단언 뒤에 일어난 시도는 여기서만 받아낼 수 있다
     leftover = guard.take()

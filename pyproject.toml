@@ -7,6 +7,7 @@ dependencies = [
     "imageio-ffmpeg>=0.6.0",
     "platformdirs>=4.11.4",
     "pycryptodome>=3.20",
+    "pycurl>=7.49.0",
     "PySide6>=6.11.2",
     "requests>=2.32.5",
     "shiboken6>=6.8.1.1",

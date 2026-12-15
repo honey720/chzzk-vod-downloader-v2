@@ -350,12 +350,16 @@ def test_download_modules_reach_requests_only_through_the_seam(module) -> None:
     assert module.get_thread_session is transport_module.get_thread_session
 
 
-def test_thread_transport_sends_through_the_threads_requests_session() -> None:
-    """이음매가 돌려준 전송의 요청이 그 스레드 requests 세션의 응답 hook을 불러야 한다.
+def test_thread_transport_sends_through_the_threads_requests_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CVDV2_HTTP_TRANSPORT=requests이면 이음매 전송의 요청이 그 스레드 세션의 응답 hook을 불러야 한다.
 
+    CVDV2_HTTP_TRANSPORT=requests (#396 — 기본은 pycurl)
     새 스레드에서: 그 스레드 세션에 RangeHost 어댑터 · 응답 hook을 단 뒤 이음매로 GET
     -> hook이 그 응답의 주소로 1회 불림, 전송은 RequestsTransport
     """
+    monkeypatch.setenv(transport_module.TRANSPORT_ENV, transport_module.REQUESTS_TRANSPORT)
     host = RangeHost({"video.mp4": BODY})
     seen: list[str] = []
     kinds: list[type] = []
