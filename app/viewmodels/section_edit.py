@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QThreadPool, QTimer, Signal
 
 import app.section_input.basis as section_basis
 from app.system.platform_adapter import background_work
@@ -141,6 +141,8 @@ class _IndexReleaseReporter(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._watching: set[int] = set()  # 걸어 둔 moov의 id — 같은 것을 두 번 걸지 않는다
+        # 엔진의 실행 스레드에서도 걸린다(#818) — 검사와 등록 사이에 다른 스레드가 끼지 않게
+        self._lock = threading.Lock()
         self._released.connect(self._onReleased, Qt.ConnectionType.QueuedConnection)
 
     def watch(self, head) -> None:
@@ -150,18 +152,22 @@ class _IndexReleaseReporter(QObject):
         MB라 놓여도 줄을 남기지 않는다.
         """
         key = id(head)
-        if head is None or isinstance(head, PendingMp4Head) or key in self._watching:
+        if head is None or isinstance(head, PendingMp4Head):
             return
-        try:
-            watcher = weakref.finalize(head, self._onDying, key)
-        except TypeError:
-            return  # 약한 참조를 걸 수 없는 대역 등 — 적지 않는다
-        watcher.atexit = False  # 앱이 끝날 때는 적지 않는다
-        self._watching.add(key)
+        with self._lock:
+            if key in self._watching:
+                return
+            try:
+                watcher = weakref.finalize(head, self._onDying, key)
+            except TypeError:
+                return  # 약한 참조를 걸 수 없는 대역 등 — 적지 않는다
+            watcher.atexit = False  # 앱이 끝날 때는 적지 않는다
+            self._watching.add(key)
 
     def _onDying(self, key: int) -> None:
         """마지막 참조가 사라졌다 — 그 참조를 놓은 스레드에서 불린다. 알림만 넘긴다."""
-        self._watching.discard(key)
+        with self._lock:
+            self._watching.discard(key)
         self._released.emit()
 
     def _onReleased(self) -> None:
@@ -175,11 +181,26 @@ def _log_index_released() -> None:
 _index_release_reporter: _IndexReleaseReporter | None = None
 
 
+_index_release_reporter_lock = (
+    threading.Lock()
+)  # 알리미를 한 번만 만든다 — 처음 부르는 스레드가 여럿일 수 있다
+
+
 def watch_section_head(head) -> None:
-    """조회가 받은 moov가 메모리에서 사라지면 프로세스 메모리를 적게 한다. 메인 스레드에서 부른다."""
+    """그 moov 색인이 메모리에서 사라지면 프로세스 메모리를 적게 한다.
+
+    어느 스레드에서 불러도 된다 — 엔진이 만든 색인은 실행 스레드에서 걸린다(#818,
+    ``DownloadService(index_watcher=...)``). 색인에는 약한 참조만 건다. 알리미는 처음 부른
+    스레드와 상관없이 메인 스레드에 둔다 — 그래야 큐 연결 알림이 메인 스레드에서 배달된다.
+    """
     global _index_release_reporter
-    if _index_release_reporter is None:
-        _index_release_reporter = _IndexReleaseReporter()
+    with _index_release_reporter_lock:
+        if _index_release_reporter is None:
+            reporter = _IndexReleaseReporter()
+            app = QCoreApplication.instance()
+            if app is not None and reporter.thread() is not app.thread():
+                reporter.moveToThread(app.thread())
+            _index_release_reporter = reporter
     _index_release_reporter.watch(head)
 
 

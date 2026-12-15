@@ -840,6 +840,8 @@ def _engine_service() -> DownloadService:
         key_resolver=resolve_aes_key,
         # 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309)
         user_interacting=user_interacting,
+        # 엔진이 moov 파일로 만든 색인이 사라지면 프로세스 메모리를 적는다 (#818)
+        index_watcher=watch_section_head,
     )
 
 

@@ -444,11 +444,11 @@ class FileDownloader(BaseDownloader):
             handed = content.mp4_pending.get()
         self._moov_file = None
         if handed is None:
-            handed = self._moov_from_file(content.moov_file)
+            handed = self._head_from_file(content.moov_file)
             self._moov_file = content.moov_file if handed is not None else None
         if handed is None and resume is not None:
             # 이전 실행이 읽은 moov 파일 — 그 파일의 moov도 남겨 둔 moov다
-            handed = kept_head = self._moov_from_file(resume.moov_file)
+            handed = kept_head = self._head_from_file(resume.moov_file)
             self._moov_file = resume.moov_file if handed is not None else None
         head = handed or fetch_mp4_head(self.s.base_url)
         self._moov_reused = handed is not None
@@ -817,6 +817,21 @@ class FileDownloader(BaseDownloader):
                 f"후처리(cut) 실패: 구간 {len(failures)}개 — {failures[0]}"
             ) from failures[0]
         os.remove(self._source_path)
+
+    def _head_from_file(self, moov_file: FileRef | None) -> Mp4Head | None:
+        """넘겨받은 moov 파일로 색인을 만들고, 만들었으면 주입받은 감시 함수에 넘긴다 (#818).
+
+        색인은 이 엔진이 만들어 앱이 볼 수 없다 — 앱이 색인이 사라진 뒤 메모리를 적으려면 엔진이
+        알려야 한다. 감시 함수가 실패해도 다운로드는 그대로 간다(기록만 남긴다).
+        """
+        head = self._moov_from_file(moov_file)
+        watcher = self._index_watcher
+        if head is not None and watcher is not None:
+            try:
+                watcher(head)
+            except Exception:
+                logger.exception("색인 감시 함수가 실패했다 — 다운로드는 그대로 간다")
+        return head
 
     @staticmethod
     def _moov_from_file(moov_file: FileRef | None) -> Mp4Head | None:

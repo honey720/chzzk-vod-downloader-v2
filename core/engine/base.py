@@ -703,6 +703,8 @@ class BaseDownloader(ABC):
         self._on_merge_start: Callable[[], None] = on_merge_start or (lambda: None)
         # requires_key_resolution인 다운로더에 서비스가 주입한다 (#57)
         self._key_resolver = None
+        # 만든 moov 색인을 넘겨받는 함수 — 서비스가 주입한다 (#818). None이면 알리지 않는다
+        self._index_watcher: Callable[[object], None] | None = None
         # 세그먼트 다운로더가 prepare에서 채운다 — 받을 양의 어림과 여유 공간 검사 (#309).
         # None이면 검사하지 않는다(mp4는 제 방식으로 본다)
         self._space: SegmentSpace | None = None
@@ -728,6 +730,15 @@ class BaseDownloader(ABC):
         계층이 수행하며 core는 호출만 한다.
         """
         self._key_resolver = resolver
+
+    def set_index_watcher(self, watcher: Callable[[object], None] | None) -> None:
+        """이 엔진이 만든 moov 색인을 넘겨받을 함수를 등록한다 (#818).
+
+        색인을 쓰는 다운로더(파일 다운로더)만 부른다 — 다른 다운로더에서는 불리지 않을 뿐이다.
+        함수는 실행 스레드에서 불리므로 어느 스레드에서 불려도 되는 것이어야 한다. 함수는 색인에
+        강한 참조를 남기지 않아야 한다 — 남기면 다운로드가 끝나도 색인이 풀리지 않는다.
+        """
+        self._index_watcher = watcher
 
     # ============ 시계 · 저속 판정 도우미 (#347) ============
 
