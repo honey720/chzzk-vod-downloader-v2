@@ -34,6 +34,7 @@ from fractions import Fraction
 from itertools import accumulate, chain, compress, islice, repeat
 from operator import add, le, mul, sub, truediv
 
+from core.engine.session import ResponseRelay
 from core.engine.transport import get_thread_session
 from core.media.mp4_index import (
     Mp4Head,
@@ -257,6 +258,10 @@ def _read_pieces(read: Callable[[int, int], bytes], offset: int, size: int) -> b
     조각이 하나뿐이면 부른 스레드에서 한 번 읽는다 — 나누지 않을 때와 요청이 같다. 조각을 읽는
     스레드에는 부른 스레드의 그만두기 값을 건다(``current_should_stop``).
 
+    조각 요청의 응답은 조각을 다 거둔 뒤 부른 스레드의 세션 응답 hook으로 넘긴다
+    (``ResponseRelay``) — 부른 스레드의 요청만 세는 hook(구간 입력의 조회 시간 재기)이 조각
+    요청도 센다 (#822). 부른 스레드에 hook이 없으면 아무것도 모으지 않는다.
+
     조각 하나가 실패하면 나머지 조각을 그만두게 하고, 먼저 끝난 실패를 그대로 올린다 — 한 번에
     읽다 실패한 것과 같은 예외다. 조각이 요청보다 짧게 오면(파일 끝) 그 조각까지만 잇는다 — 부른
     쪽은 한 번에 읽다 짧게 받은 것과 같이 본다.
@@ -268,6 +273,7 @@ def _read_pieces(read: Callable[[int, int], bytes], offset: int, size: int) -> b
     if len(pieces) <= 1:
         return read(offset, size)
     outer_stop = current_should_stop()
+    relay = ResponseRelay.for_current_thread()
     failed = threading.Event()
 
     def should_stop() -> bool:
@@ -276,21 +282,28 @@ def _read_pieces(read: Callable[[int, int], bytes], offset: int, size: int) -> b
     def read_piece(piece_offset: int, piece_size: int) -> bytes:
         with stoppable(should_stop):
             check_stop()
-            return read(piece_offset, piece_size)
+            if relay is None:
+                return read(piece_offset, piece_size)
+            with relay.collecting():
+                return read(piece_offset, piece_size)
 
     failure: BaseException | None = None
     workers = min(_MOOV_PIECE_WORKERS, len(pieces))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mp4-moov") as pool:
-        futures = [pool.submit(read_piece, *piece) for piece in pieces]
-        for future in as_completed(futures):
-            if future.cancelled():
-                continue  # 실패 뒤 시작하기 전에 거둔 조각
-            error = future.exception()
-            if error is not None and failure is None:
-                failure = error  # 그 뒤의 실패는 이것 때문에 그만둔 조각이다
-                failed.set()
-                for waiting in futures:
-                    waiting.cancel()
+    try:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mp4-moov") as pool:
+            futures = [pool.submit(read_piece, *piece) for piece in pieces]
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue  # 실패 뒤 시작하기 전에 거둔 조각
+                error = future.exception()
+                if error is not None and failure is None:
+                    failure = error  # 그 뒤의 실패는 이것 때문에 그만둔 조각이다
+                    failed.set()
+                    for waiting in futures:
+                        waiting.cancel()
+    finally:
+        if relay is not None:
+            relay.relay()  # 풀을 닫은 뒤 — 조각 스레드가 모두 끝나 더 모이지 않는다
     if failure is not None:
         raise failure
     joined = bytearray()

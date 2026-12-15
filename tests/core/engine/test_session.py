@@ -86,3 +86,96 @@ def test_content_network_reexports_core_session() -> None:
     # 쓰는 쪽(app/widgets/widget.py)이 core.engine.session에서 직접 가져온다
     assert not hasattr(network, "get_thread_session")
     assert not hasattr(network, "_make_session")
+
+
+# ================================================================ 응답 중계 (#822)
+
+
+def test_relay_is_none_when_the_calling_thread_has_no_response_hook() -> None:
+    """부른 스레드의 세션에 응답 hook이 없으면 for_current_thread가 None이어야 한다.
+
+    새 스레드(세션 없음) · 세션은 있고 hook 없음
+    -> 둘 다 None
+    """
+    got: list[object] = []
+
+    def check() -> None:
+        got.append(session.ResponseRelay.for_current_thread())
+        session.get_thread_session()
+        got.append(session.ResponseRelay.for_current_thread())
+
+    worker = threading.Thread(target=check)
+    worker.start()
+    worker.join(5)
+
+    assert got == [None, None]
+
+
+def test_relay_hands_worker_responses_to_the_calling_thread_hooks() -> None:
+    """맡은 스레드가 모은 응답은 relay를 부른 스레드에서 그 스레드의 세션 hook으로 넘어가야 한다.
+
+    부른 스레드 세션에 hook 하나, 맡은 스레드 둘이 차례로 응답 "a" · "b"를 hook으로 흘림
+    -> relay 전에는 hook 호출 0번, relay 뒤 ["a", "b"]가 부른 스레드에서 불린다
+    -> 맡은 스레드 세션에 단 hook은 collecting을 나간 뒤 남지 않는다 · relay를 다시 부르면 더 넘기지 않는다
+    """
+    seen: list[tuple[object, int]] = []
+
+    def hook(response: object, *args: object, **kwargs: object) -> None:
+        seen.append((response, threading.get_ident()))
+
+    caller_hooks = session.get_thread_session().hooks["response"]
+    caller_hooks.append(hook)
+    try:
+        relay = session.ResponseRelay.for_current_thread()
+        assert relay is not None
+        left: list[list] = []
+
+        def work(response: str) -> None:
+            with relay.collecting():
+                for each in list(session.get_thread_session().hooks["response"]):
+                    each(response)
+            left.append(list(session.get_thread_session().hooks["response"]))
+
+        for response in ("a", "b"):
+            worker = threading.Thread(target=work, args=(response,))
+            worker.start()
+            worker.join(5)
+
+        assert seen == []
+        relay.relay()
+        relay.relay()
+    finally:
+        caller_hooks.remove(hook)
+
+    assert seen == [("a", threading.get_ident()), ("b", threading.get_ident())]
+    assert left == [[], []]
+
+
+def test_two_relays_do_not_share_collected_responses() -> None:
+    """중계 둘은 각자 모은 응답만 넘겨야 한다.
+
+    중계 A가 "a"를, 중계 B가 "b"를 모은 뒤 A만 relay
+    -> hook에 ["a"]만 넘어온다
+    """
+    seen: list[object] = []
+    caller_hooks = session.get_thread_session().hooks["response"]
+    caller_hooks.append(lambda response, *args, **kwargs: seen.append(response))
+    try:
+        first = session.ResponseRelay.for_current_thread()
+        second = session.ResponseRelay.for_current_thread()
+        assert first is not None and second is not None
+
+        def work(relay: session.ResponseRelay, response: str) -> None:
+            with relay.collecting():
+                for each in list(session.get_thread_session().hooks["response"]):
+                    each(response)
+
+        for relay, response in ((first, "a"), (second, "b")):
+            worker = threading.Thread(target=work, args=(relay, response))
+            worker.start()
+            worker.join(5)
+        first.relay()
+    finally:
+        caller_hooks.pop()
+
+    assert seen == ["a"]

@@ -6,6 +6,8 @@
 
 import logging
 import re
+import struct
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from fractions import Fraction
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ import threading
 import app.section_input.probe_timing as probe_timing
 import app.section_input.basis as section_basis
 import core.engine.session as session_module
+import core.media.mp4 as mp4_module
 from app.section_input.probe_timing import LOG_PREFIX, ProbeTiming
 from app.section_input.basis import SectionBasis, probe_fmp4, probe_mp4, probe_ts
 from core.media.mp4_index import Mp4Summary
@@ -380,3 +383,159 @@ def test_two_lookups_running_at_once_do_not_mix_their_counts(caplog, monkeypatch
     assert "요청 3건" in lines[1] and "응답이 말한 크기 600바이트" in lines[1]
     assert len(sessions) == 2, "전제: 두 조회가 서로 다른 스레드에서 돌아야 한다"
     assert all(session.hooks["response"] == [] for session in sessions.values())
+
+
+# ================================================================ moov 조각 요청 (#822)
+
+# 첫 읽기 크기(바이트) — core.media.mp4의 첫 범위 요청 bytes=0-1048575
+FIRST_READ_BYTES = 1024 * 1024
+
+# moov 조각 하나의 크기(바이트) — core.media.mp4가 나머지를 나누는 단위
+PIECE_BYTES = 8 * 1024 * 1024
+
+# 조각 응답마다 hook에 알리는 걸린 시간(ms) — 첫 요청과 구별되는 값
+PIECE_MS = 7.0
+
+# 첫 요청이 hook에 알리는 걸린 시간(ms)
+FIRST_MS = 3.0
+
+
+def _mp4_file(moov_bytes: int) -> bytes:
+    """ftyp(32B) · moov · mdat(16B) 세 상자로 된 파일 바이트 — moov 본문은 0이다."""
+    ftyp = struct.pack(">I4s", 32, b"ftyp") + bytes(24)
+    moov = struct.pack(">I4s", moov_bytes, b"moov") + bytes(moov_bytes - 8)
+    mdat = struct.pack(">I4s", 16, b"mdat") + bytes(8)
+    return ftyp + moov + mdat
+
+
+class _RangeReply:
+    """범위 응답 대역 — 본문을 나눠 주고, 응답 hook이 읽는 칸(상태 · 머리 · 걸린 시간)을 가진다."""
+
+    def __init__(self, body: bytes, first: int, total: int, ms: float) -> None:
+        self.status_code = 206
+        self.headers = {
+            "Content-Range": f"bytes {first}-{first + len(body) - 1}/{total}",
+            "Content-Length": str(len(body)),
+        }
+        self.elapsed = timedelta(milliseconds=ms)
+        self._body = body
+
+    def __enter__(self) -> "_RangeReply":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+        for start in range(0, len(self._body), chunk_size):
+            yield self._body[start : start + chunk_size]
+
+
+class _RangeTransport:
+    """주소마다 파일 바이트로 범위 요청에 답하는 전송 대역 — 여러 스레드가 함께 부른다.
+
+    답하기 전에 그 스레드의 requests 세션에 단 응답 hook을 부른다 — pycurl 전송
+    (``core.engine.transport``)이 응답 머리를 받은 자리에서 하는 것과 같다.
+
+    Args:
+        files: 주소 → 파일 바이트
+        around_piece_hooks: 조각 요청(첫 요청 밖)이 hook을 부르기 전 · 뒤에 하나씩 부른다(순서 제어)
+    """
+
+    def __init__(
+        self,
+        files: dict[str, bytes],
+        around_piece_hooks: tuple[Callable[[], object], Callable[[], object]] | None = None,
+    ) -> None:
+        self.files = files
+        self.around_piece_hooks = around_piece_hooks
+
+    def get(self, url: str, **kwargs: object) -> _RangeReply:
+        headers = kwargs["headers"]
+        assert isinstance(headers, dict)
+        first, last = (int(x) for x in headers["Range"].removeprefix("bytes=").split("-"))
+        data = self.files[url]
+        reply = _RangeReply(
+            data[first : last + 1], first, len(data), FIRST_MS if first == 0 else PIECE_MS
+        )
+        piece = first != 0
+        if piece and self.around_piece_hooks is not None:
+            self.around_piece_hooks[0]()
+        session = session_module.existing_thread_session()
+        for hook in list(session.hooks["response"]) if session is not None else []:
+            hook(reply)
+        if piece and self.around_piece_hooks is not None:
+            self.around_piece_hooks[1]()
+        return reply
+
+
+def _expected(moov_bytes: int) -> tuple[int, int]:
+    """그 moov를 받는 요청 수와 응답 크기 합 — 첫 요청 1건 + 나머지를 8MiB로 나눈 조각 수."""
+    rest = 32 + moov_bytes - FIRST_READ_BYTES
+    return 1 + -(-rest // PIECE_BYTES), FIRST_READ_BYTES + rest
+
+
+def test_mp4_lookup_counts_the_first_read_and_every_moov_piece(caplog, monkeypatch) -> None:
+    """긴 moov의 mp4 조회는 첫 요청과 조각 요청 전부를 요청 수 · 응답 크기 · 요청마다 시간에 세야 한다.
+
+    moov 37,579,437바이트(첫 요청 1,048,576B + 조각 5건: 8MiB × 4 · 2,976,461B), 첫 요청 3ms · 조각 7ms
+    -> "요청 6건", "응답이 말한 크기 37,579,469바이트", "moov 받기 …(요청 6건: 3ms/1,048,576B, …)",
+       "7ms/8,388,608B" 4번 · "7ms/2,976,461B" 1번
+    """
+    moov_bytes = 37_579_437  # 11.5시간 1080p 원본의 moov 크기 — #820
+    requests_count, size = _expected(moov_bytes)
+    assert (requests_count, size) == (6, 37_579_469), "전제: 첫 요청 1건 + 조각 5건"
+    transport = _RangeTransport({URL: _mp4_file(moov_bytes)})
+    summary = Mp4Summary(fps=Fraction(60), duration=1.0, frames=1)
+    monkeypatch.setattr(mp4_module, "get_thread_session", lambda: transport)
+    monkeypatch.setattr(section_basis, "summarize_mp4", lambda raw: summary)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        probe_mp4(URL)
+
+    lines = _lines(caplog)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert "요청 6건" in line, line
+    assert "응답이 말한 크기 37,579,469바이트" in line, line
+    assert "moov 받기" in line and "(요청 6건: 3ms/1,048,576B, " in line, line
+    assert line.count("7ms/8,388,608B") == 4, line
+    assert line.count("7ms/2,976,461B") == 1, line
+
+
+def test_two_mp4_lookups_at_once_keep_their_moov_pieces_apart(caplog, monkeypatch) -> None:
+    """mp4 조회 둘이 동시에 조각을 받아도 각 줄은 자기 조회의 요청만 세야 한다.
+
+    조회 A: moov 10MiB(첫 요청 + 조각 2건), 조회 B: moov 20MiB(첫 요청 + 조각 3건).
+    조각 5건이 모두 hook을 부르기 전에 모이고, 모두 hook을 부른 뒤에야 답한다
+    -> 로그 줄 둘: "요청 3건 · 응답이 말한 크기 10,485,792바이트" ·
+       "요청 4건 · 응답이 말한 크기 20,971,552바이트"
+    """
+    sizes = {"a": 10 * 1024 * 1024, "b": 20 * 1024 * 1024}
+    expected = {name: _expected(moov_bytes) for name, moov_bytes in sizes.items()}
+    assert expected == {"a": (3, 10_485_792), "b": (4, 20_971_552)}, "전제: 조각 2건 · 3건"
+    pieces = sum(count - 1 for count, _ in expected.values())
+    before_hooks = threading.Barrier(pieces, timeout=10)  # 두 조회의 조각이 다 같이 떠 있다
+    after_hooks = threading.Barrier(pieces, timeout=10)  # 어느 조회도 모든 hook 전에 끝나지 않는다
+    transport = _RangeTransport(
+        {name: _mp4_file(moov_bytes) for name, moov_bytes in sizes.items()},
+        around_piece_hooks=(before_hooks.wait, after_hooks.wait),
+    )
+    summary = Mp4Summary(fps=Fraction(60), duration=1.0, frames=1)
+    monkeypatch.setattr(mp4_module, "get_thread_session", lambda: transport)
+    monkeypatch.setattr(section_basis, "summarize_mp4", lambda raw: summary)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        workers = [threading.Thread(target=probe_mp4, args=(name,)) for name in sizes]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(20)
+
+    lines = sorted(_lines(caplog), key=lambda line: "요청 4건" in line)
+    assert len(lines) == 2, lines
+    assert "요청 3건 · 응답이 말한 크기 10,485,792바이트" in lines[0], lines[0]
+    assert "요청 4건 · 응답이 말한 크기 20,971,552바이트" in lines[1], lines[1]
