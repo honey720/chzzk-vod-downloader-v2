@@ -24,9 +24,11 @@ import re
 from bisect import bisect_left, bisect_right
 import struct
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import accumulate, chain, compress, islice, repeat
@@ -41,7 +43,7 @@ from core.media.mp4_index import (
     Mp4Track,
     PendingMp4Head,
 )
-from core.utils.stop import check_stop, stoppable
+from core.utils.stop import check_stop, current_should_stop, stoppable
 from core.media.sample_column import (
     CHUNK_ITEMS,
     array_in_chunks,
@@ -74,6 +76,13 @@ _FIRST_READ_BYTES = 1024 * 1024
 # 상자 머리만 읽을 때의 요청 크기(바이트) — 머리는 최대 16바이트지만 moov가 바로
 # 뒤따르는 작은 상자(free 등)까지 한 번에 지나가도록 넉넉히 읽는다
 _HEADER_READ_BYTES = 64 * 1024
+
+# 첫 읽기 뒤 남은 moov를 나눠 받는 조각 하나의 크기(바이트) — CDN은 큰 순차 범위를 느리게 준다
+# (#140: 단일 연결 64MB 순차 1.8MB/s · 8병렬 × 8MB 합계 83.5MB/s) (#820)
+_MOOV_PIECE_BYTES = 8 * 1024 * 1024
+
+# 남은 moov 조각을 동시에 받는 최대 요청 수 — #140에서 잰 8병렬 (#820)
+_MOOV_PIECE_WORKERS = 8
 
 # moov로 받아들이는 최대 크기(바이트). 손상된 크기 칸을 믿고 파일을 통째로 받는 것을 막는다
 _MAX_MOOV_BYTES = 256 * 1024 * 1024
@@ -198,11 +207,17 @@ def read_mp4_head(read: Callable[[int, int], bytes]) -> Mp4Head:
     return index_mp4(read_mp4_raw(read))
 
 
-def read_mp4_raw(read: Callable[[int, int], bytes]) -> Mp4Raw:
+def read_mp4_raw(read: Callable[[int, int], bytes], *, concurrent: bool = False) -> Mp4Raw:
     """읽기 함수로 파일에서 moov를 찾아 그 바이트를 돌려준다 — 해석하지 않는다 (#309).
 
     읽는 순서는 ``read_mp4_index``와 같다. 받은 것을 ``summarize_mp4``(프레임률 · 길이만) ·
     ``index_mp4``(색인)에 넘겨 쓴다.
+
+    Args:
+        concurrent: 참이면 첫 읽기 뒤 남은 moov가 조각(``_MOOV_PIECE_BYTES``) 하나보다 클 때
+            조각으로 나눠 여러 스레드에서 동시에 읽는다 (#820). ``read``가 여러 스레드에서 함께
+            불려도 되는 경우에만 켠다 — 파일 핸들 하나를 옮겨 가며 읽는 함수는 안 된다.
+            받는 바이트는 거짓일 때와 같다
 
     Raises:
         Mp4Error: moov가 없거나 잘린 경우
@@ -221,7 +236,8 @@ def read_mp4_raw(read: Callable[[int, int], bytes]) -> Mp4Raw:
             start = moov_offset - offset
             moov = data[start : start + moov_size]
             if len(moov) < moov_size:
-                moov += read(moov_offset + len(moov), moov_size - len(moov))
+                rest = (moov_offset + len(moov), moov_size - len(moov))
+                moov += _read_pieces(read, *rest) if concurrent else read(*rest)
             if len(moov) < moov_size:
                 raise Mp4Error(MP4_INVALID, "moov가 파일 끝에서 잘렸다")
             return Mp4Raw(
@@ -233,6 +249,57 @@ def read_mp4_raw(read: Callable[[int, int], bytes]) -> Mp4Raw:
             break
         offset, request = scan.next_offset, _HEADER_READ_BYTES
     raise Mp4Error(MP4_MOOV_NOT_FOUND)
+
+
+def _read_pieces(read: Callable[[int, int], bytes], offset: int, size: int) -> bytes:
+    """파일의 offset부터 size바이트를 조각으로 나눠 동시에 읽고 요청한 차례대로 잇는다 (#820).
+
+    조각이 하나뿐이면 부른 스레드에서 한 번 읽는다 — 나누지 않을 때와 요청이 같다. 조각을 읽는
+    스레드에는 부른 스레드의 그만두기 값을 건다(``current_should_stop``).
+
+    조각 하나가 실패하면 나머지 조각을 그만두게 하고, 먼저 끝난 실패를 그대로 올린다 — 한 번에
+    읽다 실패한 것과 같은 예외다. 조각이 요청보다 짧게 오면(파일 끝) 그 조각까지만 잇는다 — 부른
+    쪽은 한 번에 읽다 짧게 받은 것과 같이 본다.
+    """
+    pieces = [
+        (offset + start, min(_MOOV_PIECE_BYTES, size - start))
+        for start in range(0, size, _MOOV_PIECE_BYTES)
+    ]
+    if len(pieces) <= 1:
+        return read(offset, size)
+    outer_stop = current_should_stop()
+    failed = threading.Event()
+
+    def should_stop() -> bool:
+        return failed.is_set() or (outer_stop is not None and bool(outer_stop()))
+
+    def read_piece(piece_offset: int, piece_size: int) -> bytes:
+        with stoppable(should_stop):
+            check_stop()
+            return read(piece_offset, piece_size)
+
+    failure: BaseException | None = None
+    workers = min(_MOOV_PIECE_WORKERS, len(pieces))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mp4-moov") as pool:
+        futures = [pool.submit(read_piece, *piece) for piece in pieces]
+        for future in as_completed(futures):
+            if future.cancelled():
+                continue  # 실패 뒤 시작하기 전에 거둔 조각
+            error = future.exception()
+            if error is not None and failure is None:
+                failure = error  # 그 뒤의 실패는 이것 때문에 그만둔 조각이다
+                failed.set()
+                for waiting in futures:
+                    waiting.cancel()
+    if failure is not None:
+        raise failure
+    joined = bytearray()
+    for (_, piece_size), future in zip(pieces, futures):
+        data = future.result()
+        joined += data
+        if len(data) < piece_size:
+            break
+    return bytes(joined)
 
 
 def index_mp4(raw: Mp4Raw, should_stop: Callable[[], bool] | None = None) -> Mp4Head:
@@ -283,6 +350,9 @@ def fetch_mp4_index(url: str) -> Mp4Index:
       끝나는 경우에만 파일의 마지막 바이트여도 된다
     - 본문은 나눠 읽고, ``Content-Range``가 말한 길이를 넘으면 그 자리에서 거부한다
 
+    첫 읽기 뒤 남은 moov가 조각 하나(``_MOOV_PIECE_BYTES``)보다 크면 조각으로 나눠 동시에
+    받는다 (#820). 조각마다 위 검사를 똑같이 한다.
+
     Raises:
         Mp4Error: 범위 요청 미지원, 요청과 다른 범위·길이의 응답, moov 없음, 조각난 mp4,
             손상된 색인
@@ -329,7 +399,7 @@ def fetch_mp4_head(url: str) -> Mp4Head:
         Mp4Error: ``fetch_mp4_index``와 같다
         requests.RequestException: 연결 실패·타임아웃·HTTP 오류 상태
     """
-    return read_mp4_head(_range_reader(url))
+    return index_mp4(read_mp4_raw(_range_reader(url), concurrent=True))
 
 
 def fetch_mp4_raw(url: str) -> Mp4Raw:
@@ -341,7 +411,7 @@ def fetch_mp4_raw(url: str) -> Mp4Raw:
         Mp4Error: 범위 요청 미지원, 요청과 다른 범위·길이의 응답, moov 없음
         requests.RequestException: 연결 실패·타임아웃·HTTP 오류 상태
     """
-    return read_mp4_raw(_range_reader(url))
+    return read_mp4_raw(_range_reader(url), concurrent=True)
 
 
 def _granted_length(content_range: str | None, first: int, last: int) -> int:
