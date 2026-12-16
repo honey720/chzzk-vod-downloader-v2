@@ -40,11 +40,17 @@ LOG_INFO = {"app_version": "0.0.0-test", "title": "제목", "output_path": "'a.m
 class _Logger:
     """다운로드 로거 대역 — 부른 메서드와 인자를 차례대로 적는다."""
 
-    def __init__(self) -> None:
+    def __init__(self, fail_on: frozenset[str] = frozenset()) -> None:
         self.calls: list[tuple] = []
+        self.fail_on = fail_on  # 적은 뒤 OSError를 낼 메서드 이름
+
+    def _fail_if(self, name: str) -> None:
+        if name in self.fail_on:
+            raise OSError(f"{name} 실패")
 
     def log_start_info(self, info: dict[str, str]) -> None:
         self.calls.append(("log_start_info", list(info.items())))
+        self._fail_if("log_start_info")
 
     def log_section_paths_changed(
         self, candidates: tuple[str, ...], reserved: tuple[str, ...]
@@ -56,6 +62,7 @@ class _Logger:
 
     def save_and_close(self) -> None:
         self.calls.append(("save_and_close",))
+        self._fail_if("save_and_close")
 
 
 class _Handle:
@@ -117,6 +124,7 @@ class _Host:
         self.lines = _Lines()
         self.commands: queue.Queue[str | None] = queue.Queue()
         self.loggers: list[_Logger] = []
+        self.logger_fail_on: frozenset[str] = frozenset()  # 만들 로거가 실패할 메서드
         if with_factory:
             host_args["logger_factory"] = self.make_logger
         self.engine_host = EngineHost(
@@ -129,7 +137,7 @@ class _Host:
 
     def make_logger(self) -> _Logger:
         """로거 공장 — 만든 로거를 적어 둔다."""
-        made = _Logger()
+        made = _Logger(self.logger_fail_on)
         self.loggers.append(made)
         return made
 
@@ -321,6 +329,52 @@ def test_host_closes_the_logger_when_the_service_refuses_the_job(made: _Host) ->
     assert any(isinstance(notice, FailedNotice) for notice in notices)
 
 
+def _submit_command(log_info: dict[str, str]) -> str:
+    return encode(
+        SubmitCommand(
+            job=JOB,
+            attempt=1,
+            content=spec_of(_data().content),
+            resume=None,
+            moov=None,
+            log_info=log_info,
+        )
+    )
+
+
+def test_host_closes_the_logger_when_the_start_block_fails(made: _Host) -> None:
+    """시작 블록을 적다가 로거가 실패하면 호스트가 그 로거를 닫고 서비스에 넘기지 않은 채 실패 · ended를 보내야 한다.
+
+    로거 log_start_info가 OSError
+    -> 로거 호출 == [log_start_info, save_and_close], 서비스 submit 안 불림, 통지에 failed · ended
+    """
+    made.logger_fail_on = frozenset({"log_start_info"})
+    made.commands.put(_submit_command(LOG_INFO))
+    notices = made.lines.wait_for(_ended)
+
+    assert made.loggers[0].calls == [
+        ("log_start_info", list(LOG_INFO.items())),
+        ("save_and_close",),
+    ]
+    assert not made.service.submitted.is_set()
+    assert any(isinstance(notice, FailedNotice) for notice in notices)
+
+
+def test_host_ends_the_job_even_when_closing_the_logger_fails(made: _Host) -> None:
+    """서비스가 제출을 받지 않고 로거 닫기도 실패하면 호스트가 그래도 실패 · ended를 보내야 한다.
+
+    서비스 submit이 ValueError, 로거 save_and_close가 OSError
+    -> 통지에 failed · ended(how="failed")
+    """
+    made.logger_fail_on = frozenset({"save_and_close"})
+    made.service.fail_submit = ValueError("지원하지 않는 컨텐츠")
+    made.commands.put(_submit_command(LOG_INFO))
+    notices = made.lines.wait_for(_ended)
+
+    assert any(isinstance(notice, FailedNotice) for notice in notices)
+    assert notices[-1].how == "failed"
+
+
 def test_host_sends_heartbeats_with_the_resident_bytes() -> None:
     """heartbeat 간격을 준 호스트는 제출 없이도 그 간격마다 상주 메모리를 실은 heartbeat를 보내야 한다.
 
@@ -363,8 +417,10 @@ def test_host_stops_heartbeats_after_the_end_command() -> None:
     -> 쓰기 큐가 비어 있다(쓰기 스레드가 끝난 뒤 넣은 줄 0개)
     """
     host = _Host(heartbeat_seconds=0.02, resident_bytes=lambda: 1)
-    host.lines.wait_for(lambda found: any(isinstance(n, HeartbeatNotice) for n in found))
-    host.close()
+    try:
+        host.lines.wait_for(lambda found: any(isinstance(n, HeartbeatNotice) for n in found))
+    finally:
+        host.close()
     time.sleep(0.1)  # heartbeat 간격의 다섯 배
 
     assert host.engine_host._out.empty()

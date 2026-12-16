@@ -439,7 +439,7 @@ class EngineHost:
             # 로거를 받지 못했으니 여기서 닫는다
             logger.exception("다운로드를 제출하지 못했다")
             if job.task_logger is not None:
-                job.task_logger.save_and_close()
+                _close_log(job.task_logger)
             self._emit(
                 job,
                 self._failed_notice(key, failure_message_key(e), data.counters(), None),
@@ -466,9 +466,14 @@ class EngineHost:
         if self._logger_factory is None:
             return None
         task_logger = self._logger_factory()
-        task_logger.log_start_info(dict(command.log_info))
-        if reserved and reserved != candidates:
-            task_logger.log_section_paths_changed(candidates, reserved)
+        try:
+            task_logger.log_start_info(dict(command.log_info))
+            if reserved and reserved != candidates:
+                task_logger.log_section_paths_changed(candidates, reserved)
+        except Exception:
+            # 서비스에 넘기기 전이라 서비스가 닫지 않는다 — 파일 핸들러가 열린 채 남지 않게 닫는다
+            _close_log(task_logger)
+            raise
         return task_logger
 
     def _fail(
@@ -609,6 +614,14 @@ class EngineHost:
 
 # 전이한 상태 명령 → 다운로드 로그에 남기는 줄 (#78). 예전에는 앱 쪽 어댑터(DownloadTask)가 적었다
 _TRANSITION_LINES = {"pause": "Download paused", "resume": "Download resumed"}
+
+
+def _close_log(task_logger: TaskLogger) -> None:
+    """서비스에 넘기지 못한 로거를 닫는다. 닫지 못해도 실패 · ended 통지는 이어 보낸다 (#825)."""
+    try:
+        task_logger.save_and_close()
+    except Exception:
+        logger.exception("다운로드 로그를 닫지 못했다")
 
 
 def _reserve(paths: tuple[str, ...], resume: ResumeRecord | None) -> tuple[str, ...]:
