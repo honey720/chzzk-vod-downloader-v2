@@ -365,6 +365,9 @@ class EngineHost:
                 self._dispatch(command)
             except Exception:
                 logger.exception("명령을 처리하지 못했다: %s", type(command).__name__)
+        # 끝 명령 뒤에는 heartbeat를 보내지 않는다 — 도는 시도가 끝나기를 기다리는 동안에도 (#825)
+        with self._beat_lock:
+            self._closing.set()
         with self._jobs_lock:
             running = list(self._jobs.values())
         for job in running:
@@ -376,8 +379,6 @@ class EngineHost:
             left = list(self._jobs)
         if not settled:
             logger.warning("끝 명령 뒤 ended를 보내지 않은 시도를 두고 쓰기를 끝낸다: %s", left)
-        with self._beat_lock:
-            self._closing.set()
         self._out.put(None)
 
     def _dispatch(self, command) -> None:

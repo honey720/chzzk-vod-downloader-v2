@@ -72,13 +72,18 @@ class _Handle:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object()
         self.refuse = False  # True면 상태 명령이 허용되지 않는 전이다
+        self.stopped = threading.Event()  # stop을 불렀다
 
     def _move(self) -> bool:
         if self.refuse:
             raise InvalidStateTransitionError("허용되지 않는 전이")
         return True
 
-    pause = resume = stop = _move
+    pause = resume = _move
+
+    def stop(self) -> bool:
+        self.stopped.set()
+        return self._move()
 
 
 class _Service:
@@ -430,7 +435,7 @@ def test_host_stops_heartbeats_when_writing_fails() -> None:
     """통지 줄 쓰기가 실패하면 호스트가 그 뒤 heartbeat를 쓰기 큐에 넣지 않아야 한다.
 
     heartbeat_seconds=0.02, 쓰기 함수가 늘 OSError → 첫 heartbeat 쓰기 실패 → 0.1초 기다림
-    -> 쓰기 스레드 끝, 쓰기 큐가 비어 있다
+    -> 쓰기 스레드 끝, 그 뒤 0.1초 동안 쓰기 큐의 줄 수가 늘지 않는다
     """
     tried = threading.Event()
 
@@ -450,10 +455,31 @@ def test_host_stops_heartbeats_when_writing_fails() -> None:
     try:
         assert tried.wait(WAIT)
         assert engine_host.join(WAIT)
+        time.sleep(0.05)  # 쓰기 스레드가 그만둔 뒤 heartbeat 스레드가 멈출 틈
+        queued = engine_host._out.qsize()
         time.sleep(0.1)  # heartbeat 간격의 다섯 배
-        assert engine_host._out.empty()
+        assert engine_host._out.qsize() == queued
     finally:
         commands.put(None)
+
+
+def test_host_stops_heartbeats_while_waiting_for_jobs_after_the_end_command() -> None:
+    """끝 명령을 받은 호스트는 도는 시도가 끝나기를 기다리는 동안에도 heartbeat를 보내지 않아야 한다.
+
+    heartbeat_seconds=0.02, 끝나지 않는 시도 하나 → 명령 끝 → 호스트가 그 시도를 중지(ended 대기 중)
+    -> 중지한 때의 heartbeat 통지 수 == 0.1초 뒤 heartbeat 통지 수
+    """
+    host = _Host(heartbeat_seconds=0.02, resident_bytes=lambda: 1)
+    try:
+        host.submit(_data(), LOG_INFO)
+        host.commands.put(None)
+        assert host.service.handle.stopped.wait(WAIT)
+        time.sleep(0.02)  # 끝 표시 전에 깨어 있던 heartbeat 하나가 쓰일 틈
+        beats = sum(isinstance(n, HeartbeatNotice) for n in host.lines.notices)
+        time.sleep(0.1)  # heartbeat 간격의 다섯 배
+        assert sum(isinstance(n, HeartbeatNotice) for n in host.lines.notices) == beats
+    finally:
+        host.close()
 
 
 def test_host_without_an_interval_sends_no_heartbeat() -> None:
