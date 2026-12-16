@@ -11,9 +11,12 @@ import os
 import re
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Never
 
 import pytest
+from PySide6.QtWidgets import QApplication
+from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
 import app.theme as theme
@@ -40,7 +43,7 @@ LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - (\w+) - \[[^\]]*\] -
 
 
 @pytest.fixture(autouse=True)
-def _environment(qapp, monkeypatch) -> None:
+def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
     """실제 QSS · 위젯의 네트워크 조회 차단 · 앱 버전 · standalone 판정 고정."""
     theme.set_color_scheme("dark")
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
@@ -78,12 +81,12 @@ class _Service:
         self.closed: set[int] = set()  # 이미 끝낸 제출의 차례
         self._lock = threading.Lock()
 
-    def submit(self, content, **kwargs) -> _Handle:
+    def submit(self, content: object, **kwargs: object) -> _Handle:
         with self._lock:
             self.submissions.append((content, kwargs))
         return _Handle()
 
-    def abandon(self, handle) -> bool:
+    def abandon(self, handle: object) -> bool:
         return False
 
     def end(self, number: int) -> None:
@@ -102,7 +105,7 @@ class _Service:
 class _Cards:
     """카드 목록 · 기본 엔진 대리를 쓰는 다운로드 뷰모델 · 호스트 아래 서비스 대역."""
 
-    def __init__(self, qapp, folder, monkeypatch) -> None:
+    def __init__(self, qapp: QApplication, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.qapp = qapp
         self.folder = folder
         self.service = _Service()
@@ -139,7 +142,7 @@ class _Cards:
         item.total_size = "595.34 MB"
         return item
 
-    def submitted(self, qtbot, count: int) -> tuple[object, dict]:
+    def submitted(self, qtbot: QtBot, count: int) -> tuple[object, dict]:
         """count번째 제출이 서비스 대역에 오기를 기다린다."""
         qtbot.waitUntil(lambda: len(self.service.submissions) >= count, timeout=WAIT_MS)
         return self.service.submissions[count - 1]
@@ -152,7 +155,7 @@ class _Cards:
 
 
 @pytest.fixture
-def cards(qapp, tmp_path, monkeypatch) -> Iterator[_Cards]:
+def cards(qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Cards]:
     made = _Cards(qapp, tmp_path, monkeypatch)
     yield made
     made.close()
@@ -191,7 +194,7 @@ def _head(content_type: str) -> list[str]:
 
 
 @pytest.mark.parametrize("content_type", ["video", "m3u8"])
-def test_whole_download_start_block(qtbot, cards, content_type: str) -> None:
+def test_whole_download_start_block(qtbot: QtBot, cards: _Cards, content_type: str) -> None:
     """구간 없는 카드를 받으면 다운로드 로그 시작 블록이 열 줄 꼴 그대로여야 한다.
 
     content_type "video"(mp4) · "m3u8", 제목 "로그 시험" · 1080p · 저장 폴더 tmp
@@ -211,7 +214,7 @@ def test_whole_download_start_block(qtbot, cards, content_type: str) -> None:
     ]
 
 
-def test_section_download_start_block(qtbot, cards) -> None:
+def test_section_download_start_block(qtbot: QtBot, cards: _Cards) -> None:
     """구간 셋인 mp4 카드를 받으면 시작 블록에 output_path_1 ~ 3이 구간 파일 경로로 적혀야 한다.
 
     content_type "video", 구간 셋
@@ -234,7 +237,7 @@ def test_section_download_start_block(qtbot, cards) -> None:
     ]
 
 
-def test_retry_start_block(qtbot, cards) -> None:
+def test_retry_start_block(qtbot: QtBot, cards: _Cards) -> None:
     """둘째 구간만 실패한 카드를 다시 받으면 새 로그 파일의 시작 블록이 첫 실행과 같은 줄이어야 한다.
 
     구간 셋 mp4, 첫째 · 셋째 파일이 디스크에 있는 기록(끝낸 구간 {0, 2})과 함께 실패 → ↻ → 다시 시작
