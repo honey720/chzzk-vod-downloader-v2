@@ -9,13 +9,14 @@ mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadVie
 import os
 import threading
 from collections.abc import Callable, Iterator
+from functools import partial
 
 import pytest
 from PySide6.QtWidgets import QApplication
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.download.engine_client import EngineClient
+from app.download.engine_client import EngineClient, InProcessTransport
 from app.download.logger import DownloadLogger
 from app.viewmodels.content_viewmodel import ContentViewModel
 from app.viewmodels.data import ContentItem
@@ -103,7 +104,9 @@ class _Cards:
         self.manager = ContentViewModel()
         self.view.bind(self.manager)
         self.service = _Service()
-        self.viewmodel = DownloadViewModel(self.manager, service=EngineClient(self.service))
+        self.viewmodel = DownloadViewModel(
+            self.manager, service=EngineClient(partial(InProcessTransport, self.service))
+        )
         self.harness = WindowHarness(self.manager, self.viewmodel)
 
     def add(self, selections=SELECTIONS) -> ContentItem:

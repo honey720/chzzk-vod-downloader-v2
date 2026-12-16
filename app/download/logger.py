@@ -1,6 +1,7 @@
 import itertools
 import os
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Optional
 import config.config as config
@@ -12,6 +13,7 @@ from core.utils.logging_setup import RedactingFormatter
 # 시도마다 다른 로거 이름을 주는 순번 (#410). 이름이 같으면 시도들이 한 로거를 나눠 써, 앞 시도의
 # 엔진이 남기는 줄이 새 시도의 파일에 들어가고 앞 시도가 닫으면 새 시도의 핸들러가 떨어졌다
 _attempts = itertools.count(1)
+_app_logger = logging.getLogger(__name__)  # 다운로드 로그 파일이 아닌 앱 로그
 
 
 class DownloadLogger:
@@ -123,27 +125,16 @@ class DownloadLogger:
                 전체 다운로드다. 구간 다운로드는 output_path에 파일을 만들지 않으므로
                 output_path 대신 이 경로들을 적는다 (#309)
         """
-        # 앱 버전을 시작 정보 블록 첫 줄에 남긴다 (#110 — 제보 분석·버전 간 비교용).
-        # standalone 실행이면 버전 뒤에 ` Portable`을 붙인다 (#752)
-        portable = settings.PORTABLE_LABEL if settings.is_portable() else ""
-        self.info(f"app_version: {config.get_app_version()}{portable}")
-        self.info(f"content_type: {item.content_type}")
-        self.info(f"title: {item.title}")
-        self.info(f"channel_name: {item.channel_name}")
-        self.info(f"created_date: {item.live_open_date}")
-        self.info(f"duration: {item.duration}")
-        # 짧은 변이 같은 항목이 둘인 영상에서 원본을 골랐으면 "720(원본)" — 파일명과 같은
-        # 조건이다(#318). 그 밖은 숫자만이다. 표시가 없는 아이템(스텁 등)도 숫자만
-        self.info(f"resolution: {item.resolution}{getattr(item, 'resolution_tag', '')}")
-        self.info(f"total_size: {item.total_size}")
-        # 경로는 repr로 남긴다 (#148) — U+00A0 같은 공백 유사 문자가 그냥
-        # 찍으면 U+0020과 육안 구분되지 않아 제보 진단이 불가능하다(#144 실측)
-        if section_paths:
-            for number, path in enumerate(section_paths, start=1):
-                self.info(f"output_path_{number}: {path!r}")
-        else:
-            self.info(f"output_path: {item.output_path!r}")
-        self.info(f"download_path: {item.download_path!r}")
+        self.log_start_info(download_info(item, section_paths))
+
+    def log_start_info(self, info: Mapping[str, str]) -> None:
+        """시작 정보 블록을 ``이름: 값`` 한 줄씩 받은 차례대로 로깅합니다 (#825).
+
+        엔진 호스트는 앱이 ``submit.log_info``로 보낸 사전을 이 메서드로 적는다 — 앱이 직접 적을 때와
+        같은 줄이 된다.
+        """
+        for name, value in info.items():
+            self.info(f"{name}: {value}")
 
     def log_download_start(
         self, total_size: int, part_size: int, segments: int, initial_threads: int
@@ -434,3 +425,65 @@ class DownloadLogger:
         self.debug(
             f"Active threads: {active_threads} - Download speed: {download_speed:.2f} MB/s - Avg speed: {avg_speed:.2f} MB/s"
         )
+
+
+def download_info(item: ContentItem, section_paths: tuple[str, ...] = ()) -> dict[str, str]:
+    """다운로드 시작 정보 블록을 이름 → 글 사전으로 만든다 — 적는 차례가 사전의 차례다 (#825).
+
+    앱이 메인 스레드에서 카드 · 설정 · 앱 버전을 읽어 만든다. 엔진에는 ``submit.log_info``로 보내고,
+    엔진이 다운로드 로그 파일을 만들어 적는다(``DownloadLogger.log_start_info``).
+
+    Args:
+        item: 다운로드할 컨텐츠
+        section_paths: 구간 다운로드의 구간 파일 경로(구간 목록 순서). 비어 있으면 전체 다운로드다.
+            구간 다운로드는 output_path에 파일을 만들지 않으므로 output_path 대신 이 경로들을
+            적는다 (#309)
+    """
+    # 앱 버전을 시작 정보 블록 첫 줄에 남긴다 (#110 — 제보 분석·버전 간 비교용).
+    # standalone 실행이면 버전 뒤에 ` Portable`을 붙인다 (#752)
+    portable = settings.PORTABLE_LABEL if settings.is_portable() else ""
+    info = {
+        "app_version": f"{config.get_app_version()}{portable}",
+        "content_type": f"{item.content_type}",
+        "title": f"{item.title}",
+        "channel_name": f"{item.channel_name}",
+        "created_date": f"{item.live_open_date}",
+        "duration": f"{item.duration}",
+        # 짧은 변이 같은 항목이 둘인 영상에서 원본을 골랐으면 "720(원본)" — 파일명과 같은
+        # 조건이다(#318). 그 밖은 숫자만이다. 표시가 없는 아이템(스텁 등)도 숫자만
+        "resolution": f"{item.resolution}{getattr(item, 'resolution_tag', '')}",
+        "total_size": f"{item.total_size}",
+    }
+    # 경로는 repr로 남긴다 (#148) — U+00A0 같은 공백 유사 문자가 그냥
+    # 찍으면 U+0020과 육안 구분되지 않아 제보 진단이 불가능하다(#144 실측)
+    if section_paths:
+        for number, path in enumerate(section_paths, start=1):
+            info[f"output_path_{number}"] = repr(path)
+    else:
+        info["output_path"] = repr(item.output_path)
+    info["download_path"] = repr(item.download_path)
+    return info
+
+
+class StartInfoRecorder:
+    """엔진 대리로 받을 때 ``DownloadTask``에 넣는 앱 쪽 로거 — 파일을 만들지 않는다 (#825).
+
+    다운로드 로그 파일은 엔진이 만든다. 앱은 시작 정보 블록을 사전으로만 만들어(``start_info``)
+    ``submit.log_info``로 보낸다. 앱 쪽 상태 기계(거울)가 전이를 무시한 경고는 엔진에 닿지 않으므로
+    앱 로그에 남긴다.
+    """
+
+    def __init__(self) -> None:
+        self.start_info: dict[str, str] = {}  # 마지막으로 만든 시작 정보 블록
+
+    def log_download_info(self, item: ContentItem, section_paths: tuple[str, ...] = ()) -> None:
+        """시작 정보 블록을 사전으로 만들어 둔다."""
+        self.start_info = download_info(item, section_paths)
+
+    def info(self, message: str) -> None:
+        """앱 로그에 정보 줄을 남긴다."""
+        _app_logger.info(message)
+
+    def warning(self, message: str) -> None:
+        """앱 로그에 경고 줄을 남긴다."""
+        _app_logger.warning(message)

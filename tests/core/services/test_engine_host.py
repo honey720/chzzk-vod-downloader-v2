@@ -407,7 +407,7 @@ def test_abandon_requested_before_the_host_attaches_it_runs_on_attach() -> None:
     handover = InProcessHandover()
     key = (JOB, 1)
     calls: list[int] = []
-    handover.hand(key, task_logger=None)
+    handover.hand(key)
 
     handover.abandon(key)
     handover.set_abandon(key, lambda: calls.append(1))
@@ -432,7 +432,7 @@ def test_host_ends_a_queued_job_whose_abandon_came_before_submit() -> None:
         service, read_command=commands.get, write_line=lines.write, handover=handover
     )
     engine_host.start()
-    handover.hand((JOB, 1), task_logger=None)
+    handover.hand((JOB, 1))
     handover.abandon((JOB, 1))
 
     _submit(service, commands)
@@ -451,7 +451,7 @@ def test_abandon_attached_after_the_job_was_forgotten_never_runs() -> None:
     handover = InProcessHandover()
     key = (JOB, 1)
     calls: list[int] = []
-    handover.hand(key, task_logger=None)
+    handover.hand(key)
     handover.take(key)
     handover.forget(key)
 
@@ -495,7 +495,7 @@ def test_host_ends_once_and_keeps_nothing_when_the_worker_ends_before_abandon_at
         service, read_command=commands.get, write_line=lines.write, handover=handover
     )
     engine_host.start()
-    handover.hand((JOB, 1), task_logger=None)
+    handover.hand((JOB, 1))
     handover.abandon((JOB, 1))
 
     _submit(service, commands)

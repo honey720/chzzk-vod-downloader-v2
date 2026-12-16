@@ -21,8 +21,19 @@
 - 실패해도 엔진의 상태 기계를 실패 상태로 옮기지 않는다. 실행 루프는 대기(WAITING)만 끝내라는
   신호로 본다 — 앱이 ``stop``을 보내 대기로 돌린다(지금 뷰모델과 같은 길)
 
-JSON으로 보낼 수 없는 둘(다운로드 로거 · ``abandon``)은 같은 프로세스 전송에서만
-``InProcessHandover``를 거쳐 옆으로 넘긴다.
+다운로드 로그 (#825):
+
+- 다운로드 로그 파일은 엔진 쪽이 만든다. 호스트는 주입받은 로거 공장으로 시도마다 로거를 만들고,
+  앱이 보낸 시작 정보 블록(``submit.log_info``)을 첫 줄들로 적은 뒤 서비스에 넘긴다. 공장이 없으면
+  로거를 넘기지 않는다(서비스가 무동작 로거를 쓴다)
+- 예약하면서 구간 파일 이름을 바꿨으면 바뀐 이름을 시작 블록 바로 뒤에 한 줄 적는다. 일시정지 ·
+  재개 명령으로 전이했으면 그 줄을 적는다 — 예전에는 앱이 같은 파일에 적었다
+
+heartbeat (#825): 간격을 주면 그 간격마다 ``heartbeat``(프로세스 상주 메모리)를 쓰기 큐에 넣는다.
+받는 일이 없어도 보낸다. 끝 명령 뒤에는 보내지 않는다.
+
+JSON으로 보낼 수 없는 ``abandon``은 같은 프로세스 전송에서만 ``InProcessHandover``를 거쳐 옆으로
+넘긴다.
 
 구간 파일 이름과 moov 파일 (#818):
 
@@ -46,6 +57,7 @@ import os
 import queue
 import threading
 from collections.abc import Callable
+from typing import Protocol
 from dataclasses import dataclass, field
 
 from core.models.content_spec import content_of
@@ -58,6 +70,7 @@ from core.models.engine_wire import (
     EndedNotice,
     FailedNotice,
     FinishedNotice,
+    HeartbeatNotice,
     HelloCommand,
     MergeStartNotice,
     Notice,
@@ -96,13 +109,32 @@ BYTES_PER_MB = 1024 * 1024
 SHUTDOWN_GRACE_SECONDS = 10.0
 
 JobKey = tuple[str, int]  # (job, attempt) — 다운로드 한 건의 한 시도
+# 엔진 프로세스가 heartbeat를 보내는 간격(초). 앱은 10초 동안 받지 못하면 멈춘 것으로 본다(P3b-3)
+HEARTBEAT_SECONDS = 1.0
+
+
+class TaskLogger(Protocol):
+    """호스트가 시도마다 만드는 다운로드 로거의 꼴 — 서비스 · 엔진이 부르는 메서드는 덕 타이핑이다 (#825)."""
+
+    def log_start_info(self, info: dict[str, str]) -> None:
+        """시작 정보 블록을 ``이름: 값`` 한 줄씩 적는다."""
+
+    def log_section_paths_changed(
+        self, candidates: tuple[str, ...], reserved: tuple[str, ...]
+    ) -> None:
+        """예약하면서 바뀐 구간 파일 이름을 한 줄 적는다."""
+
+    def info(self, message: str) -> None:
+        """정보 줄을 적는다."""
+
+    def save_and_close(self) -> None:
+        """파일을 닫는다. 다시 불러도 아무 일도 없다."""
 
 
 @dataclass
 class _Handed:
     """같은 프로세스 전송에서 한 시도에 옆으로 넘긴 것."""
 
-    task_logger: object | None = None  # 앱이 만든 다운로드 로거(DownloadLogger 호환)
     abandon: Callable[[], None] | None = None  # 갇힌 워커의 슬롯을 회수하는 함수 — 호스트가 채운다
     abandon_requested: bool = (
         False  # 회수 함수를 붙이기 전에 회수를 요청받았다 — 붙이는 즉시 회수한다
@@ -110,34 +142,29 @@ class _Handed:
 
 
 class InProcessHandover:
-    """같은 프로세스 전송에서 JSON 밖으로 넘기는 것을 ``(job, attempt)`` 열쇠로 붙여 둔다 (#812).
+    """같은 프로세스 전송에서 JSON 밖으로 넘기는 ``abandon``을 ``(job, attempt)`` 열쇠로 붙여 둔다 (#812).
 
-    **P3b가 걷어 낼 자리다.** 메시지 꼴에는 아직 이 둘을 실을 자리가 없다. moov는 P4(#818)가 moov
-    파일(``submit.moov``)로 바꿔 여기서 뺐다.
+    **P3b-3이 걷어 낼 자리다.** ``abandon``은 파일 I/O에 갇힌 워커의 슬롯을 회수한다(#137). 자식
+    프로세스 전송은 엔진 프로세스를 끝낸다. moov는 P4(#818)가 moov 파일(``submit.moov``)로, 다운로드
+    로거는 P3b-1(#825)이 엔진 쪽 로거 공장 · ``submit.log_info``로 바꿔 여기서 뺐다.
 
-    - 다운로드 로거: 앱이 시작 정보를 적은 같은 로그 파일에 엔진이 이어 쓰게 넘긴다. P3b가 엔진
-      프로세스 쪽 로거(``submit.log_info``)로 바꾼다
-    - ``abandon``: 파일 I/O에 갇힌 워커의 슬롯을 회수한다(#137). P3b는 엔진 프로세스를 끝낸다
-
-    앱 대리가 ``hand``로 붙이고 호스트가 ``take``로 떼어 간다. 자식 프로세스 전송에는 이 객체가 없다.
+    앱 대리가 ``hand``로 자리를 잡고 호스트가 ``take``로 같은 자리를 잡는다. 자식 프로세스 전송에는
+    이 객체가 없다.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: dict[JobKey, _Handed] = {}
 
-    def hand(self, key: JobKey, *, task_logger: object | None) -> None:
-        """제출 명령을 보내기 전에 그 시도에 넘길 것을 붙인다."""
+    def hand(self, key: JobKey) -> None:
+        """제출 명령을 보내기 전에 그 시도의 자리를 잡는다 — 그 뒤의 회수 요청이 사라지지 않게."""
         with self._lock:
-            self._items[key] = _Handed(task_logger)
+            self._items[key] = _Handed()
 
-    def take(self, key: JobKey) -> _Handed:
-        """호스트가 제출 명령을 받을 때 붙은 것을 떼어 간다. 없으면 빈 것이다."""
+    def take(self, key: JobKey) -> None:
+        """호스트가 제출 명령을 받을 때 그 시도의 자리를 잡는다. 앱 대리가 잡아 두었으면 그대로 둔다."""
         with self._lock:
-            handed = self._items.setdefault(key, _Handed())
-            taken = _Handed(handed.task_logger)
-            handed.task_logger = None
-            return taken
+            self._items.setdefault(key, _Handed())
 
     def set_abandon(self, key: JobKey, abandon: Callable[[], None]) -> None:
         """호스트가 그 시도의 슬롯 회수 함수를 붙인다. 그 전에 회수를 요청받았으면 바로 회수한다.
@@ -180,6 +207,7 @@ class _Job:
     key: JobKey
     data: DownloadData | None
     handle: DownloadHandle | None = None
+    task_logger: TaskLogger | None = None  # 이 시도의 다운로드 로거 — 서비스가 닫는다 (#825)
     lock: threading.Lock = field(default_factory=threading.Lock)  # seq 매기기 · 큐 넣기 잠금
     seq: int = 0  # 마지막으로 매긴 seq
     ended_by: str | None = None  # 보낸 끝 통지 — "finished" · "failed". 보내기 전에는 None
@@ -208,6 +236,9 @@ class EngineHost:
         read_command: Callable[[], str | None],
         write_line: Callable[[str], object],
         handover: InProcessHandover | None = None,
+        logger_factory: Callable[[], TaskLogger] | None = None,
+        heartbeat_seconds: float | None = None,
+        resident_bytes: Callable[[], int | None] = lambda: None,
     ) -> None:
         """호스트를 만든다.
 
@@ -216,11 +247,22 @@ class EngineHost:
             read_command: 명령 줄 하나를 읽는 함수. 막혀 기다리다 줄을 돌려준다. None이면 끝이다
             write_line: 통지 줄 하나를 쓰는 함수. 쓰기 스레드 하나만 부른다
             handover: 같은 프로세스 전송에서 옆으로 넘긴 것. 자식 프로세스 전송이면 None
+            logger_factory: 시도마다 다운로드 로그 파일을 만드는 함수 (#825). None이면 로거를
+                넘기지 않는다
+            heartbeat_seconds: ``heartbeat``를 보내는 간격(초). None이면 보내지 않는다 (#825)
+            resident_bytes: 이 프로세스의 상주 메모리(바이트)를 읽는 함수. 읽지 못하면 None —
+                ``heartbeat.rss``에 0을 싣는다
         """
         self._service = service
         self._read_command = read_command
         self._write_line = write_line
         self._handover = handover
+        self._logger_factory = logger_factory
+        self._heartbeat_seconds = heartbeat_seconds
+        self._resident_bytes = resident_bytes
+        self._closing = threading.Event()  # 끝 명령을 받았다 — heartbeat를 그만 보낸다
+        # heartbeat 넣기와 끝 표시를 한 잠금 안에서 한다 — 끝 표식(None) 뒤에 heartbeat가 들어가지 않게
+        self._beat_lock = threading.Lock()
         self._jobs: dict[JobKey, _Job] = {}
         self._jobs_lock = (
             threading.Condition()
@@ -231,9 +273,16 @@ class EngineHost:
         )
 
     def start(self) -> None:
-        """명령 읽기 스레드와 쓰기 스레드를 띄운다. 한 번만 부른다."""
+        """명령 읽기 스레드와 쓰기 스레드(간격을 받았으면 heartbeat 스레드도)를 띄운다. 한 번만 부른다."""
         self._writer.start()
         threading.Thread(target=self._command_loop, name="EngineHost-commands", daemon=True).start()
+        if self._heartbeat_seconds is not None:
+            threading.Thread(
+                target=self._heartbeat_loop,
+                args=(self._heartbeat_seconds,),
+                name="EngineHost-heartbeat",
+                daemon=True,
+            ).start()
 
     def join(self, timeout: float | None = None) -> bool:
         """쓰기 스레드가 끝나기를 기다린다 — 끝(명령 읽기 끝 · shutdown) 뒤 도는 시도가 다 끝나면 끝난다.
@@ -256,7 +305,23 @@ class EngineHost:
                 self._write_line(line)
             except Exception:
                 logger.exception("통지 줄을 쓰지 못해 쓰기를 그만둔다")
+                # 읽을 쪽이 없으니 heartbeat도 그만 넣는다 — 큐가 끝없이 늘지 않게 (#825)
+                with self._beat_lock:
+                    self._closing.set()
                 return
+
+    def _heartbeat_loop(self, seconds: float) -> None:
+        """간격마다 ``heartbeat``를 쓰기 큐에 넣는다 — 끝 명령을 받으면 그만둔다 (#825)."""
+        while not self._closing.wait(seconds):
+            try:
+                rss = self._resident_bytes()
+            except Exception:
+                logger.debug("상주 메모리를 읽지 못했다", exc_info=True)
+                rss = None
+            with self._beat_lock:
+                if self._closing.is_set():
+                    return
+                self._put(HeartbeatNotice(rss=rss or 0))
 
     def _put(self, notice: Notice) -> None:
         """통지를 줄로 바꿔 쓰기 큐에 넣는다."""
@@ -300,6 +365,9 @@ class EngineHost:
                 self._dispatch(command)
             except Exception:
                 logger.exception("명령을 처리하지 못했다: %s", type(command).__name__)
+        # 끝 명령 뒤에는 heartbeat를 보내지 않는다 — 도는 시도가 끝나기를 기다리는 동안에도 (#825)
+        with self._beat_lock:
+            self._closing.set()
         with self._jobs_lock:
             running = list(self._jobs.values())
         for job in running:
@@ -328,10 +396,12 @@ class EngineHost:
         """다운로드 한 건을 서비스에 제출한다 — 상태 기계를 RUNNING에 두고 ``accepted``부터 알린다."""
         key = (command.job, command.attempt)
         content = content_of(command.content, command.job)
-        handed = self._handover.take(key) if self._handover is not None else _Handed()
+        if self._handover is not None:
+            self._handover.take(key)
         content.moov_file = command.moov
         if command.resume is not None:
             content.section_resume = SectionResume.from_record(command.resume)
+        candidates = tuple(content.selection_paths)
         content.selection_paths = _reserve(content.selection_paths, command.resume)
         data = DownloadData.from_content(content)
         data.model.start()  # 앱 쪽 거울이 제출 전에 한 전이와 같다 — 통지하지 않는다
@@ -350,10 +420,11 @@ class EngineHost:
                 )
             )
         try:
+            job.task_logger = self._open_log(command, candidates, tuple(content.selection_paths))
             job.handle = self._service.submit(
                 content,
                 data=data,
-                task_logger=handed.task_logger,
+                task_logger=job.task_logger,
                 on_state_change=lambda state: self._emit(job, self._state_notice(key, state)),
                 on_progress=lambda event: self._emit(job, self._progress_notice(key, event)),
                 on_merge_start=lambda: self._emit(
@@ -368,8 +439,11 @@ class EngineHost:
                 on_done=lambda: self._end(job),
             )
         except Exception as e:
-            # 지원하지 않는 컨텐츠 등 — 서비스가 받지 않았다. 실패로 알리고 끝낸다
+            # 지원하지 않는 컨텐츠 등 — 서비스가 받지 않았다. 실패로 알리고 끝낸다. 서비스가 닫을
+            # 로거를 받지 못했으니 여기서 닫는다
             logger.exception("다운로드를 제출하지 못했다")
+            if job.task_logger is not None:
+                _close_log(job.task_logger)
             self._emit(
                 job,
                 self._failed_notice(key, failure_message_key(e), data.counters(), None),
@@ -384,6 +458,27 @@ class EngineHost:
         if self._handover is not None:
             handle = job.handle
             self._handover.set_abandon(key, lambda: self._abandon(job, handle))
+
+    def _open_log(
+        self, command: SubmitCommand, candidates: tuple[str, ...], reserved: tuple[str, ...]
+    ) -> TaskLogger | None:
+        """이 시도의 다운로드 로거를 만들어 시작 정보 블록을 적는다 (#825). 공장이 없으면 None.
+
+        시작 블록의 구간 경로는 앱이 보낸 후보다. 예약하면서 이름을 바꿨으면 바뀐 이름을 한 줄 더
+        적는다(#818) — 예전에는 앱이 ``accepted``를 받아 같은 줄을 적었다.
+        """
+        if self._logger_factory is None:
+            return None
+        task_logger = self._logger_factory()
+        try:
+            task_logger.log_start_info(dict(command.log_info))
+            if reserved and reserved != candidates:
+                task_logger.log_section_paths_changed(candidates, reserved)
+        except Exception:
+            # 서비스에 넘기기 전이라 서비스가 닫지 않는다 — 파일 핸들러가 열린 채 남지 않게 닫는다
+            _close_log(task_logger)
+            raise
+        return task_logger
 
     def _fail(
         self,
@@ -423,7 +518,13 @@ class EngineHost:
         move = moves.get(command.T)
         changed = move is not None and self._try(move)
         if changed:
-            return  # 전이 콜백이 state 통지를 보냈다
+            # 전이 콜백이 state 통지를 보냈다. 일시정지 · 재개는 다운로드 로그에 한 줄 남긴다 (#78 ·
+            # #825) — UI에서 엔진까지 닿았는지 로그로 본다
+            line = _TRANSITION_LINES.get(command.T)
+            task_logger = job.task_logger
+            if line is not None and task_logger is not None:
+                task_logger.info(line)
+            return
         state = handle.state
         with job.lock:
             if job.closed:
@@ -471,9 +572,11 @@ class EngineHost:
             content = job.data.content
             content.mp4_head = content.mp4_pending = None
             content.fmp4_head = content.ts_head = content.section_resume = None
-        # 콜백이 이 객체를 든다 — 이 객체가 핸들 · 공유 데이터를 놓아야 순환 없이 풀린다
+        # 콜백이 이 객체를 든다 — 이 객체가 핸들 · 공유 데이터를 놓아야 순환 없이 풀린다. 로거는
+        # 서비스가 이미 닫았다
         job.handle = None
         job.data = None
+        job.task_logger = None
 
     # ============ 통지 만들기 ============
 
@@ -511,6 +614,18 @@ class EngineHost:
         return lambda seq: FailedNotice(
             job=key[0], attempt=key[1], seq=seq, key=failure, counters=counters, record=record
         )
+
+
+# 전이한 상태 명령 → 다운로드 로그에 남기는 줄 (#78). 예전에는 앱 쪽 어댑터(DownloadTask)가 적었다
+_TRANSITION_LINES = {"pause": "Download paused", "resume": "Download resumed"}
+
+
+def _close_log(task_logger: TaskLogger) -> None:
+    """서비스에 넘기지 못한 로거를 닫는다. 닫지 못해도 실패 · ended 통지는 이어 보낸다 (#825)."""
+    try:
+        task_logger.save_and_close()
+    except Exception:
+        logger.exception("다운로드 로그를 닫지 못했다")
 
 
 def _reserve(paths: tuple[str, ...], resume: ResumeRecord | None) -> tuple[str, ...]:
