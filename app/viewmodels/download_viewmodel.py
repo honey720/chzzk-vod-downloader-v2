@@ -143,7 +143,7 @@ class DownloadViewModel(QObject):
         service: DownloadService와 같은 꼴의 주입 이음새(테스트 대역용). None이면 제품과
         같이 resolver를 끼운 실제 서비스를 엔진 대리(같은 프로세스 큐 전송, #812)로 감싼다."""
         super().__init__(parent)
-        self._service = service or EngineClient(_in_process_engine)
+        self._service = service or EngineClient(_in_process_engine(_engine_service()))
         self.handle = None
         self.task: DownloadTask | None = None
         self.item: ContentItem | None = None
@@ -910,12 +910,13 @@ class DownloadViewModel(QObject):
         return translated.get(key, "") if key is not None else ""
 
 
-def _in_process_engine() -> InProcessTransport:
-    """제품의 같은 프로세스 엔진 전송 — 엔진 대리가 첫 제출 때 부른다 (#825).
+def _in_process_engine(service: DownloadService) -> Callable[[], InProcessTransport]:
+    """제품의 같은 프로세스 엔진 전송을 만드는 함수 — 엔진 대리가 첫 제출 때 부른다 (#825).
 
-    다운로드 로그 파일은 호스트가 ``DownloadLogger``로 만든다.
+    서비스는 뷰모델을 만들 때 만든다(지금까지와 같다). 다운로드 로그 파일은 호스트가
+    ``DownloadLogger``로 만든다.
     """
-    return InProcessTransport(_engine_service(), logger_factory=DownloadLogger)
+    return partial(InProcessTransport, service, logger_factory=DownloadLogger)
 
 
 def _engine_service() -> DownloadService:
