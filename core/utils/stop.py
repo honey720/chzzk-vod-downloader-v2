@@ -49,6 +49,15 @@ def stoppable(should_stop: Callable[[], bool] | None) -> Iterator[None]:
         _local.should_stop = outer
 
 
+def current_should_stop() -> Callable[[], bool] | None:
+    """이 스레드에 걸어 둔 "그만둘까?" 값을 돌려준다. 걸어 둔 것이 없으면 None이다.
+
+    일을 다른 스레드에 나눠 맡길 때 쓴다 — 맡은 스레드가 ``stoppable``로 같은 값을 걸면, 부른
+    쪽을 그만두게 하는 답이 맡은 스레드의 일도 그만두게 한다 (#820).
+    """
+    return getattr(_local, "should_stop", None)
+
+
 def stop_requested() -> bool:
     """이 스레드에 걸어 둔 값이 그만두라고 답하는지. 걸어 둔 것이 없으면 거짓이다."""
     should_stop = getattr(_local, "should_stop", None)
