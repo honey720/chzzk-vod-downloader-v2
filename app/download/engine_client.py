@@ -11,10 +11,14 @@
 - 앱 쪽 상태 기계(제출 때 넘긴 ``data.model``)는 거울이다. 화면은 거울을 바로 바꾸고 명령을
   보낸다(``EngineJob.run_command``). 엔진의 ``state`` 통지는 보낸 명령의 답이 모두 온 뒤에만
   거울에 옮긴다 — 엔진이 거절하면(``rejected``) 뒤따르는 ``state``가 거울을 바로잡는다
-- 전송은 갈아 끼울 수 있다(``EngineTransport``). 이번에는 같은 프로세스 큐 전송만 둔다
-  (``InProcessTransport``). 자식 프로세스 전송은 다음 단계(P3b)가 더한다
-- 같은 프로세스 전송은 JSON으로 보낼 수 없는 둘(다운로드 로거 · ``abandon``)을
-  ``InProcessHandover``로 옆에 넘긴다 — P3b가 걷어 낸다
+- 대리는 서비스가 아니라 전송 공장을 받는다(``EngineTransport``, #825) — 서비스는 엔진 쪽이
+  만든다. 이번에는 같은 프로세스 큐 전송만 둔다(``InProcessTransport``). 자식 프로세스 전송은 다음
+  단계(P3b-2)가 더한다
+- 다운로드 로그 파일은 엔진 쪽이 만든다(#825). 대리는 앱이 만든 시작 정보 블록을
+  ``submit.log_info``로 싣는다
+- 같은 프로세스 전송은 JSON으로 보낼 수 없는 ``abandon``을 ``InProcessHandover``로 옆에 넘긴다 —
+  P3b-3이 걷어 낸다
+- ``heartbeat`` 통지는 받아서 버린다 — 멈춤 판정은 P3b-3이 더한다
 - 구간을 정할 때 받은 moov(``content.mp4_head`` · ``mp4_pending``)는 파일로 써 제출 명령의
   ``moov``에 싣는다(``app/download/moov_handoff.py``, #818). 구간 파일 경로는 후보로 보내고, 엔진이
   예약한 경로를 ``accepted`` 통지로 받아 ``on_accepted``로 넘긴다
@@ -25,7 +29,7 @@
 import logging
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -39,6 +43,7 @@ from core.models.engine_wire import (
     EndedNotice,
     FailedNotice,
     FinishedNotice,
+    HeartbeatNotice,
     MergeStartNotice,
     PauseCommand,
     ProgressNotice,
@@ -60,7 +65,7 @@ from core.models.events import (
     ProgressEvent,
 )
 from core.services.download_service import DownloadService, FailedRecordCallback
-from core.services.engine_host import BYTES_PER_MB, EngineHost, InProcessHandover
+from core.services.engine_host import BYTES_PER_MB, EngineHost, InProcessHandover, TaskLogger
 
 from app.download.moov_handoff import write_moov_file
 
@@ -84,8 +89,19 @@ class EngineTransport(Protocol):
 class InProcessTransport:
     """같은 프로세스 안 전송 — 큐 둘로 이 프로세스의 엔진 호스트와 줄을 주고받는다."""
 
-    def __init__(self, service: DownloadService) -> None:
-        """호스트를 만들어 띄운다."""
+    def __init__(
+        self,
+        service: DownloadService,
+        *,
+        logger_factory: Callable[[], TaskLogger] | None = None,
+    ) -> None:
+        """호스트를 만들어 띄운다.
+
+        Args:
+            service: 엔진 쪽에서 다운로드를 돌릴 서비스
+            logger_factory: 시도마다 다운로드 로그 파일을 만드는 함수 (#825). None이면 호스트가
+                로거를 만들지 않는다(서비스가 무동작 로거를 쓴다)
+        """
         self._commands: queue.Queue[str | None] = queue.Queue()
         self._notices: queue.Queue[str | None] = queue.Queue()
         self.handover = InProcessHandover()
@@ -94,6 +110,7 @@ class InProcessTransport:
             read_command=self._commands.get,
             write_line=self._notices.put,
             handover=self.handover,
+            logger_factory=logger_factory,
         )
         self.host.start()
 
@@ -200,19 +217,14 @@ class EngineJob:
 class EngineClient:
     """``DownloadService``와 같은 꼴(``submit`` · ``abandon``)로 엔진에 명령을 보내는 앱 대리."""
 
-    def __init__(
-        self,
-        service: DownloadService,
-        *,
-        transport_factory: Callable[[DownloadService], EngineTransport] = InProcessTransport,
-    ) -> None:
+    def __init__(self, transport_factory: Callable[[], EngineTransport]) -> None:
         """대리를 만든다. 전송 · 스레드는 첫 제출 때 만든다.
 
+        서비스는 받지 않는다 — 엔진 쪽(같은 프로세스 전송이면 전송 공장)이 만든다 (#825).
+
         Args:
-            service: 엔진 쪽에서 다운로드를 돌릴 서비스
-            transport_factory: 서비스를 받아 전송을 만드는 함수. 기본은 같은 프로세스 큐 전송
+            transport_factory: 전송을 만드는 함수. 첫 제출 때 한 번 부른다
         """
-        self._service = service
         self._transport_factory = transport_factory
         self._transport: EngineTransport | None = None
         self._lock = threading.Lock()
@@ -224,7 +236,7 @@ class EngineClient:
         content: Content,
         *,
         data: DownloadData,
-        task_logger=None,
+        log_info: Mapping[str, str] | None = None,
         on_progress: ProgressCallback | None = None,
         on_merge_start: Callable[[], None] | None = None,
         on_finished_counters: FinishedCountersCallback | None = None,
@@ -239,6 +251,8 @@ class EngineClient:
         moov는 파일로 써 싣는다(#818) — 이 대리가 부르는 스레드(메인)에서 쓴다.
 
         Args:
+            log_info: 다운로드 로그 시작 정보 블록 — 이름 → 글, 적을 차례대로 (#825). 엔진이
+                로그 파일을 만들어 적는다
             on_accepted: 엔진이 받아 예약한 구간 파일 경로(구간 목록 순서)를 받는 콜백 (#818).
                 읽기 스레드에서 불린다. 구간 다운로드가 아니면 빈 튜플이다
 
@@ -264,7 +278,7 @@ class EngineClient:
             )
             self._jobs[key] = job
         if transport.handover is not None:
-            transport.handover.hand(key, task_logger=task_logger)
+            transport.handover.hand(key)
         self._send(
             SubmitCommand(
                 job=key[0],
@@ -272,6 +286,7 @@ class EngineClient:
                 content=spec_of(content),
                 resume=_record_of(content),
                 moov=write_moov_file(content.mp4_head or content.mp4_pending),
+                log_info=dict(log_info or {}),
             )
         )
         return job
@@ -288,7 +303,7 @@ class EngineClient:
         """전송과 읽기 스레드를 처음 한 번 만든다."""
         with self._lock:
             if self._transport is None:
-                self._transport = self._transport_factory(self._service)
+                self._transport = self._transport_factory()
                 threading.Thread(
                     target=self._read_loop,
                     args=(self._transport,),
@@ -319,6 +334,8 @@ class EngineClient:
 
     def _deliver(self, notice) -> None:
         """통지 하나를 그 시도의 거울 · 콜백에 넘긴다. 이 대리의 시도가 아니면 버린다."""
+        if isinstance(notice, HeartbeatNotice):
+            return  # 엔진이 살아 있다는 표시 — 멈춤 판정은 P3b-3이 더한다
         key = (getattr(notice, "job", None), getattr(notice, "attempt", None))
         with self._lock:
             job = self._jobs.get(key)

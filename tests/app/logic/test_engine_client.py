@@ -78,7 +78,7 @@ def _data() -> DownloadData:
 
 def _client() -> tuple[EngineClient, _Transport]:
     transport = _Transport()
-    return EngineClient(object(), transport_factory=lambda _service: transport), transport
+    return EngineClient(lambda: transport), transport
 
 
 def _progress(job: str, attempt: int, seq: int, downloaded: int) -> ProgressNotice:

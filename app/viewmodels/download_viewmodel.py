@@ -62,8 +62,8 @@ from core.models.section_resume import SectionResume
 from core.services.failure_keys import failure_message_key as _failure_message_key
 from core.utils.paths import resumed_section_candidates, section_output_candidates
 from core.sections.timecode import frame_index
-from app.download.engine_client import EngineClient
-from app.download.logger import DownloadLogger
+from app.download.engine_client import EngineClient, InProcessTransport
+from app.download.logger import DownloadLogger, StartInfoRecorder
 from app.download.moov_handoff import discard_moov_file, discard_record_moov
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.download.task import DownloadTask
@@ -143,7 +143,7 @@ class DownloadViewModel(QObject):
         service: DownloadService와 같은 꼴의 주입 이음새(테스트 대역용). None이면 제품과
         같이 resolver를 끼운 실제 서비스를 엔진 대리(같은 프로세스 큐 전송, #812)로 감싼다."""
         super().__init__(parent)
-        self._service = service or EngineClient(_engine_service())
+        self._service = service or EngineClient(_in_process_engine)
         self.handle = None
         self.task: DownloadTask | None = None
         self.item: ContentItem | None = None
@@ -317,7 +317,9 @@ class DownloadViewModel(QObject):
         item.rate_text_at = None  # 새 실행의 첫 속도 · 남은 시간 글은 바로 보인다
         self._prepareTimer.start()
         log_process_memory("다운로드 시작")
-        task_logger = DownloadLogger()
+        # 엔진 대리면 다운로드 로그 파일은 엔진이 만든다 — 앱은 시작 정보 블록만 만들어 보낸다 (#825)
+        engine = isinstance(self._service, EngineClient)
+        task_logger = StartInfoRecorder() if engine else DownloadLogger()
         # 시도 번호는 상태 연결보다 먼저 올린다 — 워커에서 온 상태 전이도 시도 번호를 싣는다 (#484)
         self._attempt += 1
         attempt = self._attempt
@@ -327,10 +329,13 @@ class DownloadViewModel(QObject):
             data, item, task_logger, on_state_change=self._make_state_relay(item, attempt)
         )
         self.task.start()
+        logging_arg = (
+            {"log_info": task_logger.start_info} if engine else {"task_logger": task_logger}
+        )
         self.handle = self._service.submit(
             data.content,
             data=data,
-            task_logger=task_logger,
+            **logging_arg,
             on_progress=self._make_progress_relay(data, item, attempt),
             on_finished_counters=partial(self._engineFinished.emit, attempt),
             on_failed_key=partial(self._relay_failed, attempt),
@@ -634,8 +639,8 @@ class DownloadViewModel(QObject):
 
         후보와 같으면 할 일이 없다. 다르면(다른 다운로드가 쥔 이름이라 엔진이 바꿨다) 카드의
         ``section_paths``(완료 카드의 폴더 열기)와 제출한 값(뺀 구간이 있는 완료가 이어받기 모델에
-        쓴다)을 바꾸고, 다운로드 로그에 바뀐 이름을 한 줄 적는다 — 시작 정보 블록은 후보로 적혀 있다.
-        앞 시도의 것은 버린다.
+        쓴다)을 바꾼다. 다운로드 로그의 바뀐 이름 줄은 엔진이 예약하면서 적는다(#825). 앞 시도의 것은
+        버린다.
         """
         item, spec = self.item, self._spec
         if attempt != self._attempt or item is None or spec is None or not paths:
@@ -644,7 +649,6 @@ class DownloadViewModel(QObject):
         if paths == tuple(spec.selection_paths):
             return
         if self.task is not None:
-            self.task.logger.log_section_paths_changed(spec.selection_paths, paths)
             self.task.data.content.selection_paths = paths
         self._spec = dataclasses.replace(spec, selection_paths=paths)
         item.section_paths = paths
@@ -906,8 +910,16 @@ class DownloadViewModel(QObject):
         return translated.get(key, "") if key is not None else ""
 
 
+def _in_process_engine() -> InProcessTransport:
+    """제품의 같은 프로세스 엔진 전송 — 엔진 대리가 첫 제출 때 부른다 (#825).
+
+    다운로드 로그 파일은 호스트가 ``DownloadLogger``로 만든다.
+    """
+    return InProcessTransport(_engine_service(), logger_factory=DownloadLogger)
+
+
 def _engine_service() -> DownloadService:
-    """제품 엔진의 서비스 — resolver를 끼운다. 엔진 대리에 넣는다 (#812)."""
+    """제품 엔진의 서비스 — resolver를 끼운다. 같은 프로세스 엔진 전송에 넣는다 (#812)."""
     return DownloadService(
         base_url_resolver=resolve_m3u8_base_url,
         key_resolver=resolve_aes_key,

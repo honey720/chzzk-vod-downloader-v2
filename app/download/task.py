@@ -9,6 +9,9 @@ core의 DownloadTaskModel에 위임한다. Qt 계층과의 연결(ContentItem �
 거울이다 (#812). 버튼을 누르면 거울을 바로 바꿔 그 결과로 답하고, 바뀌었으면 엔진에 명령을
 보낸다(``attach``로 받은 핸들에 ``run_command``가 있을 때). 엔진이 그 전이를 거절하면 뒤따르는
 상태 통지가 거울을 바로잡는다 — 화면은 엔진의 답을 기다리지 않는다.
+
+엔진 대리로 받을 때 다운로드 로그 파일은 엔진이 만든다(#825). 이 어댑터의 로거는 시작 정보
+블록을 사전으로만 만들고(``StartInfoRecorder``), 일시정지 · 재개 줄은 엔진이 전이하면서 적는다.
 """
 
 import threading
@@ -104,7 +107,8 @@ class DownloadTask:
             일시정지로 바뀌었는지 — 받는 중이 아니면(이미 끝났거나 이미 일시정지) False
         """
         changed = self._move("pause")
-        if changed:
+        if changed and self._run_command is None:
+            # 엔진 대리면 엔진이 전이하면서 적는다 (#825)
             self.logger.info("Download paused")
         return changed
 
@@ -115,7 +119,7 @@ class DownloadTask:
             받는 중으로 돌아왔는지 — 일시정지가 아니었으면 False
         """
         changed = self._move("resume")
-        if changed:
+        if changed and self._run_command is None:
             self.logger.info("Download resumed")
         return changed
 
