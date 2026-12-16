@@ -32,11 +32,13 @@ from core.models.download_state import DownloadState
 from core.models.events import DownloadCounters
 from core.models.plan import TimeRange
 from core.models.section_resume import SectionResume
+from core.utils import logging_setup
 from core.utils.paths import release_output_paths
 from tests.app.gui.test_section_card import WindowHarness
 
 WAIT_MS = 3000  # 제출이 서비스 대역에 오기를 기다리는 한도
 APP_VERSION = "0.0.0-test"  # 시작 블록 첫 줄에 적힐 앱 버전
+NO_HOME = "/no-such-home/cvdv2-start-block"  # 로그 포매터가 "~"로 바꿀 홈 — 테스트 경로에 없다
 SELECTIONS = (TimeRange(605.0, 611.0), TimeRange(2520.0, 2531.0), TimeRange(3600.0, 3629.0))
 # 다운로드 로그 한 줄 — "시각 - 레벨 - [스레드] - 글"에서 레벨과 글을 꺼낸다
 LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - (\w+) - \[[^\]]*\] - (.*)$")
@@ -44,7 +46,7 @@ LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - (\w+) - \[[^\]]*\] -
 
 @pytest.fixture(autouse=True)
 def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    """실제 QSS · 위젯의 네트워크 조회 차단 · 앱 버전 · standalone 판정 고정."""
+    """실제 QSS · 위젯의 네트워크 조회 차단 · 앱 버전 · standalone 판정 · 홈 폴더 고정."""
     theme.set_color_scheme("dark")
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
@@ -58,6 +60,9 @@ def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("config.config.get_app_version", lambda: APP_VERSION)
     monkeypatch.setattr(settings, "is_portable", lambda: False)
+    # 로그 포매터는 홈 폴더 경로를 "~"로 바꾼다. 임시 폴더가 홈 아래인 기기에서도 경로 줄이 그대로
+    # 적히게, 테스트 경로에 나오지 않는 홈으로 둔다(홈 바꾸기는 test_log_redaction이 잰다)
+    monkeypatch.setattr(logging_setup, "_home_dir", lambda: NO_HOME)
 
 
 class _Handle:
