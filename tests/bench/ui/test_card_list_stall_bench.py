@@ -63,7 +63,8 @@ GIL_TICK_S = 0.001  # GIL 표지 스레드가 깨는 간격(초)
 SECONDS = float(os.environ.get("CVDV2_STALL_SECONDS", "12"))  # 한 회차 길이(초)
 REPS = int(os.environ.get("CVDV2_BENCH_REPS", "3"))  # 지연 회차 수
 TOP_STALLS = 8  # 자리를 남기는 큰 멈춤 수(긴 것부터)
-TIMELINE_KEEP = 200_000  # 타임라인에 남기는 표지 수
+TIMELINE_KEEP = 2_000_000  # 타임라인에 남기는 표지 수 — 카드 1000장 12초 회차에 20만 개를 넘는다
+LAST_TICK_WAIT_S = 5.0  # 끝 시각 뒤 마지막 간격을 닫을 틱을 기다리는 한도(초)
 CARD_COUNTS = [100, 300, 1000]  # 카드 수(#232 조건)
 _WINDOWS_MSG_TYPE = b"windows_generic_MSG"  # Qt가 Windows 창 메시지에 붙이는 이벤트 종류 이름
 # 자주 보는 Windows 창 메시지 이름(winuser.h) — 나머지는 16진수로 남긴다
@@ -215,7 +216,14 @@ def _event_name(event: QEvent) -> str:
 
 
 def _locate(start: float, end: float, timeline: _Timeline, gil: _GilTicks) -> dict:
-    """틱 간격 [start, end] 안에서 표지 없는 가장 긴 틈과 그 앞뒤 표지 · GIL 표지 수를 돌려준다."""
+    """틱 간격 [start, end] 안에서 표지 없는 가장 긴 틈과 그 앞뒤 표지 · GIL 표지 수를 돌려준다.
+
+    버퍼가 넘쳐 간격 앞쪽 표지가 밀려났으면 `complete`가 거짓이다 — 그 결과의 틈 · 배치 시간은 표지가 없어서가
+    아니라 지워져서일 수 있다.
+    """
+    oldest_mark = timeline.marks[0][0] if timeline.marks else end
+    oldest_gil = gil.times[0] if gil.times else end
+    complete = oldest_mark <= start and oldest_gil <= start
     inside = [(at, label) for at, label in timeline.marks if start <= at <= end]
     points = [(start, "tick"), *inside, (end, "tick")]
     gap, index = max((points[i + 1][0] - points[i][0], i) for i in range(len(points) - 1))
@@ -241,6 +249,7 @@ def _locate(start: float, end: float, timeline: _Timeline, gil: _GilTicks) -> di
         "gil_ticks_in_gap": gil_in_gap,
         "layout_ms": round(layout_s * 1000, 1),
         "marks_in_stall": len(inside),
+        "complete": complete,
         "top_kinds": kinds.most_common(8),
     }
 
@@ -328,6 +337,12 @@ def _run(action: QTimer, timeline: _Timeline | None) -> list[tuple[float, float]
         QApplication.processEvents()
         time.sleep(0.0005)
     action.stop()
+    # 끝 시각을 넘겨 멈춘 마지막 간격도 닫는다 — 다음 틱이 올 때까지 이벤트를 처리한다
+    last = len(ticks)
+    wait_until = time.perf_counter() + LAST_TICK_WAIT_S
+    while len(ticks) == last and time.perf_counter() < wait_until:
+        QApplication.processEvents()
+        time.sleep(0.0005)
     tick.stop()
     if timeline is not None:
         timeline.on = False
