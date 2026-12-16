@@ -426,6 +426,36 @@ def test_host_stops_heartbeats_after_the_end_command() -> None:
     assert host.engine_host._out.empty()
 
 
+def test_host_stops_heartbeats_when_writing_fails() -> None:
+    """통지 줄 쓰기가 실패하면 호스트가 그 뒤 heartbeat를 쓰기 큐에 넣지 않아야 한다.
+
+    heartbeat_seconds=0.02, 쓰기 함수가 늘 OSError → 첫 heartbeat 쓰기 실패 → 0.1초 기다림
+    -> 쓰기 스레드 끝, 쓰기 큐가 비어 있다
+    """
+    tried = threading.Event()
+
+    def broken_write(line: str) -> None:
+        tried.set()
+        raise OSError("파이프가 닫혔다")
+
+    commands: queue.Queue[str | None] = queue.Queue()
+    engine_host = EngineHost(
+        _Service(),
+        read_command=commands.get,
+        write_line=broken_write,
+        heartbeat_seconds=0.02,
+        resident_bytes=lambda: 1,
+    )
+    engine_host.start()
+    try:
+        assert tried.wait(WAIT)
+        assert engine_host.join(WAIT)
+        time.sleep(0.1)  # heartbeat 간격의 다섯 배
+        assert engine_host._out.empty()
+    finally:
+        commands.put(None)
+
+
 def test_host_without_an_interval_sends_no_heartbeat() -> None:
     """heartbeat 간격 없이 만든 호스트는 heartbeat를 보내지 않아야 한다.
 

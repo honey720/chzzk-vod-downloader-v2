@@ -305,6 +305,9 @@ class EngineHost:
                 self._write_line(line)
             except Exception:
                 logger.exception("통지 줄을 쓰지 못해 쓰기를 그만둔다")
+                # 읽을 쪽이 없으니 heartbeat도 그만 넣는다 — 큐가 끝없이 늘지 않게 (#825)
+                with self._beat_lock:
+                    self._closing.set()
                 return
 
     def _heartbeat_loop(self, seconds: float) -> None:
