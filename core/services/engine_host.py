@@ -21,8 +21,24 @@
 - 실패해도 엔진의 상태 기계를 실패 상태로 옮기지 않는다. 실행 루프는 대기(WAITING)만 끝내라는
   신호로 본다 — 앱이 ``stop``을 보내 대기로 돌린다(지금 뷰모델과 같은 길)
 
-JSON으로 보낼 수 없는 셋(구간을 정할 때 받은 moov · 다운로드 로거 · ``abandon``)은 같은 프로세스
-전송에서만 ``InProcessHandover``를 거쳐 옆으로 넘긴다.
+JSON으로 보낼 수 없는 둘(다운로드 로거 · ``abandon``)은 같은 프로세스 전송에서만
+``InProcessHandover``를 거쳐 옆으로 넘긴다.
+
+구간 파일 이름과 moov 파일 (#818):
+
+- 앱은 디스크 · 남긴 임시 파일만 피한 후보 경로를 보낸다. 호스트가 프로세스의 예약 표로 다시
+  검사해 예약하고, 예약한 경로를 ``accepted.section_paths``로 알린다. 엔진(다운로더 ``run``)이 돈
+  시도는 다운로더가 끝날 때 푼다. 엔진이 돌기 전에 끝난 시도(대기 중 정지 · 제출 실패)는 호스트가
+  푼다 — 엔진이 돈 시도를 호스트가 다시 풀면 그사이 같은 이름을 예약한 다음 다운로드의 예약을
+  지울 수 있다
+- 구간을 정할 때 받은 moov는 앱이 쓴 파일(``submit.moov``)로 온다. 이어받기 기록의 moov 파일
+  (``resume.moov_file``)과 함께 엔진이 읽는다. 시도가 끝나면(어느 길로든) 호스트가 넘겨받은 moov
+  파일을 지우고, 실패 기록이 가리키는 파일만 남긴다 — 그 기록으로 다시 받는 실행이 읽는다
+- 이어받기 기록의 파일은 앱 카드가 든 기록이 가리킨다. 호스트는 완료했을 때만 지운다. 정지 · 대기
+  중 정지 · 기록 없는 실패 · 제출 실패에서는 카드가 그 기록을 그대로 들고 다음 다운로드에 다시
+  싣는다 — 지우면 moov를 다시 받는다. 새 기록과 함께 실패해도 남긴다 — 카드가 그 기록을 받았는지는
+  앱만 안다(정지하는 사이 온 기록은 받지 않는다). 카드가 기록을 바꾸거나 버릴 때, 받지 않은 기록의
+  파일은 앱이 지운다(``app.download.moov_handoff``) (#819)
 """
 
 import logging
@@ -64,6 +80,11 @@ from core.models.events import DownloadCounters, ProgressEvent
 from core.models.section_resume import SectionResume
 from core.services.download_service import DownloadHandle, DownloadService
 from core.services.failure_keys import failure_message_key
+from core.utils.paths import (
+    release_output_paths,
+    reserve_new_section_output_paths,
+    reserve_section_output_paths,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +102,6 @@ JobKey = tuple[str, int]  # (job, attempt) — 다운로드 한 건의 한 시�
 class _Handed:
     """같은 프로세스 전송에서 한 시도에 옆으로 넘긴 것."""
 
-    # 구간을 정할 때 받은 moov(해석한 것 · 해석 전) — ``Content.mp4_head`` · ``mp4_pending``에 그대로
-    # 옮긴다. services는 media를 import하지 않아(패키지 방향 표) 타입을 object로 둔다
-    mp4_head: object | None = None
-    mp4_pending: object | None = None
     task_logger: object | None = None  # 앱이 만든 다운로드 로거(DownloadLogger 호환)
     abandon: Callable[[], None] | None = None  # 갇힌 워커의 슬롯을 회수하는 함수 — 호스트가 채운다
     abandon_requested: bool = (
@@ -95,10 +112,9 @@ class _Handed:
 class InProcessHandover:
     """같은 프로세스 전송에서 JSON 밖으로 넘기는 것을 ``(job, attempt)`` 열쇠로 붙여 둔다 (#812).
 
-    **P3b · P4가 걷어 낼 자리다.** 메시지 꼴에는 아직 이 셋을 실을 자리가 없다.
+    **P3b가 걷어 낼 자리다.** 메시지 꼴에는 아직 이 둘을 실을 자리가 없다. moov는 P4(#818)가 moov
+    파일(``submit.moov``)로 바꿔 여기서 뺐다.
 
-    - moov: 구간을 정할 때 받은 moov를 엔진이 다시 받지 않게 넘긴다. P4가 moov 파일(``submit.moov``)로
-      바꾼다
     - 다운로드 로거: 앱이 시작 정보를 적은 같은 로그 파일에 엔진이 이어 쓰게 넘긴다. P3b가 엔진
       프로세스 쪽 로거(``submit.log_info``)로 바꾼다
     - ``abandon``: 파일 I/O에 갇힌 워커의 슬롯을 회수한다(#137). P3b는 엔진 프로세스를 끝낸다
@@ -110,27 +126,17 @@ class InProcessHandover:
         self._lock = threading.Lock()
         self._items: dict[JobKey, _Handed] = {}
 
-    def hand(
-        self,
-        key: JobKey,
-        *,
-        mp4_head: object | None,
-        mp4_pending: object | None,
-        task_logger: object | None,
-    ) -> None:
+    def hand(self, key: JobKey, *, task_logger: object | None) -> None:
         """제출 명령을 보내기 전에 그 시도에 넘길 것을 붙인다."""
         with self._lock:
-            self._items[key] = _Handed(mp4_head, mp4_pending, task_logger)
+            self._items[key] = _Handed(task_logger)
 
     def take(self, key: JobKey) -> _Handed:
-        """호스트가 제출 명령을 받을 때 붙은 것을 떼어 간다. 없으면 빈 것이다.
-
-        moov는 떼어 낸다 — 이 객체가 색인(긴 영상은 수백 MB)을 엔진보다 오래 들지 않게.
-        """
+        """호스트가 제출 명령을 받을 때 붙은 것을 떼어 간다. 없으면 빈 것이다."""
         with self._lock:
             handed = self._items.setdefault(key, _Handed())
-            taken = _Handed(handed.mp4_head, handed.mp4_pending, handed.task_logger)
-            handed.mp4_head = handed.mp4_pending = handed.task_logger = None
+            taken = _Handed(handed.task_logger)
+            handed.task_logger = None
             return taken
 
     def set_abandon(self, key: JobKey, abandon: Callable[[], None]) -> None:
@@ -181,6 +187,11 @@ class _Job:
     # 제출 명령 처리가 끝났다(핸들을 받았거나 제출이 실패했다). 워커가 핸들을 받기 전에 끝나도
     # ended는 이것을 기다린 뒤 보낸다 — 잠금이 아니라 신호라 제출하는 스레드를 막지 않는다
     submitted: threading.Event = field(default_factory=threading.Event)
+    # 넘겨받은 moov 파일의 경로(#818) — 제출의 것과 이어받기 기록의 것. 끝날 때 지운다
+    moov_files: tuple[str, ...] = ()
+    kept_moov: str | None = None  # 실패 기록이 가리켜 남기는 moov 파일의 경로
+    # 이어받기 기록이 가리키는 moov 파일의 경로 — 앱 카드가 그 기록을 든다. 완료했을 때만 지운다 (#819)
+    resume_moov: str | None = None
 
 
 class EngineHost:
@@ -318,12 +329,18 @@ class EngineHost:
         key = (command.job, command.attempt)
         content = content_of(command.content, command.job)
         handed = self._handover.take(key) if self._handover is not None else _Handed()
-        content.mp4_head, content.mp4_pending = handed.mp4_head, handed.mp4_pending
+        content.moov_file = command.moov
         if command.resume is not None:
             content.section_resume = SectionResume.from_record(command.resume)
+        content.selection_paths = _reserve(content.selection_paths, command.resume)
         data = DownloadData.from_content(content)
         data.model.start()  # 앱 쪽 거울이 제출 전에 한 전이와 같다 — 통지하지 않는다
-        job = _Job(key, data)
+        job = _Job(
+            key,
+            data,
+            moov_files=_moov_paths(command),
+            resume_moov=_resume_moov_path(command),
+        )
         with self._jobs_lock:
             self._jobs[key] = job
         with job.lock:
@@ -345,8 +362,8 @@ class EngineHost:
                 on_finished_counters=lambda counters: self._emit(
                     job, self._finished_notice(key, counters, data), ends="finished"
                 ),
-                on_failed_record=lambda failure, counters, record: self._emit(
-                    job, self._failed_notice(key, failure, counters, record), ends="failed"
+                on_failed_record=lambda failure, counters, record: self._fail(
+                    job, failure, counters, record
                 ),
                 on_done=lambda: self._end(job),
             )
@@ -367,6 +384,22 @@ class EngineHost:
         if self._handover is not None:
             handle = job.handle
             self._handover.set_abandon(key, lambda: self._abandon(job, handle))
+
+    def _fail(
+        self,
+        job: _Job,
+        failure: str | None,
+        counters: DownloadCounters,
+        record: ResumeRecord | None,
+    ) -> None:
+        """실패를 알린다. 기록이 moov 파일을 가리키면 그 파일은 끝날 때 지우지 않는다 (#818).
+
+        앞 기록(이어받기 기록)의 파일도 남긴다 — 카드가 새 기록을 받았는지는 앱만 안다. 받았으면 앱이
+        앞 기록의 파일을, 받지 않았으면 새 기록의 파일을 지운다 (#819).
+        """
+        if record is not None and record.moov_file is not None:
+            job.kept_moov = record.moov_file.path
+        self._emit(job, self._failed_notice(job.key, failure, counters, record), ends="failed")
 
     def _abandon(self, job: _Job, handle: DownloadHandle) -> None:
         """그 시도의 슬롯을 회수한다. 대기 큐에서 뺐으면 워커가 없으니 여기서 끝낸다.
@@ -427,6 +460,11 @@ class EngineHost:
             self._jobs_lock.notify_all()
         if self._handover is not None:
             self._handover.forget(key)
+        if (handle is None or handle.engine is None) and job.data is not None:
+            # 엔진이 돌지 않았다(대기 중 정지 · 제출 실패) — 다운로더가 풀 예약을 호스트가 푼다 (#818).
+            # 끝난 방식(how)으로 가리지 않는다 — 제출 실패는 failed로 끝난다
+            release_output_paths(job.data.content.selection_paths)
+        _discard_moov_files(path for path in job.moov_files if path not in _kept_moov_paths(job))
         if job.data is not None:
             # 넘겨받은 해석된 객체를 놓는다 — 엔진 객체는 실패의 traceback 등으로 순환 수집기가 돌
             # 때까지 남을 수 있다. 예전에는 뷰모델이 엔진과 같은 Content의 이 칸을 비웠다(#309)
@@ -473,3 +511,55 @@ class EngineHost:
         return lambda seq: FailedNotice(
             job=key[0], attempt=key[1], seq=seq, key=failure, counters=counters, record=record
         )
+
+
+def _reserve(paths: tuple[str, ...], resume: ResumeRecord | None) -> tuple[str, ...]:
+    """앱이 보낸 후보 구간 경로를 예약 표로 다시 검사해 예약한다 (#818). 구간이 없으면 빈 튜플이다.
+
+    이어받으면 기록의 경로(앞 실행의 것)로 다시 예약한다(``reserve_section_output_paths``) — 끝낸
+    구간의 경로는 그대로 두고, 나머지는 디스크 · 예약 표를 피한다. 끝나지 않은 구간의 남긴 본문이
+    있는 자리라 남긴 임시 파일은 피하지 않는다. 앱의 후보는 같은 경로에서 예약 표만 빼고 만든
+    것이다(``resumed_section_candidates``). 새로 받으면 후보를 예약 표와 남긴 임시 파일로 다시
+    검사한다(``reserve_new_section_output_paths``).
+    """
+    if not paths:
+        return ()
+    if resume is not None and len(resume.paths) == len(paths):
+        return reserve_section_output_paths(resume.paths, frozenset(resume.done))
+    return reserve_new_section_output_paths(paths)
+
+
+def _moov_paths(command: SubmitCommand) -> tuple[str, ...]:
+    """제출 명령이 넘긴 moov 파일의 경로 — 제출의 것과 이어받기 기록의 것 (#818)."""
+    refs = (command.moov, None if command.resume is None else command.resume.moov_file)
+    return tuple(dict.fromkeys(ref.path for ref in refs if ref is not None))
+
+
+def _resume_moov_path(command: SubmitCommand) -> str | None:
+    """제출 명령의 이어받기 기록이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    resume = command.resume
+    if resume is None or resume.moov_file is None:
+        return None
+    return resume.moov_file.path
+
+
+def _kept_moov_paths(job: _Job) -> frozenset[str | None]:
+    """시도가 끝날 때 지우지 않을 moov 파일 경로 (#819).
+
+    실패 기록이 가리키는 파일은 늘 남긴다. 이어받기 기록의 파일은 완료하지 않았으면 남긴다 — 앱 카드가
+    그 기록을 다음 다운로드에 다시 싣거나, 새 기록을 받으며 지운다.
+    """
+    if job.ended_by == "finished":
+        return frozenset({job.kept_moov})
+    return frozenset({job.kept_moov, job.resume_moov})
+
+
+def _discard_moov_files(paths) -> None:
+    """넘겨받은 moov 파일을 지운다 (#818). 이미 없으면 아무 일도 없다 — 지우지 못해도 다운로드는 끝났다."""
+    for path in paths:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("moov 파일을 지우지 못했다: %s", path, exc_info=True)

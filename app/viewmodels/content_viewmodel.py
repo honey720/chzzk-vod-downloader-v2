@@ -31,6 +31,7 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Collection
 from datetime import date
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
@@ -48,6 +49,7 @@ from app.viewmodels.name_template import (
 )
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
+from app.download.moov_handoff import discard_record_moov
 from app.system import settings
 from core.chzzk import metadata_service
 from core.chzzk.metadata_service import MetadataError
@@ -275,6 +277,8 @@ class ContentViewModel(QObject):
             self.itemFinished,
         ):
             signal.connect(self.order.touch)
+        # 지운 카드를 되살릴 수 없게 놓으면 그 카드의 이어받기 기록도 버린다 (#818)
+        self.model.itemReleased.connect(self._dropReleasedRecord)
         self.downloadPath = ""
         self.threadpool = QThreadPool()
         # 조회 중인 워커 → 자리표시 아이템. 결과가 도착할 때까지 워커의 파이썬
@@ -439,6 +443,26 @@ class ContentViewModel(QObject):
             dropped = self._removals.pop(0)  # 가장 오래된 지우기 — 그 카드는 이제 되살릴 수 없다
             held = {item for r in self._removals for item in r.items()}
             self.model.release(item for item in dropped.items() if item not in held)
+
+    def _dropReleasedRecord(self, item: ContentItem) -> None:
+        """놓은 카드의 이어받기 기록이 가리키는 moov 파일을 지운다 (#818) — 그 기록을 쓸 카드가 없다."""
+        discard_record_moov(getattr(item, "section_retry", None))
+        item.section_retry = None
+
+    def discardRetryRecords(self, keep: Collection[ContentItem] = ()) -> None:
+        """앱을 닫을 때 카드에 남은 이어받기 기록의 moov 파일을 지운다 (#818).
+
+        목록의 카드와 지웠지만 되살릴 수 있게 든 카드가 대상이다. 기록은 메모리에만 있어 앱이
+        끝나면 그 파일을 쓸 카드가 없다. 받는 중인 다운로드를 멈춘 뒤에 부른다. 엔진이 아직 읽고 있을
+        수 있는 카드(``keep``)의 파일은 남긴다 — 비정상 종료로 남은 파일과 같이 #190에서 정리한다.
+        """
+        held = [
+            *self.model.items,
+            *(item for removal in self._removals for item in removal.items()),
+        ]
+        for item in dict.fromkeys(held):
+            if item not in keep:
+                self._dropReleasedRecord(item)
 
     def canUndoRemove(self) -> bool:
         """되살릴 지우기가 있는지."""

@@ -219,6 +219,21 @@ class DownloadLogger:
         """
         self.info(f"Prepare completed in {elapsed:.2f} seconds" + (f" - {note}" if note else ""))
 
+    def log_section_paths_changed(
+        self, candidates: tuple[str, ...], reserved: tuple[str, ...]
+    ) -> None:
+        """엔진이 바꾼 구간 파일 이름을 한 줄로 로깅합니다 (#818).
+
+        시작 정보 블록의 ``output_path_N``은 앱이 정한 후보다. 엔진이 예약하면서 다른 다운로드가 쥔
+        이름을 바꿨으면 바뀐 번호의 경로만 적는다. 경로는 시작 정보 블록처럼 repr로 남긴다(#148).
+        """
+        changed = [
+            f"output_path_{number}: {path!r}"
+            for number, (old, path) in enumerate(zip(candidates, reserved), start=1)
+            if old != path
+        ]
+        self.info("Section paths changed by engine - " + ", ".join(changed))
+
     def log_file_size_check(self, filesystem, largest: int) -> None:
         """저장 폴더의 파일 시스템과 만들 파일 가운데 가장 큰 것의 크기를 로깅합니다 (#309).
 

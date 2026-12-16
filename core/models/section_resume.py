@@ -32,6 +32,7 @@ from core.media.fmp4_index import Fmp4Head
 from core.media.mp4_index import Mp4Head
 from core.models.engine_wire import (
     RECORD_VERSION,
+    FileRef,
     PlaylistFingerprint,
     ResumeIdentity,
     ResumeRecord,
@@ -76,6 +77,10 @@ class SectionResume:
     # 이 기록의 임시 폴더 · 받아 둔 세그먼트 · 플레이리스트 확인 값 · 프레임률로 해석된 객체를
     # 다시 만든다. 비교 · repr에는 넣지 않는다 — 같은 이어받기인지는 위의 값으로 가린다
     record: ResumeRecord | None = field(default=None, repr=False, compare=False)
+    # mp4: 그 실행이 구간을 정할 때 쓴 moov 파일(원본의 0부터 moov 끝까지, #818). 다음 실행은 이
+    # 파일을 읽어 moov를 다시 받지 않는다. 기록의 ``moov_file``과 같다. 같은 이어받기인지 가리는
+    # 값이 아니라 비교에 넣지 않는다
+    moov_file: FileRef | None = field(default=None, compare=False)
 
     def fits(self, selections: tuple[TimeRange, ...], paths: tuple[str, ...]) -> bool:
         """이 모델을 그 구간 목록 · 경로의 실행에 쓸 수 있는지 — 구간이 같고 끝낸 구간의 경로가 같은지."""
@@ -133,9 +138,10 @@ class SectionResume:
 
         기록에 실을 수 있는 값만 옮긴다 — 구간 목록 · 경로 · 끝낸 구간 · 그 크기 · 임시 원본,
         HLS면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록 · 플레이리스트 확인 값 · 프레임률.
-        moov · 플레이리스트 객체 · 프레임 정보는 싣지 않는다. moov를 파일로 두는 일은 아직
-        없어 ``moov_file``은 늘 None이다. ``fmp4_head``와 ``ts_head``가 함께 있으면
-        ``fmp4_head``를 쓴다 — ``playlist_ref``도 ``fmp4_head``를 따라 None이다.
+        moov · 플레이리스트 객체 · 프레임 정보는 싣지 않는다. moov는 엔진이 읽은 moov 파일의
+        경로(``moov_file``)만 싣는다 — 파일로 받지 않았으면 None이다 (#818). ``fmp4_head``와
+        ``ts_head``가 함께 있으면 ``fmp4_head``를 쓴다 — ``playlist_ref``도 ``fmp4_head``를 따라
+        None이다.
 
         해석된 객체가 없고 ``record``(이 모델을 만든 기록)가 있으면 HLS의 다섯 값(``temp_dir`` ·
         ``stored`` · ``playlist_fingerprint`` · ``playlist_ref`` · ``frame_rate``)은 그 기록의 것을
@@ -174,7 +180,7 @@ class SectionResume:
             stored=_kept_or(kept, "stored", () if head is None else tuple(sorted(head.stored))),
             parts=(),
             source=source,
-            moov_file=None,
+            moov_file=self.moov_file,
             playlist_fingerprint=_kept_or(
                 kept,
                 "playlist_fingerprint",
@@ -206,8 +212,9 @@ class SectionResume:
         """이어받기 기록에서 이 모델을 만든다 (#810).
 
         해석된 객체(``mp4_head`` · ``fmp4_head`` · ``ts_head``)는 None이다 — 기록에는 그것을 다시
-        만들 바이트가 없다. 기록은 ``record``에 그대로 붙인다(#812). HLS 엔진은 해석된 객체가
-        없으면 이 기록의 임시 폴더와 확인 값으로 해석된 객체를 다시 만든다.
+        만들 바이트가 없다. mp4는 기록의 moov 파일(``moov_file``)을 엔진이 읽는다 (#818). 기록은
+        ``record``에 그대로 붙인다(#812). HLS 엔진은 해석된 객체가 없으면 이 기록의 임시 폴더와
+        확인 값으로 해석된 객체를 다시 만든다.
 
         Raises:
             ValueError: 구간 다운로드의 기록(``kind == "sections"``)이 아닐 때
@@ -226,6 +233,7 @@ class SectionResume:
                 None if source is None or source.sections is None else frozenset(source.sections)
             ),
             record=record,
+            moov_file=record.moov_file,
         )
 
 

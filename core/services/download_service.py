@@ -256,6 +256,7 @@ class DownloadService:
         base_url_resolver: BaseUrlResolver | None = None,
         key_resolver: KeyResolver | None = None,
         user_interacting: Callable[[], bool] | None = None,
+        index_watcher: Callable[[object], None] | None = None,
     ) -> None:
         """서비스를 생성한다.
 
@@ -266,6 +267,10 @@ class DownloadService:
             user_interacting: 지금 사용자가 화면을 조작 중인지 답하는 콜러블 (#309). 참인 동안
                 색인 해석이 조각 사이에서 잠깐 쉰다(``core.utils.interaction``). 워커 스레드에서
                 불린다. 주지 않으면 쉬지 않는다(헤드리스)
+            index_watcher: 엔진이 넘겨받은 moov 파일에서 만든 색인(``Mp4Head``)을 넘겨받는 콜러블
+                (#818). 앱은 색인이 메모리에서 사라진 뒤 메모리를 적는 데 쓴다 — 엔진이 만든 색인은
+                앱이 볼 수 없다. 실행 스레드에서 불린다. 색인에 강한 참조를 남기면 안 된다. 주지
+                않으면 알리지 않는다
         """
         if max_concurrent < 1:
             raise ValueError("max_concurrent는 1 이상이어야 한다")
@@ -273,6 +278,7 @@ class DownloadService:
         self._base_url_resolver = base_url_resolver
         self._key_resolver = key_resolver
         self._user_interacting = user_interacting
+        self._index_watcher = index_watcher
         self._lock = threading.Lock()
         self._pending: deque[DownloadHandle] = deque()
         self._active: set[DownloadHandle] = set()
@@ -433,6 +439,9 @@ class DownloadService:
 
             engine = self._create_engine(handle)
             handle.engine = engine
+            if self._index_watcher is not None:
+                # 엔진이 만든 색인을 앱에 알린다 (#818) — 색인을 만들지 않는 엔진은 부르지 않을 뿐이다
+                engine.set_index_watcher(self._index_watcher)
 
             if handle.engine_cls.requires_key_resolution:
                 # 복호화 키 취득은 유저 쿠키가 필요해 앱 계층 리졸버가 수행한다 (#57).

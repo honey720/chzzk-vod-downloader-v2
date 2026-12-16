@@ -40,7 +40,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Protocol
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 
 from app.system.platform_adapter import begin_background_work, end_background_work
 from app.system.process_memory import log_process_memory
@@ -60,14 +60,11 @@ from core.models.download_state import DownloadState
 from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.models.section_resume import SectionResume
 from core.services.failure_keys import failure_message_key as _failure_message_key
-from core.utils.paths import (
-    build_section_output_paths,
-    release_output_paths,
-    reserve_section_output_paths,
-)
+from core.utils.paths import resumed_section_candidates, section_output_candidates
 from core.sections.timecode import frame_index
 from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
+from app.download.moov_handoff import discard_moov_file, discard_record_moov
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.download.task import DownloadTask
 
@@ -132,6 +129,8 @@ class DownloadViewModel(QObject):
     # 내부 전용: 병합 시작 · 상태 전이 — 아이템은 메인 스레드에서만 적는다 (#484)
     _engineMerge = Signal(int)
     _engineState = Signal(int, object, object)
+    # 내부 전용: 엔진이 예약한 구간 파일 경로(tuple[str, ...]) — 후보와 다르면 카드에 옮긴다 (#818)
+    _engineAccepted = Signal(int, object)
     # 내부 전용: 받을 구간이 하나도 없는 카드 — 엔진에 넘기지 않고 실패로 끝낸다. 큐로 돌려
     # start()가 돌아간 뒤에 끝낸다(끝내는 통지가 다음 카드의 start()를 부른다)
     _nothingToReceive = Signal(object)
@@ -168,6 +167,13 @@ class DownloadViewModel(QObject):
         # 지금 시도의 번호 — start()마다 오른다. 엔진의 통지는 제출할 때의 번호를 싣고, 번호가
         # 다르면(중지한 뒤 다시 시작해 앞 시도의 엔진이 아직 돈다) 버린다 (#410)
         self._attempt = 0
+        # 중지 · 정리 때 상한 안에 끝나지 않은 시도의 (핸들, 카드, 시도 번호) (#818) — 엔진이 그
+        # 카드의 이어받기 기록을 아직 읽고 있을 수 있다. 앱을 닫을 때 그 기록의 moov 파일을 남긴다.
+        # 그 시도의 늦은 실패 기록이 오면 어느 카드의 것인지 여기서 찾는다 (#819)
+        self._unended: list[tuple[object, ContentItem | None, int]] = []
+        # 중지 · 정리로 마지막에 놓은 시도의 (번호, 카드) (#819) — 그 뒤에 도착한 그 시도의 실패
+        # 기록은 카드에 싣지 않고, 그 기록의 moov 파일을 지운다(_dropLateRecord)
+        self._released: tuple[int, ContentItem | None] | None = None
         self._content = content
         # 이 뷰모델이 사는 스레드(메인)의 id — 상태 콜백이 어느 스레드에서 불렸는지 가린다 (#484).
         # 워커 스레드에서 Qt API(QThread.currentThread)를 부르지 않으려고 파이썬 스레드 id로 견준다
@@ -186,6 +192,7 @@ class DownloadViewModel(QObject):
         self._engineFailed.connect(self._onEngineFailed)
         self._engineMerge.connect(self._onEngineMerge)
         self._engineState.connect(self._onEngineState)
+        self._engineAccepted.connect(self._onEngineAccepted)
         self._nothingToReceive.connect(self._onNothingToReceive, Qt.ConnectionType.QueuedConnection)
         # 구 mainWindow.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
@@ -195,6 +202,22 @@ class DownloadViewModel(QObject):
         self.stopped.connect(content.stop)
         self.finished.connect(content.finish)
         self.failed.connect(content.fail)
+
+    def unendedItems(self) -> set[ContentItem]:
+        """중지 · 정리 때 상한 안에 끝나지 않았고 아직도 도는 시도의 카드를 돌려준다 (#818).
+
+        엔진이 그 카드의 이어받기 기록(moov 파일)을 아직 읽고 있을 수 있다. 앱을 닫을 때 이 카드의
+        기록 파일은 지우지 않는다. 그사이 끝난 시도는 목록에서 뺀다.
+
+        빼기 전에 큐에 남은 이 뷰모델의 통지를 받는다 (#819). 끝난 시도가 끝나기 전에 보낸 늦은 실패
+        기록이 아직 처리되지 않았을 수 있다 — 목록에서 먼저 빼면 그 기록이 어느 카드의 것인지 잃어
+        moov 파일이 남는다. 앱을 닫을 때는 이 뒤로 큐가 돌지 않는다.
+        """
+        running = [entry for entry in self._unended if not entry[0].wait(0)]
+        if len(running) < len(self._unended):
+            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+        self._unended = running
+        return {item for _handle, item, _attempt in self._unended if item is not None}
 
     def isDownloading(self) -> bool:
         """활성 다운로드 핸들 존재 여부 — 구 d_thread/m_thread truthiness 폴링 대체."""
@@ -217,8 +240,8 @@ class DownloadViewModel(QObject):
         selections = tuple(getattr(item, "selections", ()) or ())
         self._excluded = 0
         if selections:
-            # 구간 다운로드 (#309) — 구간 파일명은 시작할 때 한꺼번에 배정한다. 예약은 엔진이
-            # 끝날 때 푼다.
+            # 구간 다운로드 (#309) — 구간 파일명의 후보는 시작할 때 한꺼번에 정한다. 예약은 엔진이
+            # 받을 때 하고(다른 다운로드가 쥔 이름이면 바꿔 accepted로 알린다), 끝날 때 푼다 (#818).
             # 받을 수 없는 구간(새 영상의 끝 이후에서 시작한다)은 엔진에 넘기지 않는다 — 엔진의
             # 길이 검사는 위반 구간이 하나라도 있으면 다운로드 전체를 실패시킨다. 그 구간만
             # 빼고 나머지를 받은 뒤, 뺀 수를 실패한 구간 수에 더해 일부 실패로 끝낸다
@@ -231,31 +254,32 @@ class DownloadViewModel(QObject):
             resume = _usable_resume(item, received)
             if resume is not None:
                 # 일부 구간만 실패한 다운로드를 이어서 처리한다 — 구간 파일 이름을 새로 배정하지
-                # 않고 그때의 경로를 그대로 쓴다. 새로 배정하면 남아 있는 구간 파일 때문에
-                # 모든 구간이 새 이름(" (n)")을 받는다
-                paths = reserve_section_output_paths(resume.paths, resume.done)
-                # 끝내지 않은 구간의 이름이 그사이 다른 것에 차지돼 바뀌었어도 기록의 경로는 앞 실행의
-                # 것 그대로 넘긴다 — 엔진이 그 경로에서 남긴 본문을 찾아 새 이름으로 옮긴다 (#392)
+                # 않고 그때의 경로를 후보로 보낸다. 새로 배정하면 남아 있는 구간 파일 때문에
+                # 모든 구간이 새 이름(" (n)")을 받는다. 끝내지 않은 구간의 이름을 디스크의 파일이
+                # 차지했으면 후보가, 다른 다운로드가 예약했으면 엔진이 바꾼다. 기록의 경로는
+                # 앞 실행의 것 그대로 넘긴다 — 엔진이 그 경로에서 남긴 본문을 찾아 새 이름으로
+                # 옮긴다 (#392)
+                paths = resumed_section_candidates(resume.paths, resume.done)
                 item.sections_done = len(resume.done)
             else:
+                # 기록을 쓰지 않는다 — 기록이 가리키는 moov 파일도 버린다 (#818)
+                discard_record_moov(item.section_retry)
                 item.section_retry = None
                 # 파일 번호는 구간 목록의 순서다 — 뺀 구간의 번호는 비운다(3개 중 2번을 빼면
                 # _1 · _3). 번호를 당기면 유저가 정한 순서와 파일 이름이 어긋난다
-                numbered = build_section_output_paths(
+                numbered = section_output_candidates(
                     item.download_path,
                     ensure_file_name(item),
                     item.resolution,
                     len(selections),
                     AS_IS_TEMPLATE,
                 )
-                release_output_paths(numbered[number] for number in unfit)
                 paths = tuple(numbered[number] for number in kept)
                 item.sections_done = 0
             item.sections_failed = 0
             if self._excluded and item.sections_done == len(kept):
                 # 받을 구간이 없다 — 전부 빠졌거나, 남은 구간은 이전 실행이 이미 끝냈다.
                 # 엔진에 넘기지 않고 실패로 끝낸다
-                release_output_paths(paths)
                 item.sections_failed = self._excluded
                 self._spec = None
                 self._moov = None
@@ -312,9 +336,19 @@ class DownloadViewModel(QObject):
             on_failed_key=partial(self._relay_failed, attempt),
             on_failed_record=partial(self._relay_failed_record, attempt),
             on_merge_start=partial(self._engineMerge.emit, attempt),
+            **self._acceptedRelay(attempt),
         )
         self.task.attach(self.handle)  # 엔진 대리면 버튼의 전이를 명령으로 보낸다 (#812)
         self._beginWork()
+
+    def _acceptedRelay(self, attempt: int) -> dict:
+        """엔진 대리에만 넘기는 받은 경로 콜백 (#818). 서비스(대역 포함)에는 받은 경로 통지가 없다.
+
+        서비스를 바로 쓰면 예약 · 경로는 부르는 쪽 그대로다 — 바꿀 것이 없다.
+        """
+        if not isinstance(self._service, EngineClient):
+            return {}
+        return {"on_accepted": partial(self._engineAccepted.emit, attempt)}
 
     def prepareRetry(self, item: ContentItem) -> None:
         """실패 카드의 재시도를 누른 순간에 한 번, 끝낸 구간의 파일이 그대로 있는지 확인한다 (#309).
@@ -450,17 +484,30 @@ class DownloadViewModel(QObject):
         그때 수행된다. 재시작 충돌은 산출물 경로 유일화(#105)가 막는다.
 
         "준비 중" 타이머도 여기서 멈춘다 (#309) — 정리된 작업이나 지운 카드에 타이머가 닿지 않게.
+
+        상한 안에 끝났으면 큐에 남은 이 뷰모델의 통지를 여기서 받는다 (#819). 엔진은 끝나기 전에
+        실패 통지를 보낸다 — 정지를 기다리는 사이 새 기록과 함께 실패했으면 그 통지가 큐에 있다.
+        앱을 닫을 때는 이 뒤로 큐가 돌지 않아, 여기서 받지 않으면 그 기록의 moov 파일을 잃는다.
+        핸들을 비운 뒤에 받으므로 기록은 카드에 실리지 않는다(_dropLateRecord).
         """
         self._endPreparing()
-        if self.handle is not None and not self.handle.wait(_HANDLE_WAIT_TIMEOUT_S):
+        handle = self.handle
+        ended = True
+        if handle is not None and not handle.wait(_HANDLE_WAIT_TIMEOUT_S):
             logger.warning(
                 "워커가 %.0f초 안에 끝나지 않아 대기를 포기한다 — 슬롯 방출 (#137)",
                 _HANDLE_WAIT_TIMEOUT_S,
             )
-            self._service.abandon(self.handle)
+            self._service.abandon(handle)
+            self._unended.append((handle, self.item, self._attempt))
+            ended = False
+        if handle is not None:
+            self._released = (self._attempt, self.item)
         self.handle = None
         self.task = None
         self._endWork()
+        if handle is not None and ended:
+            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
 
     # ============ 워커 스레드 콜백 (emit까지만 수행) ============
 
@@ -582,6 +629,26 @@ class DownloadViewModel(QObject):
         if attempt == self._attempt and self.task is not None:
             item.setDownloadState(state)
 
+    def _onEngineAccepted(self, attempt: int, paths: tuple[str, ...]) -> None:
+        """엔진이 예약한 구간 파일 경로를 카드와 제출한 값에 옮긴다 (#818). 메인 스레드에서 돈다.
+
+        후보와 같으면 할 일이 없다. 다르면(다른 다운로드가 쥔 이름이라 엔진이 바꿨다) 카드의
+        ``section_paths``(완료 카드의 폴더 열기)와 제출한 값(뺀 구간이 있는 완료가 이어받기 모델에
+        쓴다)을 바꾸고, 다운로드 로그에 바뀐 이름을 한 줄 적는다 — 시작 정보 블록은 후보로 적혀 있다.
+        앞 시도의 것은 버린다.
+        """
+        item, spec = self.item, self._spec
+        if attempt != self._attempt or item is None or spec is None or not paths:
+            return
+        paths = tuple(paths)
+        if paths == tuple(spec.selection_paths):
+            return
+        if self.task is not None:
+            self.task.logger.log_section_paths_changed(spec.selection_paths, paths)
+            self.task.data.content.selection_paths = paths
+        self._spec = dataclasses.replace(spec, selection_paths=paths)
+        item.section_paths = paths
+
     def _syncSections(self, *_args) -> None:
         """엔진의 구간 상태(완료 · 실패한 구간 수)를 아이템에 옮긴다 (#309). 메인 스레드에서 돈다.
 
@@ -638,7 +705,10 @@ class DownloadViewModel(QObject):
             self.removeThreads()
             self.failed.emit(item, self._outsideVideoMessage())
             return
-        item.section_retry = None  # 모든 구간을 만들었다 — 이어받을 것이 없다
+        # 모든 구간을 만들었다 — 이어받을 것이 없다. 구간 없이 받은 카드에 남은 옛 기록의 moov
+        # 파일도 지운다 — 기록을 버리면 그 경로를 잃는다 (#818)
+        discard_record_moov(item.section_retry)
+        item.section_retry = None
         download_time = clock_text(self.handle.elapsed_seconds())
         self.removeThreads()
         self.finished.emit(item, download_time)
@@ -689,10 +759,10 @@ class DownloadViewModel(QObject):
         if attempt == self._attempt and self.item is not None:
             # 병합 표시는 실패면 끈다 — 같은 시도의 병합 시작보다 뒤에 와 그것을 덮는다 (#484)
             self.item.post_process = False
-        if attempt != self._attempt:
-            return
-        if self.handle is None:
-            # 실패 도착 전에 사용자가 중지·정리를 마친 경우 (완료 경로의 가드와 동일)
+        if attempt != self._attempt or self.handle is None:
+            # 앞 시도의 실패이거나, 실패 도착 전에 사용자가 중지·정리를 마쳤다 (완료 경로의 가드와
+            # 동일). 카드에 싣지 않는 기록의 moov 파일은 앱이 지운다 (#819)
+            self._dropLateRecord(attempt, record)
             return
         item = self.item
         if counters is not None:
@@ -703,7 +773,11 @@ class DownloadViewModel(QObject):
             # 처리한다. 남기지 않은 실패(전송 실패 등)는 아이템에 있던 것을 그대로 둔다.
             # 카드는 기록에서 만든 모델을 든다 — 해석된 객체는 없고, 엔진이 기록의 임시 폴더와
             # 확인 값으로 다시 만든다 (#812)
+            replaced = item.section_retry
             item.section_retry = (self._resume_key, SectionResume.from_record(record))
+            if _retry_moov_path(replaced) != _record_moov_path(record):
+                # 카드가 바꾼 옛 기록의 moov 파일 — 호스트는 남긴다. 카드가 받은 뒤에 지운다 (#819)
+                discard_record_moov(replaced)
         self._endPreparing()
         log_process_memory("다운로드 끝")
         self._dropHead()
@@ -713,6 +787,36 @@ class DownloadViewModel(QObject):
         self.task = None
         self._endWork()
         self.failed.emit(item, self._failure_message(key))
+
+    def _dropLateRecord(self, attempt: int, record: ResumeRecord | None) -> None:
+        """카드에 싣지 않는 실패 기록의 moov 파일을 지운다 (#819). 메인 스레드에서 돈다.
+
+        정지 · 정리로 놓은 시도의 기록만 다룬다. 카드는 정지로 끝났다 — 정지가 카드의 기록을 바꾸지
+        않듯 늦게 온 기록도 카드에 싣지 않는다. 호스트는 기록이 가리키는 파일을 남기므로, 아무도
+        들지 않는 그 파일은 여기서 지운다. 카드의 기록이 같은 파일을 가리키면 남긴다. 놓은 시도가
+        아니면(어느 카드의 것인지 모른다) 건드리지 않는다.
+        """
+        path = _record_moov_path(record)
+        found = self._releasedItem(attempt)
+        if path is None or found is None:
+            return
+        if path == _retry_moov_path(getattr(found[0], "section_retry", None)):
+            return
+        discard_moov_file(record.moov_file)
+
+    def _releasedItem(self, attempt: int) -> tuple[ContentItem | None] | None:
+        """정지 · 정리로 놓은 그 시도의 카드를 찾는다. 놓은 시도가 아니면 None (#819).
+
+        마지막에 놓은 시도와, 상한 안에 끝나지 않아 아직 도는 시도(``_unended``)에서 찾는다 — 뒤의
+        시도를 정리해도 앞 시도의 늦은 기록이 어느 카드의 것인지 잃지 않는다. 카드가 없으면 (None,)이다.
+        """
+        released = self._released
+        if released is not None and released[0] == attempt:
+            return (released[1],)
+        for _handle, item, number in self._unended:
+            if number == attempt:
+                return (item,)
+        return None
 
     def _failure_message(self, failure: str | BaseException | None) -> str:
         """실패 사유를 유저 표시용 번역 문자열로 바꾼다. 매핑에 없으면 빈 문자열.
@@ -809,7 +913,22 @@ def _engine_service() -> DownloadService:
         key_resolver=resolve_aes_key,
         # 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309)
         user_interacting=user_interacting,
+        # 엔진이 moov 파일로 만든 색인이 사라지면 프로세스 메모리를 적는다 (#818)
+        index_watcher=watch_section_head,
     )
+
+
+def _record_moov_path(record: ResumeRecord | None) -> str | None:
+    """실패 기록이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    if record is None or record.moov_file is None:
+        return None
+    return record.moov_file.path
+
+
+def _retry_moov_path(retry: tuple[object, SectionResume] | None) -> str | None:
+    """카드가 든 이어받기 기록(``item.section_retry``)이 가리키는 moov 파일 경로. 없으면 None (#819)."""
+    moov_file = None if retry is None else getattr(retry[1], "moov_file", None)
+    return None if moov_file is None else moov_file.path
 
 
 def _resume_key(item: ContentItem) -> tuple:
@@ -870,8 +989,8 @@ def _resume_for_edited_sections(
     끝낸 구간이 하나도 없으면(순서를 바꾼 경우 등) None이다 — 기록을 버리고 처음부터 받는다.
 
     파일 이름은 번호를 따른다. 그때 있던 번호는 그때의 경로를 그대로 후보로 두고, 새로 생긴
-    번호만 새로 배정한다. 후보 자리에 이미 파일이 있으면(값이 바뀐 구간의 옛 파일) 시작할 때
-    ``reserve_section_output_paths``가 피한다 — 덮어쓰지 않는다.
+    번호만 새 후보를 만든다(예약하지 않는다, #818). 후보 자리에 이미 파일이 있거나 다른 다운로드가
+    쥔 이름이면(값이 바뀐 구간의 옛 파일 등) 엔진이 예약할 때 피한다 — 덮어쓰지 않는다.
 
     받아 둔 것 가운데 구간 목록에 묶인 것은 넘기지 않는다 — mp4의 임시 원본은 그때의 구간
     범위만 담고 있다. 구간과 무관한 것(moov · 플레이리스트 · 받아 둔 세그먼트)은 그대로 넘긴다.
@@ -895,15 +1014,14 @@ def _resume_for_edited_sections(
     )
     if not kept:
         return None
-    # 새로 생긴 번호의 이름만 얻는다 — 배정은 예약까지 하므로 곧바로 풀고, 시작할 때 다시 예약한다
-    numbered = build_section_output_paths(
+    # 새로 생긴 번호의 이름만 얻는다 — 예약은 엔진이 받을 때 한다
+    numbered = section_output_candidates(
         item.download_path,
         ensure_file_name(item),
         item.resolution,
         len(selections),
         AS_IS_TEMPLATE,
     )
-    release_output_paths(numbered)
     paths = tuple(
         resume.paths[number] if number < len(resume.paths) else numbered[number]
         for number in range(len(selections))

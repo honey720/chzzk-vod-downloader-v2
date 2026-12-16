@@ -29,6 +29,7 @@ import re
 import shutil
 import tempfile
 import threading
+import uuid
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -102,6 +103,8 @@ TEMPLATE_TOO_LONG = "length"
 # 값은 비교용으로 정규화한 절대 경로다
 _reserved_paths: set[str] = set()
 _reserved_lock = threading.Lock()
+# 구간 파일 이름(확장자 앞)에서 앞서 붙인 " (k)" — `_N` 뒤에만 온다 (#818)
+_SECTION_SUFFIX = re.compile(r"(.*_\d+) \((\d+)\)")
 
 
 def sanitize_filename(name: str) -> str:
@@ -276,6 +279,58 @@ def build_section_output_paths(
     return tuple(paths)
 
 
+def section_output_candidates(
+    directory: str,
+    title: str,
+    resolution: int,
+    count: int,
+    template: str = DEFAULT_NAME_TEMPLATE,
+    fields: NameFields = NameFields(),
+) -> tuple[str, ...]:
+    """구간 다운로드의 산출물 경로 후보 count개를 만든다 — 예약하지 않는다 (#818).
+
+    이름은 ``build_section_output_paths``와 같다. 디스크에 있는 이름과 남긴 임시 파일이 있는 이름만
+    피해 " (n)"을 붙이고, 프로세스의 예약 표는 보지 않는다. 다운로드를 시작하는 앱이 부르고, 예약은
+    엔진이 받은 뒤 ``reserve_new_section_output_paths``로 한다 — 예약 표가 엔진 쪽에 있다.
+    """
+    return tuple(
+        _first_free(
+            _candidate_path(directory, title, resolution, "", f"_{number}", template, fields),
+            _has_kept_files,
+        )
+        for number in range(1, count + 1)
+    )
+
+
+def resumed_section_candidates(paths: Iterable[str], kept: Collection[int]) -> tuple[str, ...]:
+    """이전 실행의 구간 파일 경로로 이어받을 때의 후보 경로를 만든다 — 예약하지 않는다 (#818).
+
+    ``reserve_section_output_paths``에서 예약 표만 뺀 것이다. ``kept``(끝낸 구간 번호, 0부터)의 경로는
+    그대로 두고, 나머지는 디스크에 파일이 있을 때만 " (n)"을 붙인다. 예약은 엔진이 기록의 경로로
+    ``reserve_section_output_paths``를 불러 한다.
+    """
+    return tuple(
+        path if number in kept else _first_free(path, lambda p: False)
+        for number, path in enumerate(paths)
+    )
+
+
+def reserve_new_section_output_paths(paths: Iterable[str]) -> tuple[str, ...]:
+    """새로 받는 구간 다운로드의 후보 경로를 예약 표로 다시 검사해 예약한다 (#818).
+
+    후보(``section_output_candidates``)가 다른 다운로드가 예약한 이름이면 그 구간에만 다음 번호
+    " (n)"을 붙인다 — 후보가 이미 " (k)"를 달았으면 k 다음부터 찾는다. 결과는 같은 때에
+    ``build_section_output_paths``를 부른 것과 같다. 끝나면 ``release_output_paths``로 푼다.
+    """
+    reserved = []
+    with _reserved_lock:
+        for path in paths:
+            path = _next_free(path, lambda p: _path_key(p) in _reserved_paths or _has_kept_files(p))
+            _reserved_paths.add(_path_key(path))
+            reserved.append(path)
+    return tuple(reserved)
+
+
 def reserve_section_output_paths(paths: Iterable[str], kept: Collection[int]) -> tuple[str, ...]:
     """이전 실행이 배정한 구간 파일 경로를 그대로 다시 예약한다 (#309).
 
@@ -438,6 +493,24 @@ def _first_free(path: str, taken) -> str:
     return candidate
 
 
+def _next_free(path: str, taken) -> str:
+    """``_first_free``와 같되, 구간 이름 끝의 " (k)"는 떼고 그 다음 번호부터 찾는다 (#818).
+
+    구간 이름은 늘 ``_N``으로 끝나므로 그 뒤의 " (k)"만 앞서 붙인 번호로 본다. 번호 k 아래는
+    후보를 만들 때 디스크 · 남긴 임시 파일로 이미 피한 이름이다.
+    """
+    if not (os.path.exists(path) or taken(path)):
+        return path
+    stem, ext = os.path.splitext(path)
+    numbered = _SECTION_SUFFIX.fullmatch(stem)
+    base, n = (numbered.group(1), int(numbered.group(2))) if numbered else (stem, 0)
+    while True:
+        n += 1
+        candidate = f"{base} ({n}){ext}"
+        if not (os.path.exists(candidate) or taken(candidate)):
+            return candidate
+
+
 def _named_parts(
     title: str, resolution: int | str, tag: str, template: str, fields: NameFields
 ) -> tuple[str, tuple[str, ...]]:
@@ -572,11 +645,23 @@ _SEPARATION_SPEED_MARGIN = 2.0
 # 이 자리에서 그대로 쓴다 — 실제 폴더 구분은 이름이 아니라 위치(시스템
 # 임시 폴더 vs 산출물 폴더)가 하므로 문제되지 않는다
 _SCRATCH_SUBDIR = "CVDv2_scratch"
+# 스크래치 폴더 아래 moov 파일을 두는 하위 폴더 (#818)
+_MOOV_SUBDIR = "moov"
 
 
 def _scratch_base_dir() -> str:
     """시스템 임시 폴더 아래 앱 전용 스크래치 디렉토리 경로."""
     return os.path.join(tempfile.gettempdir(), _SCRATCH_SUBDIR)
+
+
+def moov_file_path() -> str:
+    """구간을 정할 때 받은 moov를 엔진에 넘길 파일의 새 경로 — 부를 때마다 다른 이름이다 (#818).
+
+    시스템 임시 폴더의 앱 전용 폴더 아래 ``moov/<고유 이름>.mp4``다. 사용자 폴더에 쓰지 않는다 —
+    산출물 이름은 엔진이 예약한 뒤에야 정해져 그 이름에서 파생할 수 없다. 포터블 실행도 같은
+    자리다. 폴더는 쓰는 쪽이 만든다.
+    """
+    return os.path.join(_scratch_base_dir(), _MOOV_SUBDIR, f"{uuid.uuid4().hex}.mp4")
 
 
 def _same_volume(a: str, b: str) -> bool:

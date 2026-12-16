@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from core.media.fmp4_index import Fmp4Head
 from core.media.mp4_index import Mp4Head, PendingMp4Head
+from core.models.engine_wire import FileRef
 from core.models.plan import TimeRange
 from core.models.section_resume import SectionResume
 from core.media.ts_index import TsHead
@@ -71,8 +72,8 @@ class Content:
     # 받을 구간 목록 (#309). 빈 튜플 = 전체 다운로드(기존 동작). 순서가 구간 번호다
     selections: tuple[TimeRange, ...] = ()
     # 구간마다의 산출물 경로 — selections와 같은 순서·같은 길이. 다운로드를 시작하는 쪽이
-    # core.utils.paths.build_section_output_paths로 배정한다. 구간이 있으면 output_path는
-    # 쓰지 않는다
+    # core.utils.paths.build_section_output_paths로 배정한다(엔진 호스트를 거치면 앱이 후보를
+    # 만들고 호스트가 예약한다, #818). 구간이 있으면 output_path는 쓰지 않는다
     selection_paths: tuple[str, ...] = ()
     # 구간을 정하면서 이미 받은 moov (core.media.mp4.fetch_mp4_head의 결과). 넘기면 엔진이
     # moov를 다시 받지 않는다. base_url의 파일에서 읽은 것이어야 한다. None이면 엔진이 받는다
@@ -81,6 +82,10 @@ class Content:
     # 결과). 넘기면 엔진이 다시 받지 않는다 — 해석은 한 번만 돈다(다른 쪽이 해석하는 중이면
     # 엔진이 기다려 그 색인을 쓴다). mp4_head가 있으면 그것을 쓴다
     mp4_pending: PendingMp4Head | None = None
+    # 구간을 정하면서 받은 moov를 쓴 파일(원본의 0부터 moov 끝까지, #818). 엔진 프로세스에는 객체를
+    # 넘길 수 없어 앱 대리가 이 파일을 쓰고 호스트가 여기에 옮긴다. 엔진이 읽어 해석하고, 없거나
+    # 크기가 다르면 새로 받는다. mp4_head · mp4_pending이 있으면 그것을 쓴다
+    moov_file: FileRef | None = None
     # 구간을 정하면서 이미 받은 플레이리스트·초기화 세그먼트·moof
     # (core.sections.hls_fmp4.fetch_fmp4_head의 결과). 넘기면 엔진이 다시 받지 않는다.
     # 인코딩 전 다시보기(m3u8)에 쓴다. None이면 엔진이 받는다
