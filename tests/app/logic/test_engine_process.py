@@ -44,7 +44,8 @@ command = None if mode == "engine" else [sys.executable, "-c", "import time; tim
 transport = ChildProcessTransport.launch(data_dir, command=command)
 if mode == "engine":
     transport.receive()  # ready를 받고 첫 heartbeat까지 — 엔진이 다 떴다
-print(transport.process.pid, flush=True)
+# engine: ready가 실은 엔진 pid(Windows venv 런처를 거쳐도 실제 엔진) · sleeper: 띄운 프로세스 pid
+print(transport.ready.pid if mode == "engine" else transport.process.pid, flush=True)
 time.sleep(120)
 """
 
