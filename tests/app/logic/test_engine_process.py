@@ -25,6 +25,11 @@ from core.models.download_data import DownloadData
 from core.models.engine_wire import PROTOCOL, HelloCommand, decode
 from tests.support.layers import ROOT_DIR
 
+# Windows venv의 python.exe는 실제 인터프리터를 자식으로 다시 띄우는 런처다 — 그때는 띄운 프로세스 pid와
+# 엔진(인터프리터) pid가 다르다. 실행 파일 · 런처 없는 인터프리터는 같다
+VENV_LAUNCHER = sys.platform == "win32" and sys.executable != getattr(
+    sys, "_base_executable", sys.executable
+)
 WAIT = 15.0  # 자식 프로세스가 뜨고 답하기를 기다리는 한도(초) — 파이썬 시작 · import 포함
 GONE_WAIT = 10.0  # 앱이 죽은 뒤 엔진이 끝나기를 기다리는 한도(초)
 
@@ -148,12 +153,17 @@ def test_engine_answers_hello_with_ready_and_its_pid(child: ChildProcessTranspor
     """엔진 프로세스는 hello에 프로토콜 번호와 자기 pid를 실은 ready로 답해야 한다.
 
     ChildProcessTransport.launch(임시 폴더) → 첫 통지를 읽음(ready 뒤 heartbeat)
-    -> ready.protocol == PROTOCOL · ready.pid == 띄운 프로세스 pid · 돌려준 줄은 heartbeat
+    -> ready.protocol == PROTOCOL · ready.pid == 띄운 프로세스 pid(Windows venv 런처면 0보다 큼) ·
+    돌려준 줄은 heartbeat
     """
     line = _call_with_timeout(child.receive)
 
     assert child.ready is not None
-    assert (child.ready.protocol, child.ready.pid) == (PROTOCOL, child.process.pid)
+    assert child.ready.protocol == PROTOCOL
+    if VENV_LAUNCHER:
+        assert child.ready.pid > 0
+    else:
+        assert child.ready.pid == child.process.pid
     assert json.loads(line)["t"] == "heartbeat"
 
 
@@ -435,7 +445,8 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     """CVDv2.py --engine-check는 자기 엔진 자식의 ready를 받아 ok인 JSON 한 줄을 찍고 0으로 끝나야 한다.
 
     CVDv2.py --engine-check 실행(표준 입력 비움)
-    -> 종료 코드 0 · 표준 출력 JSON 한 줄 · ok 참 · ready.pid == engine_pid · engine_exit 0
+    -> 종료 코드 0 · 표준 출력 JSON 한 줄 · ok 참 · ready.pid == engine_pid(Windows venv 런처면 0보다
+    큼) · engine_exit 0
     """
     result = subprocess.run(
         [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check"],
@@ -449,7 +460,10 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     [line] = result.stdout.decode("utf-8").splitlines()
     report = json.loads(line)
     assert report["ok"] is True
-    assert report["ready"]["pid"] == report["engine_pid"]
+    if VENV_LAUNCHER:
+        assert report["ready"]["pid"] > 0
+    else:
+        assert report["ready"]["pid"] == report["engine_pid"]
     assert report["engine_exit"] == 0
 
 
