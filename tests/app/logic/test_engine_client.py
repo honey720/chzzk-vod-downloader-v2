@@ -261,3 +261,31 @@ def test_command_made_while_an_answer_is_applied_is_not_overwritten_by_that_answ
     assert job.wait(WAIT)
     assert task.state == DownloadState.PAUSED
     assert isinstance(transport.sent[-1], PauseCommand)
+
+
+def _unlaunchable() -> _Transport:
+    raise FileNotFoundError("engine executable not found")  # Popen이 내는 OSError
+
+
+def test_launch_failure_reports_the_attempt_failed_from_another_thread() -> None:
+    """전송 공장이 OSError를 내면 그 시도는 다른 스레드에서 실패 · ended로 끝나야 한다.
+
+    전송 공장이 FileNotFoundError → 제출 1번 → 정지 명령
+    -> 키 콜백 1번(키 None), 콜백을 부른 스레드 != 제출한 스레드, wait() 참
+    """
+    client = EngineClient(_unlaunchable)
+    data = _data()
+    failures: list[tuple[str | None, int]] = []
+    failed = threading.Event()
+
+    def on_failed_key(key: str | None, counters: DownloadCounters | None) -> None:
+        failures.append((key, threading.get_ident()))
+        failed.set()
+
+    job = client.submit(data.content, data=data, on_failed_key=on_failed_key)
+    job.run_command("stop", lambda: True, always=True)  # 엔진이 없으면 명령은 버린다
+
+    assert job.wait(WAIT)
+    assert failed.wait(WAIT)
+    assert [key for key, _thread in failures] == [None]
+    assert failures[0][1] != threading.get_ident()
