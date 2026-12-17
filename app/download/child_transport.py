@@ -270,7 +270,8 @@ def run_engine_check() -> int:
     shutil.rmtree(data_dir, ignore_errors=True)
     ok = bool(result.get("ready")) and result.get("engine_exit") == 0
     result["ok"] = ok
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    # ASCII로만 쓴다 — 표준 출력 인코딩은 OS 로케일을 따르므로(Windows cp1252 등) 한글을 그대로 쓰면 깨진다
+    sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
     sys.stdout.flush()
     return 0 if ok else 1
 
