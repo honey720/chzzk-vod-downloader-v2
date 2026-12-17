@@ -20,6 +20,8 @@ from core.services.engine_host import EngineHost, TaskLogger
 
 TRANSPORT_ENV = "CVDV2_TEST_ENGINE_TRANSPORT"  # "child"면 경계 테스트가 자식 전송의 줄 통로로 돈다
 CHILD = "child"  # TRANSPORT_ENV에서 자식 전송 회차를 고르는 값
+HOST_END_SECONDS = 5.0  # 통로를 닫을 때 호스트가 끝나기를 기다리는 한도(초)
+OPEN_PIPES: list["PipeEngineTransport"] = []  # 이 테스트가 만들고 아직 닫지 않은 줄 통로
 
 
 class PipeEngineTransport(ChildProcessTransport):
@@ -36,13 +38,27 @@ class PipeEngineTransport(ChildProcessTransport):
     ) -> None:
         command_read, command_write = os.pipe()
         notice_read, notice_write = os.pipe()
-        self.host: EngineHost = serve(
-            service,
-            os.fdopen(command_read, "rb"),
-            os.fdopen(notice_write, "wb"),
-            logger_factory=logger_factory,
-        )
-        super().__init__(os.fdopen(command_write, "wb"), os.fdopen(notice_read, "rb"))
+        self._engine_ends = (os.fdopen(command_read, "rb"), os.fdopen(notice_write, "wb"))
+        self._client_notices = os.fdopen(notice_read, "rb")
+        self.host: EngineHost = serve(service, *self._engine_ends, logger_factory=logger_factory)
+        super().__init__(os.fdopen(command_write, "wb"), self._client_notices)
+        OPEN_PIPES.append(self)
+
+    def shut(self) -> None:
+        """파이프 네 끝을 닫는다 — 명령 EOF로 호스트를 끝내고, 통지 EOF로 대리의 읽기 스레드를 끝낸다."""
+        self.close(timeout=HOST_END_SECONDS)
+        self.host.join(HOST_END_SECONDS)
+        for stream in (*self._engine_ends, self._client_notices):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def shut_open_pipes() -> None:
+    """이 테스트가 만든 줄 통로를 모두 닫는다 — 파이프 디스크립터가 테스트 뒤에 쌓이지 않게."""
+    while OPEN_PIPES:
+        OPEN_PIPES.pop().shut()
 
 
 def child_round() -> bool:

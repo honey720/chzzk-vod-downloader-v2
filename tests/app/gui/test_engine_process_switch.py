@@ -92,3 +92,23 @@ def test_switch_off_keeps_the_in_process_engine(
 
     assert len(made_services) == 1
     assert launches == []
+
+
+def test_switch_on_falls_back_to_in_process_when_settings_are_in_memory(
+    qapp, monkeypatch: pytest.MonkeyPatch, made_services: list[dict], launches: list[str]
+) -> None:
+    """CVDV2_ENGINE_PROCESS=1이어도 설정이 메모리 모드면 첫 제출의 전송은 같은 프로세스여야 한다.
+
+    환경 변수 "1" · settings.in_memory_mode() 참 → DownloadViewModel(content) → 대리의 전송 공장을 부름
+    -> 띄우기 0번 · 앱에서 만든 서비스 1개(공장을 부를 때)
+    """
+    monkeypatch.setenv(ENGINE_PROCESS_ENV, "1")
+    monkeypatch.setattr(settings, "in_memory_mode", lambda: True)
+
+    viewmodel = download_viewmodel.DownloadViewModel(_Content())
+    made_before_factory = len(made_services)
+    _transport_factory(viewmodel)()
+
+    assert made_before_factory == 0
+    assert launches == []
+    assert len(made_services) == 1

@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QWidget
 
+from app.download.child_transport import ENGINE_PROCESS_ENV
 from app.viewmodels import download_viewmodel
 from app.widgets import tip_bubble
 from app.widgets import view as view_module
@@ -18,7 +19,7 @@ from tests.app.gui.window_off_cursor import (
     pointer_outside_filtered,
     window_off_cursor_wanted,
 )
-from tests.support.engine_transports import PipeEngineTransport, child_round
+from tests.support.engine_transports import PipeEngineTransport, child_round, shut_open_pipes
 
 # 프로세스 하나에 하나 — 마지막 자리를 테스트 사이에도 기억한다
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
@@ -27,14 +28,18 @@ _WINDOW_OFF_CURSOR = WindowOffCursor()
 
 
 @pytest.fixture(autouse=True)
-def _engine_transport_round(monkeypatch: pytest.MonkeyPatch) -> None:
+def _engine_transport_round(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """자식 전송 회차면 제품 뷰모델의 같은 프로세스 전송을 자식 전송의 줄 통로로 바꾼다 (#825).
 
-    경계 테스트를 두 전송으로 각각 돈다(``tests/support/engine_transports.py``). 환경 변수가 없으면
-    아무것도 바꾸지 않는다.
+    경계 테스트를 두 전송으로 각각 돈다(``tests/support/engine_transports.py``). 제품 스위치
+    ``CVDV2_ENGINE_PROCESS``는 끈다 — 켜져 있으면 뷰모델이 실제 엔진 프로세스를 띄워 서비스 대역을
+    지나친다. 스위치를 재는 테스트는 스스로 다시 켠다. 끝나면 회차가 만든 파이프를 닫는다.
     """
+    monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
     if child_round():
         monkeypatch.setattr(download_viewmodel, "InProcessTransport", PipeEngineTransport)
+    yield
+    shut_open_pipes()
 
 
 @pytest.fixture(autouse=True)

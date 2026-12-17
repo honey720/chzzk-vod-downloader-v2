@@ -51,6 +51,8 @@ ENGINE_CRASH_NAME = (
 # 색인이 사라진 뒤 메모리를 적기까지 두는 틈(초) — 앱 쪽 알리미(section_edit)와 같은 값.
 # 약한 참조 알림은 객체가 사라지기 시작할 때 와 그 순간에는 메모리가 아직 풀리지 않았다
 INDEX_RELEASE_LOG_DELAY_SECONDS = 1.0
+# 끝날 때 로그 핸들러를 닫기를 기다리는 한도(초) — 파일 쓰기에 갇힌 워커가 잠금을 쥐면 넘는다
+LOG_SHUTDOWN_SECONDS = 2.0
 USAGE_EXIT_CODE = 2  # 인자가 틀렸거나 표준 입출력을 잡지 못했다
 
 
@@ -85,8 +87,19 @@ def main(argv: Sequence[str]) -> int:
     )
     host.join()
     logger.info("엔진 프로세스 끝: pid %d", os.getpid())
-    logging.shutdown()
+    _shutdown_logging(LOG_SHUTDOWN_SECONDS)
     return 0
+
+
+def _shutdown_logging(timeout: float) -> None:
+    """로그 핸들러를 비우고 닫되 한도까지만 기다린다.
+
+    파일 쓰기에 갇힌 워커가 핸들러 잠금을 쥐고 있으면 ``logging.shutdown``이 끝나지 않는다 — 한도가
+    지나면 기다리지 않고 돌아가 부르는 쪽이 프로세스를 끝낸다.
+    """
+    closer = threading.Thread(target=logging.shutdown, name="EngineLog-shutdown", daemon=True)
+    closer.start()
+    closer.join(timeout)
 
 
 def data_dir_of(argv: Sequence[str]) -> str | None:
