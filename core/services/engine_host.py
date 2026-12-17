@@ -284,6 +284,17 @@ class EngineHost:
                 daemon=True,
             ).start()
 
+    def wait_closing(self, timeout: float | None = None) -> bool:
+        """끝에 들어서기를 기다린다 — 명령 읽기 끝 · ``shutdown`` · 통지 쓰기 실패.
+
+        끝에 들어선 뒤의 정리(도는 시도 중지 · 기다림)는 ``join``으로 기다린다. 엔진 프로세스는
+        이 둘을 나눠 정리에만 시간 제한을 둔다 (#825).
+
+        Returns:
+            제한 시간 안에 끝에 들어섰는지
+        """
+        return self._closing.wait(timeout)
+
     def join(self, timeout: float | None = None) -> bool:
         """쓰기 스레드가 끝나기를 기다린다 — 끝(명령 읽기 끝 · shutdown) 뒤 도는 시도가 다 끝나면 끝난다.
 

@@ -261,7 +261,11 @@ class EngineClient:
         """
         if data.content is not content:
             raise ValueError("data.content가 제출한 content와 같은 객체여야 한다")
-        transport = self._ensure_started()
+        try:
+            transport = self._ensure_started()
+        except OSError:
+            logger.exception("엔진 프로세스를 띄우지 못했다 — 이 다운로드를 실패로 끝낸다")
+            transport = None
         with self._lock:
             self._attempt += 1
             key = (content.id, self._attempt)
@@ -277,6 +281,9 @@ class EngineClient:
                 on_accepted=on_accepted,
             )
             self._jobs[key] = job
+        if transport is None:
+            self._fail_unlaunched(job)
+            return job
         if transport.handover is not None:
             transport.handover.hand(key)
         self._send(
@@ -312,9 +319,35 @@ class EngineClient:
                 ).start()
             return self._transport
 
+    def _fail_unlaunched(self, job: EngineJob) -> None:
+        """엔진을 띄우지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
+
+        다른 스레드에서 넘긴다. 콜백은 읽기 스레드에서 불린다는 계약이라, 뷰모델은 콜백을 받으면
+        시그널을 emit하고 메인 스레드 슬롯에서 실패를 처리한다. ``submit``을 부른 스레드(메인)에서
+        바로 부르면 그 슬롯이 ``submit``이 돌아오기 전에 돌아, 아직 핸들이 없는 시도의 늦은
+        실패로 보고 버린다. 안내 키는 없다 — 엔진 다시 띄우기 · 새 안내는 다음 단계(P3b-3)다.
+        엔진은 다음 제출에서 다시 띄운다.
+        """
+
+        def fail() -> None:
+            with self._lock:
+                self._jobs.pop(job.key, None)
+            try:
+                _deliver_failure(job, None, DownloadCounters(), None)
+            except Exception:
+                logger.exception("엔진을 띄우지 못한 실패를 넘기지 못했다: %s", job.key)
+            finally:
+                job._ended.set()  # 뒤따르는 ended 통지가 없다 — 콜백이 실패해도 wait를 끝낸다
+
+        threading.Thread(target=fail, name="EngineClient-launch-failed", daemon=True).start()
+
     def _send(self, command) -> None:
-        """명령을 줄로 바꿔 보낸다."""
-        self._transport.send(encode(command))
+        """명령을 줄로 바꿔 보낸다. 엔진을 띄우지 못했으면 버린다 — 그 시도는 실패로 끝난다."""
+        transport = self._transport
+        if transport is None:
+            logger.debug("엔진이 없어 명령을 버린다: %s", type(command).__name__)
+            return
+        transport.send(encode(command))
 
     def _read_loop(self, transport: EngineTransport) -> None:
         """통지 줄을 읽어 그 시도의 콜백으로 넘긴다 — 읽기 스레드 본체."""

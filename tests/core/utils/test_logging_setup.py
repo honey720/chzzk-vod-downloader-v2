@@ -73,3 +73,33 @@ def test_setup_logging_is_idempotent(isolated_logging) -> None:
     logging_setup.setup_logging(str(isolated_logging / "logs"))
 
     assert len(logging.getLogger().handlers) == handler_count
+
+
+def test_file_name_picks_the_rotating_file(isolated_logging) -> None:
+    """file_name을 주면 회전 파일이 log_dir 안의 그 이름이어야 하고 app.log는 생기지 않아야 한다.
+
+    setup_logging(log_dir, file_name="engine.log") → 메시지 하나
+    -> log_dir/engine.log에 메시지 · log_dir/app.log 없음
+    """
+    logging_setup.setup_logging(str(isolated_logging / "logs"), file_name="engine.log")
+
+    logging.getLogger("smoke.engine").info("hello engine log")
+
+    engine_log = isolated_logging / "logs" / "engine.log"
+    assert "hello engine log" in engine_log.read_text(encoding="utf-8")
+    assert not (isolated_logging / "logs" / logging_setup.LOG_FILE_NAME).exists()
+
+
+def test_console_off_adds_only_the_rotating_file(isolated_logging) -> None:
+    """console=False면 루트 로거에 회전 파일 핸들러만 더해야 한다(콘솔 핸들러 없음).
+
+    setup_logging(log_dir, console=False)
+    -> 더해진 핸들러 1개 · RotatingFileHandler
+    """
+    before = set(logging.getLogger().handlers)
+
+    logging_setup.setup_logging(str(isolated_logging / "logs"), console=False)
+
+    added = [h for h in logging.getLogger().handlers if h not in before]
+    assert len(added) == 1
+    assert isinstance(added[0], logging.handlers.RotatingFileHandler)

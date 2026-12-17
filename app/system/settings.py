@@ -527,6 +527,11 @@ def normalize_settings(raw: dict) -> dict:
 _memory: dict | None = None
 
 
+def in_memory_mode() -> bool:
+    """이번 실행이 설정을 메모리에만 두고 도는지 — 그때는 다른 프로세스가 DB에서 같은 설정을 읽지 못한다 (#825)."""
+    return _memory is not None
+
+
 def _enter_memory_mode(reason: str) -> None:
     """이번 실행 동안 DB에 쓰지 않고 메모리 안 기본값으로 돈다 — 경고는 이때 한 번."""
     global _memory
