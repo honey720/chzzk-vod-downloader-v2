@@ -429,3 +429,25 @@ def test_index_release_is_logged_without_qt(monkeypatch: pytest.MonkeyPatch) -> 
     while not logged and time.monotonic() < deadline:
         time.sleep(0.01)
     assert logged == ["색인을 놓은 뒤"]
+
+
+def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
+    """CVDv2.py --engine-check는 자기 엔진 자식의 ready를 받아 ok인 JSON 한 줄을 찍고 0으로 끝나야 한다.
+
+    CVDv2.py --engine-check 실행(표준 입력 비움)
+    -> 종료 코드 0 · 표준 출력 JSON 한 줄 · ok 참 · ready.pid == engine_pid · engine_exit 0
+    """
+    result = subprocess.run(
+        [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT * 4,
+        cwd=ROOT_DIR,
+    )
+
+    assert result.returncode == 0, result.stderr
+    [line] = result.stdout.decode("utf-8").splitlines()
+    report = json.loads(line)
+    assert report["ok"] is True
+    assert report["ready"]["pid"] == report["engine_pid"]
+    assert report["engine_exit"] == 0

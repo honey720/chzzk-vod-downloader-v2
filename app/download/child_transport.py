@@ -205,3 +205,66 @@ class ChildProcessTransport:
         self.ready = notice
         logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)
         return True
+
+
+ENGINE_CHECK_FLAG = (
+    "--engine-check"  # 실행 파일이 엔진 자식을 띄워 hello/ready를 보고 결과를 찍는다
+)
+ENGINE_CHECK_SECONDS = 30.0  # 점검에서 ready를 기다리는 한도(초) — 실행 파일 시작 · 풀기 포함
+
+
+def run_engine_check() -> int:
+    """엔진 자식을 띄워 ``hello``/``ready``를 주고받고 결과를 표준 출력에 JSON 한 줄로 찍는다.
+
+    ``CVDv2.py --engine-check``가 부른다. 실행 파일에서만 확인되는 것(자식 실행 명령 · 파이프
+    핸들)을 runner ``build-run``으로 보는 점검이다 — build-run은 빈 표준 입력으로 띄우므로 실행 파일이
+    스스로 엔진을 띄운다. 데이터 폴더는 새 임시 폴더다(사용자 데이터 폴더에 쓰지 않는다). 로그 파일
+    끝을 결과에 옮긴 뒤 지운다.
+
+    Returns:
+        종료 코드 — ``ready``를 받고 엔진이 0으로 끝났으면 0, 아니면 1
+    """
+    import json
+    import shutil
+    import tempfile
+
+    data_dir = tempfile.mkdtemp(prefix="cvdv2-engine-check-")
+    result: dict[str, object] = {
+        "compiled": _COMPILED,
+        "executable": sys.executable,
+        "argv0": sys.argv[0],
+        "command": engine_command(data_dir),
+    }
+    try:
+        transport = ChildProcessTransport.launch(data_dir)
+    except OSError as e:
+        result["error"] = f"launch: {e}"
+    else:
+        first: list[str | None] = []
+        reader = threading.Thread(target=lambda: first.append(transport.receive()), daemon=True)
+        reader.start()
+        reader.join(ENGINE_CHECK_SECONDS)
+        ready = transport.ready
+        result["ready"] = None if ready is None else {"protocol": ready.protocol, "pid": ready.pid}
+        result["engine_pid"] = transport.process.pid
+        result["first_line_after_ready"] = first[0] if first else None
+        transport.close(timeout=ENGINE_CHECK_SECONDS)
+        result["engine_exit"] = transport.process.poll()
+        result["files"] = _check_files(os.path.join(data_dir, "logs"))
+    shutil.rmtree(data_dir, ignore_errors=True)
+    ok = bool(result.get("ready")) and result.get("engine_exit") == 0
+    result["ok"] = ok
+    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    return 0 if ok else 1
+
+
+def _check_files(logs_dir: str) -> dict[str, str]:
+    """점검의 엔진 로그 폴더 파일 — 이름 → 끝 2,000자."""
+    files: dict[str, str] = {}
+    if not os.path.isdir(logs_dir):
+        return files
+    for name in sorted(os.listdir(logs_dir)):
+        with open(os.path.join(logs_dir, name), encoding="utf-8", errors="replace") as f:
+            files[name] = f.read()[-2000:]
+    return files

@@ -9,6 +9,11 @@ if __name__ == "__main__" and "--engine" in sys.argv[1:]:
 
     # 갇힌 워커 스레드가 남아도 프로세스가 끝나게 os._exit로 끝낸다 — 로그는 main이 닫았다
     os._exit(engine_main(sys.argv[1:]))
+# 실행 파일 점검(--engine-check) — 엔진 자식을 띄워 hello/ready를 보고 결과 한 줄을 찍는다 (#825)
+if __name__ == "__main__" and "--engine-check" in sys.argv[1:]:
+    from app.download.child_transport import run_engine_check
+
+    sys.exit(run_engine_check())
 
 import logging
 from PySide6.QtWidgets import QApplication
