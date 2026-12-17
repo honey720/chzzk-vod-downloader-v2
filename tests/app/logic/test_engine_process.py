@@ -490,3 +490,109 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
     finally:
         _force_end(transport.process.pid)
         transport.process.wait()
+
+
+# 로그 핸들러 잠금을 쥔 워커가 있는 엔진 대역. 인자: --engine --data-dir <폴더> <idle | job>
+# idle: 호스트를 띄운 뒤 잠금을 쥔다 — 끝 로그가 막힌다
+# job: 서비스가 제출을 받을 때 잠금을 쥐고, 그 시도는 끝내지 않는다 — 호스트의 남은 시도 경고가 막힌다
+_LOCKED_LOG_ENGINE = r"""
+import logging, os, sys, threading, time
+from app.download import engine_process
+from core.services import engine_host
+
+engine_process.SHUTDOWN_GRACE_SECONDS = 0.5
+engine_host.SHUTDOWN_GRACE_SECONDS = 0.5
+data_dir, mode = sys.argv[-2], sys.argv[-1]
+held = threading.Event()
+
+
+def hold_log_locks():
+    for handler in logging.getLogger().handlers:
+        handler.acquire()
+    with open(os.path.join(data_dir, "locked"), "w") as marker:
+        marker.write("1")
+    held.set()
+    time.sleep(120)
+
+
+def grab():
+    threading.Thread(target=hold_log_locks, daemon=True).start()
+    held.wait()
+
+
+class Handle:
+    def stop(self):
+        return True
+
+
+class Service:
+    def submit(self, content, **options):
+        grab()
+        return Handle()
+
+    def abandon(self, handle):
+        return False
+
+
+real_serve = engine_process.serve
+
+
+def serve(*args, **kwargs):
+    host = real_serve(*args, **kwargs)
+    if mode == "idle":
+        grab()
+    return host
+
+
+engine_process.engine_service = Service
+engine_process.serve = serve
+os._exit(engine_process.main(sys.argv[1:-1]))
+"""
+
+
+@pytest.mark.parametrize("mode", ["idle", "job"])
+def test_engine_ends_while_a_worker_holds_the_log_handler_lock(tmp_path: Path, mode: str) -> None:
+    """다른 스레드가 로그 핸들러 잠금을 쥐고 있어도 명령 파이프가 닫히면 엔진은 스스로 끝나야 한다.
+
+    잠금을 쥐는 엔진 대역(끝내지 않는 시도 한도 0.5초) — idle: 호스트를 띄운 뒤 잠금 ·
+    job: 제출을 받을 때 잠금 → 잠금 표식 확인 → close(timeout=10)
+    -> 종료 코드 0(terminate 아님) · engine.log에 끝 로그 없음
+    """
+    data_dir = tmp_path / "engine-data"
+    command = [
+        sys.executable,
+        "-c",
+        _LOCKED_LOG_ENGINE,
+        "--engine",
+        "--data-dir",
+        str(data_dir),
+        mode,
+    ]
+    client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir), command=command))
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_VIDEO,
+        output_path=str(tmp_path / "out.mp4"),
+        download_path=str(tmp_path),
+    )
+    data = DownloadData.from_content(content)
+    data.model.start()
+    marker = data_dir / "locked"
+    if mode == "job":
+        client.submit(content, data=data)
+    else:
+        client._ensure_started()
+    transport = client._transport
+    try:
+        deadline = time.monotonic() + WAIT
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert marker.exists()  # 대조군: 잠금을 실제로 쥐었다
+        transport.close(timeout=GONE_WAIT)
+        assert transport.process.returncode == 0
+        assert "엔진 프로세스 끝" not in (data_dir / "logs" / "engine.log").read_text(
+            encoding="utf-8"
+        )
+    finally:
+        _force_end(transport.process.pid)
+        transport.process.wait()

@@ -37,7 +37,7 @@ from app.system.platform_adapter import (
 from app.system.process_memory import log_process_memory, resident_bytes
 from core.media.mp4_index import PendingMp4Head
 from core.services.download_service import DownloadHandle, DownloadService
-from core.services.engine_host import HEARTBEAT_SECONDS, EngineHost
+from core.services.engine_host import HEARTBEAT_SECONDS, SHUTDOWN_GRACE_SECONDS, EngineHost
 from core.utils import logging_setup
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,8 @@ ENGINE_CRASH_NAME = (
 # 색인이 사라진 뒤 메모리를 적기까지 두는 틈(초) — 앱 쪽 알리미(section_edit)와 같은 값.
 # 약한 참조 알림은 객체가 사라지기 시작할 때 와 그 순간에는 메모리가 아직 풀리지 않았다
 INDEX_RELEASE_LOG_DELAY_SECONDS = 1.0
-# 끝날 때 로그 핸들러를 닫기를 기다리는 한도(초) — 파일 쓰기에 갇힌 워커가 잠금을 쥐면 넘는다
+# 끝날 때 끝 로그를 쓰고 로그 핸들러를 닫기를 기다리는 한도(초) — 파일 쓰기에 갇힌 워커가 잠금을
+# 쥐면 넘는다
 LOG_SHUTDOWN_SECONDS = 2.0
 USAGE_EXIT_CODE = 2  # 인자가 틀렸거나 표준 입출력을 잡지 못했다
 
@@ -85,19 +86,28 @@ def main(argv: Sequence[str]) -> int:
         heartbeat_seconds=HEARTBEAT_SECONDS,
         resident_bytes=resident_bytes,
     )
-    host.join()
-    logger.info("엔진 프로세스 끝: pid %d", os.getpid())
-    _shutdown_logging(LOG_SHUTDOWN_SECONDS)
+    host.wait_closing()
+    _finish(host, SHUTDOWN_GRACE_SECONDS + LOG_SHUTDOWN_SECONDS)
     return 0
 
 
-def _shutdown_logging(timeout: float) -> None:
-    """로그 핸들러를 비우고 닫되 한도까지만 기다린다.
+def _finish(host: EngineHost, timeout: float) -> None:
+    """호스트의 정리 · 끝 로그 · 로그 핸들러 닫기를 한도까지만 기다린다 (#825).
 
-    파일 쓰기에 갇힌 워커가 핸들러 잠금을 쥐고 있으면 ``logging.shutdown``이 끝나지 않는다 — 한도가
-    지나면 기다리지 않고 돌아가 부르는 쪽이 프로세스를 끝낸다.
+    끝에 들어선 뒤 부른다. 파일 쓰기에 갇힌 워커가 핸들러 잠금을 쥐고 있으면 로그 한 줄도 끝나지
+    않는다 — 호스트의 경고(남은 시도), 끝 로그, ``logging.shutdown`` 모두. 그래서 셋을 한 스레드에서
+    돌리고 한도가 지나면 기다리지 않고 돌아가 부르는 쪽이 프로세스를 끝낸다.
+
+    Args:
+        timeout: 기다리는 한도(초) — 호스트가 시도를 기다리는 한도에 로그 닫기 한도를 더한 값
     """
-    closer = threading.Thread(target=logging.shutdown, name="EngineLog-shutdown", daemon=True)
+
+    def close() -> None:
+        host.join()
+        logger.info("엔진 프로세스 끝: pid %d", os.getpid())
+        logging.shutdown()
+
+    closer = threading.Thread(target=close, name="EngineHost-finish", daemon=True)
     closer.start()
     closer.join(timeout)
 
