@@ -47,6 +47,9 @@ _CREATE_NO_WINDOW = 0x08000000
 CLOSE_WAIT_SECONDS = 2.0
 # Nuitka로 컴파일한 실행 파일인지 — Nuitka는 컴파일한 모듈에 __compiled__를 둔다
 _COMPILED = "__compiled__" in globals()
+# 이 실행을 띄운 실행 파일 — 불러올 때 절대 경로로 굳힌다. 컴파일한 실행 파일의 sys.executable은
+# 실행 파일이 아니다(macOS standalone에서 없는 「MacOS/python」을 가리킴 — runner build-run으로 확인)
+_LAUNCHED_AS = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else sys.executable
 # 소스 실행의 진입 파일 — 저장소 루트의 CVDv2.py
 _ENTRY_SCRIPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "CVDv2.py"
@@ -61,11 +64,12 @@ def engine_process_enabled() -> bool:
 def engine_command(data_dir: str) -> list[str]:
     """엔진 프로세스를 띄울 명령 — 이 실행과 같은 실행 파일에 ``--engine --data-dir``을 붙인다.
 
-    컴파일한 실행 파일은 ``sys.executable``을 그대로 띄운다. 소스 실행은 인터프리터로 ``CVDv2.py``를
-    띄운다. onefile 실행 파일에서 무엇이 맞는지는 실행 파일로 확인한다(설계 11.2-3).
+    컴파일한 실행 파일은 그 실행 파일 자체(``sys.argv[0]``)를 띄운다 — ``sys.executable``은 실행
+    파일이 아니다. 소스 실행은 인터프리터로 ``CVDv2.py``를 띄운다. onefile 실행 파일에서 무엇이
+    맞는지는 실행 파일로 확인한다(설계 11.2-3).
     """
     if _COMPILED:
-        return [sys.executable, ENGINE_FLAG, DATA_DIR_FLAG, data_dir]
+        return [_LAUNCHED_AS, ENGINE_FLAG, DATA_DIR_FLAG, data_dir]
     return [sys.executable, _ENTRY_SCRIPT, ENGINE_FLAG, DATA_DIR_FLAG, data_dir]
 
 
