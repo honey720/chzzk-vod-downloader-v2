@@ -42,7 +42,7 @@ from app.download.logger import DownloadLogger
 from app.viewmodels.data import ContentItem
 from app.views import mainWindow as mw_mod
 from app.views.mainWindow import VodDownloader
-from core.media.mp4_index import Mp4Head
+from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
 from core.utils.ffmpeg import get_ffmpeg_exe
@@ -795,6 +795,53 @@ def test_released_line_is_logged_only_after_the_last_reference_is_gone(
     assert not any("색인을 놓은 뒤" in line for line in lines())
 
     held.clear()
+    qtbot.waitUntil(lambda: any("색인을 놓은 뒤" in line for line in lines()), timeout=5000)
+
+    assert lines().count("프로세스 메모리 [색인을 놓은 뒤] RSS 512.0MB") == 1
+
+
+def test_released_line_is_logged_after_the_app_parsed_index_is_gone(
+    qtbot, window, monkeypatch, caplog
+) -> None:
+    """앱이 해석해 둔 색인이 다운로드 뒤 실제로 사라지면 "색인을 놓은 뒤" 줄이 한 번 남아야 한다.
+
+    메모리 읽기를 고정값으로 둠(적기까지의 틈은 이 파일에서 0이다). 구간을 확인한 뒤 카드가 쥔
+    대기 moov(``PendingMp4Head``)를 테스트가 해석하고 그 색인을 따로 붙듦. 엔진이 만드는 색인은
+    테스트가 끝까지 붙듦 → 받고 완료까지 감 → 앱이 해석한 색인만 놓음
+    -> 붙들고 있는 동안: "다운로드 끝" 줄은 있고 "색인을 놓은 뒤" 줄은 없다
+    -> 놓은 뒤: "프로세스 메모리 [색인을 놓은 뒤] RSS 512.0MB" 한 줄이 남는다
+    """
+    win, item = window
+    monkeypatch.setattr(process_memory, "read_process_memory", lambda: {"RSS": 512 * 1024 * 1024})
+    caplog.set_level(logging.INFO)
+    _give_section(qtbot, win, item)
+    pending = item.section_head[1]
+    assert isinstance(pending, PendingMp4Head), "전제: 카드는 해석하지 않은 moov를 쥔다"
+    app_held = [pending.get()]  # 앱이 해석한 색인 — 다운로드가 끝난 뒤에도 테스트가 쥔다
+    del pending
+    engine_held = []  # 엔진이 만든 색인 — 테스트가 끝날 때까지 사라지지 않는다
+    real = mp4_module.index_mp4
+
+    def kept(raw) -> Mp4Head:
+        engine_held.append(real(raw))
+        return engine_held[-1]
+
+    monkeypatch.setattr(mp4_module, "index_mp4", kept)
+    _collect()  # 앞 테스트의 색인이 사라지며 남긴 알림을 먼저 비운다
+    caplog.clear()
+
+    def lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name == "app.system.process_memory"]
+
+    _download(qtbot, win, item)
+    _collect()
+
+    assert len(engine_held) == 1, "전제: 엔진이 색인을 한 번 만들었다"
+    assert engine_held[0] is not app_held[0]
+    assert "프로세스 메모리 [다운로드 끝] RSS 512.0MB" in lines()
+    assert not any("색인을 놓은 뒤" in line for line in lines())
+
+    app_held.clear()
     qtbot.waitUntil(lambda: any("색인을 놓은 뒤" in line for line in lines()), timeout=5000)
 
     assert lines().count("프로세스 메모리 [색인을 놓은 뒤] RSS 512.0MB") == 1
