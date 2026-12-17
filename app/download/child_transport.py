@@ -169,18 +169,30 @@ class ChildProcessTransport:
                 return None
 
     def close(self, timeout: float = CLOSE_WAIT_SECONDS) -> None:
-        """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate한다."""
-        with self._send_lock:
-            try:
-                self._commands.close()
-            except OSError:
-                pass
+        """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate한다.
+
+        파이프 닫기는 다른 스레드에서 한다 — 엔진이 명령을 읽지 않아 다른 스레드의 쓰기가 막혀
+        있으면 닫기도 그 쓰기를 기다린다. 한도가 지나면 terminate가 엔진을 끝내 막힌 쓰기가 풀린다.
+        """
+        closer = threading.Thread(
+            target=self._close_commands, name="EngineChild-close", daemon=True
+        )
+        closer.start()
+        closer.join(timeout)
         if self.process is None:
             return
         try:
             self.process.wait(timeout)
         except subprocess.TimeoutExpired:
             self.process.terminate()
+
+    def _close_commands(self) -> None:
+        """명령 파이프를 닫는다 — 보내는 중인 줄이 있으면 그 쓰기가 끝난 뒤에."""
+        with self._send_lock:
+            try:
+                self._commands.close()
+            except (OSError, ValueError):
+                pass
 
     def _greet(self, line: str) -> bool:
         """``ready`` 전의 줄 하나를 본다. 계속 읽을지 돌려준다 — 프로토콜 번호가 다르면 엔진을 끝내고 False."""

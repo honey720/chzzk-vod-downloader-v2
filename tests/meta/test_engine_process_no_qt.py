@@ -70,16 +70,27 @@ def _module_file(name: str) -> Path | None:
     return None
 
 
-def _imported_names(path: Path) -> set[str]:
-    """파일의 import 이름 전부 — 함수 안 지연 import, ``from a import b``의 ``a.b``까지."""
+def _imported_names(name: str, path: Path) -> set[str]:
+    """모듈 하나의 import 이름 전부 — 함수 안 지연 import, ``from a import b``의 ``a.b``, 상대 import까지.
+
+    상대 import(``from . import x`` · ``from .y import x``)는 그 모듈의 패키지를 기준으로 절대 이름으로 바꾼다.
+    """
+    package = name if path.name == "__init__.py" else name.rpartition(".")[0]
     names: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names.add(node.module)
-            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = package.split(".")
+                base = ".".join(parts[: len(parts) - (node.level - 1)])
+                module = f"{base}.{node.module}" if node.module else base
+            else:
+                module = node.module or ""
+            if module:
+                names.add(module)
+                names.update(f"{module}.{alias.name}" for alias in node.names)
     return names
 
 
@@ -107,7 +118,7 @@ def test_engine_module_reaches_no_qt_import() -> None:
         if path is None:
             continue  # 패키지 안의 이름(함수 · 클래스)이다 — 모듈이 아니다
         seen[name] = path
-        for imported in _imported_names(path):
+        for imported in _imported_names(name, path):
             top = imported.split(".")[0]
             if top in FORBIDDEN_PACKAGES:
                 violations.append(f"{path.relative_to(ROOT_DIR).as_posix()}: {imported}")
