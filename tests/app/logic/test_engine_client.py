@@ -289,3 +289,23 @@ def test_launch_failure_reports_the_attempt_failed_from_another_thread() -> None
     assert failed.wait(WAIT)
     assert [key for key, _thread in failures] == [None]
     assert failures[0][1] != threading.get_ident()
+
+
+def test_launch_failure_ends_the_attempt_even_if_the_failure_callback_raises() -> None:
+    """전송 공장이 OSError를 내고 실패 콜백이 예외를 내도 그 시도의 wait()는 참이어야 한다.
+
+    전송 공장이 FileNotFoundError · 키 콜백이 RuntimeError → 제출 1번
+    -> 키 콜백 1번 불림 · wait() 참
+    """
+    client = EngineClient(_unlaunchable)
+    data = _data()
+    calls: list[str | None] = []
+
+    def on_failed_key(key: str | None, counters: DownloadCounters | None) -> None:
+        calls.append(key)
+        raise RuntimeError("callback failed")
+
+    job = client.submit(data.content, data=data, on_failed_key=on_failed_key)
+
+    assert job.wait(WAIT)
+    assert calls == [None]

@@ -332,8 +332,12 @@ class EngineClient:
         def fail() -> None:
             with self._lock:
                 self._jobs.pop(job.key, None)
-            _deliver_failure(job, None, DownloadCounters(), None)
-            job._ended.set()
+            try:
+                _deliver_failure(job, None, DownloadCounters(), None)
+            except Exception:
+                logger.exception("엔진을 띄우지 못한 실패를 넘기지 못했다: %s", job.key)
+            finally:
+                job._ended.set()  # 뒤따르는 ended 통지가 없다 — 콜백이 실패해도 wait를 끝낸다
 
         threading.Thread(target=fail, name="EngineClient-launch-failed", daemon=True).start()
 
