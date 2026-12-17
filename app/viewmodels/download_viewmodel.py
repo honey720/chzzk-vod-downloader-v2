@@ -42,6 +42,7 @@ from typing import Protocol
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 
+from app.system import settings
 from app.system.platform_adapter import begin_background_work, end_background_work
 from app.system.process_memory import log_process_memory
 from app.system.user_activity import user_interacting
@@ -62,6 +63,7 @@ from core.models.section_resume import SectionResume
 from core.services.failure_keys import failure_message_key as _failure_message_key
 from core.utils.paths import resumed_section_candidates, section_output_candidates
 from core.sections.timecode import frame_index
+from app.download.child_transport import ChildProcessTransport, engine_process_enabled
 from app.download.engine_client import EngineClient, InProcessTransport
 from app.download.logger import DownloadLogger, StartInfoRecorder
 from app.download.moov_handoff import discard_moov_file, discard_record_moov
@@ -143,7 +145,7 @@ class DownloadViewModel(QObject):
         service: DownloadService와 같은 꼴의 주입 이음새(테스트 대역용). None이면 제품과
         같이 resolver를 끼운 실제 서비스를 엔진 대리(같은 프로세스 큐 전송, #812)로 감싼다."""
         super().__init__(parent)
-        self._service = service or EngineClient(_in_process_engine(_engine_service()))
+        self._service = service or _product_engine()
         self.handle = None
         self.task: DownloadTask | None = None
         self.item: ContentItem | None = None
@@ -908,6 +910,18 @@ class DownloadViewModel(QObject):
             else _failure_message_key(failure)
         )
         return translated.get(key, "") if key is not None else ""
+
+
+def _product_engine() -> EngineClient:
+    """제품의 엔진 대리 — 환경 변수가 켜면 자식 프로세스 전송, 아니면 같은 프로세스 전송 (#825).
+
+    자식 프로세스 전송은 서비스를 앱 프로세스에서 만들지 않는다 — 엔진 프로세스가 만든다. 엔진은
+    첫 제출 때 띄운다. 데이터 폴더는 앱이 정한 것을 넘긴다(설계 11.4-6).
+    """
+    if engine_process_enabled():
+        logger.info("엔진: 자식 프로세스 전송 (CVDV2_ENGINE_PROCESS=1)")
+        return EngineClient(partial(ChildProcessTransport.launch, settings.data_dir()))
+    return EngineClient(_in_process_engine(_engine_service()))
 
 
 def _in_process_engine(service: DownloadService) -> Callable[[], InProcessTransport]:

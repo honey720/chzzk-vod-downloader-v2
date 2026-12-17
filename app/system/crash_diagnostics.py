@@ -36,7 +36,7 @@ _CARRIED_CHARS = 64 * 1024
 _crash_file = None
 
 
-def install_crash_diagnostics(log_dir: str) -> None:
+def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) -> None:
     """충돌 진단을 켠다 — 앞 실행의 충돌 기록을 앱 로그로 옮기고, faulthandler와 예외 훅을 건다.
 
     앱 시작 때 앱 로그 설정(``setup_logging``) 뒤에 한 번만 부른다 — 다시 부르면 예외 훅이 겹쳐
@@ -44,10 +44,11 @@ def install_crash_diagnostics(log_dir: str) -> None:
 
     Args:
         log_dir: 충돌 기록 파일을 둘 로그 폴더 (없으면 만든다)
+        file_name: 충돌 기록 파일 이름. 엔진 프로세스는 앱과 다른 파일을 쓴다 (#825)
     """
     global _crash_file
     os.makedirs(log_dir, exist_ok=True)
-    path = os.path.join(log_dir, CRASH_FILE_NAME)
+    path = os.path.join(log_dir, file_name)
     # 앞 기록을 읽지 못했으면 비우지 않고 뒤에 잇는다 — 비우면 옮기지 못한 기록이 사라진다
     mode = "w" if carry_over_previous_crash(path) else "a"
     try:

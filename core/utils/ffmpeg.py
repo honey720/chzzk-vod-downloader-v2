@@ -248,6 +248,15 @@ def _end_with_parent(process: subprocess.Popen) -> bool:
     return bool(assign(job_handle, int(handle)))
 
 
+def end_with_parent(process: subprocess.Popen) -> bool:
+    """우리가 띄운 프로세스가 이 프로세스와 함께 끝나게 한다 — ffmpeg 밖에서 쓰는 입구 (#825).
+
+    앱이 띄운 엔진 프로세스도 ffmpeg와 같은 잡에 넣는다(설계 11.1 #17). 걸었으면 True. 규칙은
+    ``_end_with_parent``와 같다 — 이름으로 그 함수를 부르는 시점에 찾는다(테스트가 바꿔 끼우는 자리).
+    """
+    return _end_with_parent(process)
+
+
 def _set_suspended(process: subprocess.Popen, suspended: bool) -> bool:
     """우리가 띄운 프로세스를 OS 수준에서 멈추거나(True) 다시 돌린다(False) (#309). 됐으면 True.
 

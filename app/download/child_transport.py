@@ -1,0 +1,207 @@
+"""자식 프로세스 전송 — 엔진을 같은 실행 파일의 ``--engine`` 자식으로 띄워 표준 입출력으로 줄을 주고받는다 (#825).
+
+기본은 꺼져 있다. 환경 변수 ``CVDV2_ENGINE_PROCESS=1``일 때만 뷰모델이 이 전송을 쓴다(설계
+11.4-1) — 없으면 지금처럼 같은 프로세스 전송(``InProcessTransport``)이다.
+
+- 명령은 UTF-8, 줄 바꿈 문자 LF(``\\n``)로 쓴다. 텍스트 쓰기의 줄 바꿈 문자 변환을 끈다(``newline="\\n"``) — 켜
+  두면 Windows에서 ``\\r\\n``이 된다(설계 11.2-1)
+- 띄우자마자 ``hello``를 보내고, 첫 통지로 ``ready``를 기다린다. 프로토콜 번호(``protocol``)가 다르면 엔진을
+  끝내고 그 엔진은 쓰지 않는다 — 읽기는 끝(``None``)을 돌려준다
+- 엔진의 표준 오류는 데이터 폴더 ``logs/engine-stderr.log``로 받는다. 파이프로 받고 읽지 않으면
+  파이프가 차서 엔진이 멈춘다(설계 11.1 #16)
+- 엔진은 앱과 함께 끝난다: Windows는 앱의 잡 객체에 넣고(``end_with_parent`` — ffmpeg와 같은 잡),
+  어느 OS든 앱이 끝나면 명령 파이프가 닫혀 엔진이 EOF를 받고 끝난다
+- JSON으로 보낼 수 없는 옆 넘기기(``handover``)는 없다. 엔진이 죽거나 멈췄을 때의 처리 · 다시
+  띄우기 · 앱을 닫을 때의 ``shutdown``은 다음 단계(P3b-3)가 더한다
+"""
+
+import io
+import logging
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Sequence
+from typing import BinaryIO
+
+import config.config as config
+from app.download.engine_process import DATA_DIR_FLAG, ENGINE_FLAG
+from core.models.engine_wire import (
+    PROTOCOL,
+    HeartbeatNotice,
+    HelloCommand,
+    ReadyNotice,
+    WireError,
+    decode,
+    encode,
+)
+from core.utils.ffmpeg import end_with_parent
+
+logger = logging.getLogger(__name__)
+
+ENGINE_PROCESS_ENV = "CVDV2_ENGINE_PROCESS"  # "1"이면 엔진을 자식 프로세스로 띄운다
+ENGINE_STDERR_NAME = "engine-stderr.log"  # 엔진 표준 오류를 받는 파일 — 데이터 폴더 logs/ 안
+# Windows CreateProcess 플래그 — 콘솔 프로그램(소스 실행의 python.exe)이어도 콘솔 창을 띄우지 않는다
+_CREATE_NO_WINDOW = 0x08000000
+# 엔진을 끝낼 때 스스로 끝나기를 기다리는 한도(초). 넘으면 terminate한다
+CLOSE_WAIT_SECONDS = 2.0
+# Nuitka로 컴파일한 실행 파일인지 — Nuitka는 컴파일한 모듈에 __compiled__를 둔다
+_COMPILED = "__compiled__" in globals()
+# 소스 실행의 진입 파일 — 저장소 루트의 CVDv2.py
+_ENTRY_SCRIPT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "CVDv2.py"
+)
+
+
+def engine_process_enabled() -> bool:
+    """환경 변수가 엔진을 자식 프로세스로 띄우라고 하는지 돌려준다."""
+    return os.environ.get(ENGINE_PROCESS_ENV) == "1"
+
+
+def engine_command(data_dir: str) -> list[str]:
+    """엔진 프로세스를 띄울 명령 — 이 실행과 같은 실행 파일에 ``--engine --data-dir``을 붙인다.
+
+    컴파일한 실행 파일은 ``sys.executable``을 그대로 띄운다. 소스 실행은 인터프리터로 ``CVDv2.py``를
+    띄운다. onefile 실행 파일에서 무엇이 맞는지는 실행 파일로 확인한다(설계 11.2-3).
+    """
+    if _COMPILED:
+        return [sys.executable, ENGINE_FLAG, DATA_DIR_FLAG, data_dir]
+    return [sys.executable, _ENTRY_SCRIPT, ENGINE_FLAG, DATA_DIR_FLAG, data_dir]
+
+
+class ChildProcessTransport:
+    """자식 프로세스(또는 테스트의 파이프) 전송 — 명령 줄을 쓰고 통지 줄을 읽는다.
+
+    ``launch``가 엔진 프로세스를 띄운다. 생성자는 바이트 스트림 둘만 받는다 — 테스트는 파이프 끝을
+    넘겨 같은 줄 처리(인코딩 · 줄 바꿈 문자 · hello/ready)를 탄다.
+    """
+
+    handover = None  # JSON 밖으로 넘기는 것이 없다
+
+    def __init__(
+        self,
+        commands: BinaryIO,
+        notices: BinaryIO,
+        process: subprocess.Popen | None = None,
+    ) -> None:
+        """스트림에 줄 처리를 붙이고 ``hello``를 보낸다.
+
+        Args:
+            commands: 엔진의 명령 입력에 이어진 쓰기 스트림
+            notices: 엔진의 통지 출력에 이어진 읽기 스트림
+            process: 띄운 엔진 프로세스. 테스트의 파이프면 None
+        """
+        self.process = process
+        # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
+        self._commands = io.TextIOWrapper(
+            commands, encoding="utf-8", newline="\n", write_through=True
+        )
+        self._notices = io.TextIOWrapper(notices, encoding="utf-8", errors="replace", newline="\n")
+        self._send_lock = threading.Lock()
+        self.ready: ReadyNotice | None = None  # 엔진이 hello에 답한 ready. 받기 전에는 None
+        self.send(
+            encode(
+                HelloCommand(
+                    protocol=PROTOCOL,
+                    app_version=config.get_app_version(),
+                    parent_pid=os.getpid(),
+                )
+            )
+        )
+
+    @classmethod
+    def launch(
+        cls, data_dir: str, *, command: Sequence[str] | None = None
+    ) -> "ChildProcessTransport":
+        """엔진 프로세스를 띄워 전송을 만든다. 엔진 대리가 첫 제출 때 부른다.
+
+        Args:
+            data_dir: 앱이 정한 데이터 폴더 — 엔진에 ``--data-dir``로 넘기고, 그 ``logs/``에
+                엔진 표준 오류 파일을 둔다
+            command: 띄울 명령. None이면 ``engine_command(data_dir)``. 테스트가 바꿔 넣는다
+
+        Raises:
+            OSError: 프로세스를 띄우지 못했을 때
+        """
+        logs_dir = os.path.join(data_dir, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        argv = list(command) if command is not None else engine_command(data_dir)
+        flags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        with open(os.path.join(logs_dir, ENGINE_STDERR_NAME), "wb") as stderr_file:
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr_file,
+                creationflags=flags,
+            )
+        joined = end_with_parent(process)
+        logger.info(
+            "엔진 프로세스를 띄웠다: pid %d · 앱과 함께 끝내기 %s",
+            process.pid,
+            "걸림" if joined else "안 걸림(명령 파이프 EOF로 끝남)",
+        )
+        return cls(process.stdin, process.stdout, process)
+
+    def send(self, line: str) -> None:
+        """명령 줄 하나를 쓴다. 엔진이 이미 끝나 쓸 수 없으면 경고만 남긴다."""
+        with self._send_lock:
+            try:
+                self._commands.write(line + "\n")
+                self._commands.flush()
+            except (OSError, ValueError):
+                logger.warning("엔진에 명령을 보내지 못했다 — 엔진이 끝났다", exc_info=True)
+
+    def receive(self) -> str | None:
+        """통지 줄 하나를 기다려 읽는다. EOF거나 엔진의 프로토콜 번호가 다르면 None.
+
+        첫 통지는 ``ready``여야 한다 — 그 전에 온 줄은 버린다. ``ready``는 돌려주지 않고
+        ``self.ready``에 둔다.
+        """
+        while True:
+            raw = self._notices.readline()
+            if not raw:
+                return None
+            line = raw.rstrip("\n")
+            if self.ready is not None:
+                return line
+            if not self._greet(line):
+                return None
+
+    def close(self, timeout: float = CLOSE_WAIT_SECONDS) -> None:
+        """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate한다."""
+        with self._send_lock:
+            try:
+                self._commands.close()
+            except OSError:
+                pass
+        if self.process is None:
+            return
+        try:
+            self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+
+    def _greet(self, line: str) -> bool:
+        """``ready`` 전의 줄 하나를 본다. 계속 읽을지 돌려준다 — 프로토콜 번호가 다르면 엔진을 끝내고 False."""
+        try:
+            notice = decode(line)
+        except WireError:
+            logger.warning("엔진의 ready 전에 온 줄을 버린다: %r", line[:200])
+            return True
+        if isinstance(notice, HeartbeatNotice):
+            return True
+        if not isinstance(notice, ReadyNotice):
+            logger.warning("엔진의 ready 전에 온 통지를 버린다: %s", type(notice).__name__)
+            return True
+        if notice.protocol != PROTOCOL:
+            logger.error(
+                "엔진 프로토콜 번호가 다르다(앱 %d · 엔진 %d) — 엔진을 쓰지 않는다",
+                PROTOCOL,
+                notice.protocol,
+            )
+            threading.Thread(target=self.close, name="EngineChild-close", daemon=True).start()
+            return False
+        self.ready = notice
+        logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)
+        return True

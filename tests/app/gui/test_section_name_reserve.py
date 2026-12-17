@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.download.engine_client import EngineClient, InProcessTransport
+from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
 from app.viewmodels.content_viewmodel import ContentViewModel
 from app.viewmodels.data import ContentItem
@@ -28,6 +28,7 @@ from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters
 from core.models.plan import TimeRange
+from tests.support.engine_transports import engine_transport
 from core.models.section_resume import SectionResume
 from core.utils.paths import release_output_paths
 from tests.app.gui.test_section_card import WindowHarness
@@ -105,7 +106,7 @@ class _Cards:
         self.view.bind(self.manager)
         self.service = _Service()
         self.viewmodel = DownloadViewModel(
-            self.manager, service=EngineClient(partial(InProcessTransport, self.service))
+            self.manager, service=EngineClient(partial(engine_transport(), self.service))
         )
         self.harness = WindowHarness(self.manager, self.viewmodel)
 

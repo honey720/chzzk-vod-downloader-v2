@@ -189,7 +189,13 @@ BACKUP_COUNT = 5
 _configured = False
 
 
-def setup_logging(log_dir: str, log_level: int = logging.DEBUG) -> None:
+def setup_logging(
+    log_dir: str,
+    log_level: int = logging.DEBUG,
+    *,
+    file_name: str = LOG_FILE_NAME,
+    console: bool = True,
+) -> None:
     """루트 로거에 콘솔·회전 파일 핸들러를 설정한다.
 
     앱 시작 시 한 번만 호출한다. 재호출은 무시된다(핸들러 중복 방지).
@@ -197,6 +203,8 @@ def setup_logging(log_dir: str, log_level: int = logging.DEBUG) -> None:
     Args:
         log_dir: 로그 파일을 저장할 디렉토리 (없으면 생성)
         log_level: 루트 로거에 적용할 로깅 레벨 (기본값: DEBUG)
+        file_name: 회전 파일 이름. 엔진 프로세스는 ``engine.log``를 쓴다 (#825)
+        console: 표준 오류에도 쓸지. 엔진 프로세스는 표준 오류를 파일로 받으므로 끈다 (#825)
     """
     global _configured
     if _configured:
@@ -207,20 +215,20 @@ def setup_logging(log_dir: str, log_level: int = logging.DEBUG) -> None:
     formatter = RedactingFormatter(LOG_FORMAT)
 
     file_handler = logging.handlers.RotatingFileHandler(
-        os.path.join(log_dir, LOG_FILE_NAME),
+        os.path.join(log_dir, file_name),
         maxBytes=MAX_BYTES,
         backupCount=BACKUP_COUNT,
         encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
 
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(formatter)
-
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
     root_logger.addHandler(file_handler)
-    root_logger.addHandler(console_handler)
+    if console:
+        console_handler = logging.StreamHandler()
+        console_handler.setFormatter(formatter)
+        root_logger.addHandler(console_handler)
 
     # 서드파티 라이브러리의 과도한 DEBUG 출력은 억제한다
     # (다운로드 시 요청 1건마다 urllib3 로그가 쌓여 로그가 불어나는 것 방지)

@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QWidget
 
+from app.viewmodels import download_viewmodel
 from app.widgets import tip_bubble
 from app.widgets import view as view_module
 from tests.app.gui.mouse_buttons import release_left_by
@@ -17,11 +18,23 @@ from tests.app.gui.window_off_cursor import (
     pointer_outside_filtered,
     window_off_cursor_wanted,
 )
+from tests.support.engine_transports import PipeEngineTransport, child_round
 
 # 프로세스 하나에 하나 — 마지막 자리를 테스트 사이에도 기억한다
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
 # native 실행에서 창을 띄우기 전과 키우기 전에 자리를 정하는 도우미 — 프로세스에 하나(센 것은 테스트마다 비운다)
 _WINDOW_OFF_CURSOR = WindowOffCursor()
+
+
+@pytest.fixture(autouse=True)
+def _engine_transport_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """자식 전송 회차면 제품 뷰모델의 같은 프로세스 전송을 자식 전송의 줄 통로로 바꾼다 (#825).
+
+    경계 테스트를 두 전송으로 각각 돈다(``tests/support/engine_transports.py``). 환경 변수가 없으면
+    아무것도 바꾸지 않는다.
+    """
+    if child_round():
+        monkeypatch.setattr(download_viewmodel, "InProcessTransport", PipeEngineTransport)
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,15 @@
+# ruff: noqa: E402 — 엔진 갈래가 PySide6 import보다 먼저 와야 해서 import가 코드 뒤에 온다 (#825)
 import sys
 import os
+
+# 엔진 프로세스(--engine)로 뜨면 PySide6 · 화면 모듈을 불러오기 전에 엔진으로 간다 (#825).
+# 이 갈래는 맨 위에 둔다 — tests/meta/test_engine_process_no_qt.py가 잰다
+if __name__ == "__main__" and "--engine" in sys.argv[1:]:
+    from app.download.engine_process import main as engine_main
+
+    # 갇힌 워커 스레드가 남아도 프로세스가 끝나게 os._exit로 끝낸다 — 로그는 main이 닫았다
+    os._exit(engine_main(sys.argv[1:]))
+
 import logging
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon

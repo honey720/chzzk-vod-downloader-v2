@@ -1,0 +1,431 @@
+"""엔진 프로세스 진입 · 자식 프로세스 전송 테스트 (#825).
+
+실제 자식 프로세스(``CVDv2.py --engine``)를 띄우는 테스트는 데이터 폴더를 임시 폴더로 넘긴다. 엔진이
+받는 일은 지원하지 않는 컨텐츠 종류(``live``)로 바로 실패시킨다 — 네트워크에 닿지 않는다.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+from app.download import engine_process
+from app.download.child_transport import ChildProcessTransport
+from app.download.engine_client import EngineClient
+from app.system import platform_adapter, settings
+from core.models.content import Content, ContentType
+from core.models.download_data import DownloadData
+from core.models.engine_wire import PROTOCOL, HelloCommand, decode
+from tests.support.layers import ROOT_DIR
+
+WAIT = 15.0  # 자식 프로세스가 뜨고 답하기를 기다리는 한도(초) — 파이썬 시작 · import 포함
+GONE_WAIT = 10.0  # 앱이 죽은 뒤 엔진이 끝나기를 기다리는 한도(초)
+
+# 엔진을 띄우고 엔진 pid를 한 줄 찍은 뒤 기다리는 앱 대역. 인자: 데이터 폴더 · "engine" | "sleeper"
+_APP_STAND_IN = r"""
+import sys, time
+from app.download.child_transport import ChildProcessTransport
+
+data_dir, mode = sys.argv[1], sys.argv[2]
+# sleeper: 명령 파이프를 읽지 않는 자식 — EOF로는 끝나지 않는다. 잡 객체만 끝낼 수 있다
+command = None if mode == "engine" else [sys.executable, "-c", "import time; time.sleep(120)"]
+transport = ChildProcessTransport.launch(data_dir, command=command)
+if mode == "engine":
+    transport.receive()  # ready를 받고 첫 heartbeat까지 — 엔진이 다 떴다
+print(transport.process.pid, flush=True)
+time.sleep(120)
+"""
+
+# 표준 입출력을 잡은 뒤 다른 글을 쓰고 통지 한 줄을 쓴다
+_STRAY_WRITER = r"""
+import os
+from app.download.engine_process import claim_stdio, write_line
+
+commands, notices = claim_stdio()
+print("stray print")
+os.write(1, b"stray fd write\n")
+write_line(notices, '{"t":"heartbeat","rss":1}')
+"""
+
+# 명령 한 줄을 바이트 그대로 받아 repr로 돌려준다
+_RAW_ECHO = (
+    "import sys; sys.stdout.buffer.write(repr(sys.stdin.buffer.readline()).encode() + b'\\n');"
+    " sys.stdout.flush()"
+)
+
+
+def _call_with_timeout(call: Callable[[], object], seconds: float = WAIT) -> object:
+    """다른 스레드에서 부르고 한도 안에 끝난 결과를 돌려준다 — 막히면 테스트를 실패시킨다."""
+    result: list[object] = []
+    thread = threading.Thread(target=lambda: result.append(call()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert result, f"{seconds}초 안에 돌아오지 않았다"
+    return result[0]
+
+
+def _alive(pid: int) -> bool:
+    """그 pid의 프로세스가 아직 도는지(좀비는 끝난 것으로 본다)."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel32.OpenProcess(0x00100000, 0, pid)  # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _gone_within(pid: int, seconds: float) -> bool:
+    """한도 안에 그 프로세스가 끝나는지."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _force_end(pid: int) -> None:
+    """테스트가 남긴 프로세스를 끝낸다 — 실패한 테스트가 자식을 남기지 않게."""
+    if not _alive(pid):
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        os.kill(pid, 9)
+
+
+def _child_left_after_app_dies(data_dir: Path, mode: str) -> bool:
+    """앱 대역이 엔진(또는 sleeper)을 띄운 뒤 강제로 죽으면, 그 자식이 한도 안에 끝나는지."""
+    app = subprocess.Popen(
+        [sys.executable, "-c", _APP_STAND_IN, str(data_dir), mode],
+        stdout=subprocess.PIPE,
+        cwd=ROOT_DIR,
+    )
+    try:
+        line = _call_with_timeout(app.stdout.readline)
+        child = int(line)
+    finally:
+        app.kill()
+        app.wait()
+    try:
+        return not _gone_within(child, GONE_WAIT)
+    finally:
+        _force_end(child)
+
+
+@pytest.fixture
+def child(tmp_path: Path) -> Iterator[ChildProcessTransport]:
+    """실제 엔진 프로세스를 띄운 전송. 끝에 명령 파이프를 닫아 끝낸다."""
+    transport = ChildProcessTransport.launch(str(tmp_path))
+    yield transport
+    transport.close()
+    if transport.process.poll() is None:
+        transport.process.kill()
+    transport.process.wait()
+
+
+def test_engine_answers_hello_with_ready_and_its_pid(child: ChildProcessTransport) -> None:
+    """엔진 프로세스는 hello에 프로토콜 번호와 자기 pid를 실은 ready로 답해야 한다.
+
+    ChildProcessTransport.launch(임시 폴더) → 첫 통지를 읽음(ready 뒤 heartbeat)
+    -> ready.protocol == PROTOCOL · ready.pid == 띄운 프로세스 pid · 돌려준 줄은 heartbeat
+    """
+    line = _call_with_timeout(child.receive)
+
+    assert child.ready is not None
+    assert (child.ready.protocol, child.ready.pid) == (PROTOCOL, child.process.pid)
+    assert json.loads(line)["t"] == "heartbeat"
+
+
+def test_engine_ends_with_code_zero_when_the_command_pipe_closes(
+    child: ChildProcessTransport,
+) -> None:
+    """엔진 프로세스는 명령 파이프가 닫히면(EOF) 종료 코드 0으로 끝나야 한다.
+
+    엔진을 띄워 ready를 받음 → 명령 파이프를 닫음
+    -> 프로세스가 한도 안에 끝남 · 종료 코드 0
+    """
+    _call_with_timeout(child.receive)
+
+    child.close(timeout=WAIT)
+
+    assert child.process.poll() == 0
+
+
+def _pipe_transport() -> tuple[ChildProcessTransport, Callable[[], bytes], Callable[[bytes], None]]:
+    """파이프 둘에 이은 전송 — (전송, 명령 한 줄 읽기, 통지 바이트 쓰기)."""
+    command_read, command_write = os.pipe()
+    notice_read, notice_write = os.pipe()
+    commands = os.fdopen(command_read, "rb")
+    notices = os.fdopen(notice_write, "wb")
+
+    def write_notice(raw: bytes) -> None:
+        notices.write(raw)
+        notices.flush()
+
+    transport = ChildProcessTransport(os.fdopen(command_write, "wb"), os.fdopen(notice_read, "rb"))
+    return transport, commands.readline, write_notice
+
+
+def test_transport_sends_hello_first() -> None:
+    """전송은 만들자마자 프로토콜 번호와 앱 pid를 실은 hello를 첫 명령으로 보내야 한다.
+
+    파이프에 이은 전송을 만듦 → 명령 쪽 첫 줄을 읽음
+    -> HelloCommand · protocol == PROTOCOL · parent_pid == 이 프로세스 pid
+    """
+    _transport, read_command, _write = _pipe_transport()
+
+    hello = decode(_call_with_timeout(read_command).decode("utf-8"))
+
+    assert isinstance(hello, HelloCommand)
+    assert (hello.protocol, hello.parent_pid) == (PROTOCOL, os.getpid())
+
+
+def test_transport_stops_reading_when_the_engine_protocol_differs() -> None:
+    """엔진이 다른 프로토콜 번호로 ready를 보내면 전송은 읽기를 끝내고(None) 그 엔진을 받지 않아야 한다.
+
+    엔진 쪽이 protocol=PROTOCOL+1인 ready → heartbeat를 씀 → 전송이 통지를 읽음
+    -> receive() is None · ready is None
+    """
+    transport, _read, write_notice = _pipe_transport()
+    write_notice(b'{"t":"ready","protocol":%d,"pid":1}\n' % (PROTOCOL + 1))
+    write_notice(b'{"t":"heartbeat","rss":1}\n')
+
+    assert _call_with_timeout(transport.receive) is None
+    assert transport.ready is None
+
+
+def test_transport_skips_lines_before_ready() -> None:
+    """ready 전에 온 줄(JSON이 아닌 글 · ready가 아닌 통지)은 버리고 ready 뒤의 줄부터 돌려줘야 한다.
+
+    엔진 쪽이 "noise" → ended 통지 → ready → heartbeat를 차례로 씀 → 전송이 통지를 읽음
+    -> 돌려준 첫 줄이 heartbeat · ready가 받아짐
+    """
+    transport, _read, write_notice = _pipe_transport()
+    write_notice(b"noise\n")
+    write_notice(b'{"t":"ended","job":"j","attempt":1,"seq":1,"how":"stopped"}\n')
+    write_notice(b'{"t":"ready","protocol":%d,"pid":7}\n' % PROTOCOL)
+    write_notice(b'{"t":"heartbeat","rss":2}\n')
+
+    line = _call_with_timeout(transport.receive)
+
+    assert json.loads(line) == {"t": "heartbeat", "rss": 2}
+    assert transport.ready is not None and transport.ready.pid == 7
+
+
+def test_stray_output_goes_to_stderr_not_the_notice_stream() -> None:
+    """표준 입출력을 잡은 뒤 print · 1번 디스크립터에 쓴 글은 표준 오류로 가고 표준 출력에는 통지만 있어야 한다.
+
+    claim_stdio() → print("stray print") · os.write(1, "stray fd write") · 통지 한 줄 쓰기
+    -> 표준 출력 == 통지 한 줄 · 표준 오류에 두 글
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _STRAY_WRITER],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT,
+        cwd=ROOT_DIR,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'{"t":"heartbeat","rss":1}\n'
+    assert b"stray print" in result.stderr
+    assert b"stray fd write" in result.stderr
+
+
+def test_command_lines_end_with_lf_only(tmp_path: Path) -> None:
+    """앱이 자식에 쓰는 명령 줄은 OS와 상관없이 "\\n" 하나로 끝나야 한다("\\r\\n"이 아니다).
+
+    명령 한 줄을 바이트 그대로 돌려주는 자식을 launch → hello가 쓰임 → 자식이 받은 바이트를 읽음
+    -> 받은 줄이 b"...}\\n"으로 끝남
+    """
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", _RAW_ECHO]
+    )
+    try:
+        echoed = _call_with_timeout(transport.process.stdout.readline).decode("ascii")
+    finally:
+        transport.close(timeout=WAIT)
+
+    assert echoed.rstrip("\n").endswith("}\\n'"), echoed
+
+
+def test_engine_does_not_outlive_the_app(tmp_path: Path) -> None:
+    """앱이 강제로 끝나면 엔진 프로세스도 한도 안에 끝나야 한다.
+
+    앱 대역이 엔진을 띄워 ready · heartbeat를 받음 → 앱 대역을 kill
+    -> 엔진 pid가 10초 안에 사라짐
+    """
+    assert not _child_left_after_app_dies(tmp_path, "engine")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="잡 객체는 Windows에만 있다")
+def test_job_object_ends_a_child_that_ignores_the_command_pipe(tmp_path: Path) -> None:
+    """Windows에서는 명령 파이프를 읽지 않는 자식도 앱이 강제로 끝나면 함께 끝나야 한다(잡 객체).
+
+    앱 대역이 120초 자는 자식을 launch → 앱 대역을 kill
+    -> 자식 pid가 10초 안에 사라짐
+    """
+    assert not _child_left_after_app_dies(tmp_path, "sleeper")
+
+
+def test_engine_uses_the_data_dir_the_app_passes(tmp_path: Path) -> None:
+    """엔진은 앱이 넘긴 데이터 폴더의 logs/에 다운로드 로그 · engine.log를 쓰고 다른 데이터 폴더에는 쓰지 않아야 한다.
+
+    엔진 대리 + 실제 엔진 프로세스(--data-dir 임시 폴더)에 live 컨텐츠 제출(지원하지 않아 바로 실패)
+    -> ended 도착 · 넘긴 폴더 logs/에 download_*.log(시작 블록 줄) · engine.log · 이 프로세스의
+    데이터 폴더 logs/에는 download_*.log 없음
+    """
+    data_dir = tmp_path / "engine-data"
+    client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir)))
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path=str(tmp_path / "out.mp4"),
+        download_path=str(tmp_path),
+    )
+    data = DownloadData.from_content(content)
+    data.model.start()
+    failures: list[object] = []
+
+    job = client.submit(
+        content,
+        data=data,
+        log_info={"app_version": "engine-data-dir-test"},
+        on_failed_record=lambda key, counters, record: failures.append(key),
+    )
+    try:
+        assert job.wait(WAIT), "ended가 오지 않았다"
+    finally:
+        client._transport.close(timeout=WAIT)
+
+    logs = data_dir / "logs"
+    [download_log] = logs.glob("download_*.log")
+    assert "app_version: engine-data-dir-test" in download_log.read_text(encoding="utf-8")
+    assert (logs / "engine.log").is_file()
+    assert len(failures) == 1  # 대조군: 엔진이 실제로 받아 실패를 알렸다
+    assert not list(Path(settings.logs_dir()).glob("download_*.log"))
+
+
+class _Service:
+    """제출을 적는 서비스 대역 — on_done을 테스트가 부른다."""
+
+    def __init__(self, *, fail: bool = False, removed: bool = False) -> None:
+        self.fail = fail
+        self.removed = removed
+        self.on_done: Callable[[], None] | None = None
+
+    def submit(self, content: object, *, on_done: Callable[[], None], **options: object) -> object:
+        if self.fail:
+            raise ValueError("지원하지 않는 컨텐츠")
+        self.on_done = on_done
+        return object()
+
+    def abandon(self, handle: object) -> bool:
+        return self.removed
+
+
+@pytest.fixture
+def timer_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """타이머 청 · 풂을 적는다 — 화면 반응 설정을 켠 것으로 두고 OS 호출은 대역으로."""
+    calls: list[str] = []
+    monkeypatch.setattr(platform_adapter, "_timing_enabled", True)
+    monkeypatch.setattr(platform_adapter, "_work_count", 0)
+    monkeypatch.setattr(platform_adapter, "_timer_requested", False)
+    monkeypatch.setattr(
+        platform_adapter, "_request_timer_resolution", lambda ms: calls.append(f"청 {ms}") or True
+    )
+    monkeypatch.setattr(
+        platform_adapter, "_release_timer_resolution", lambda ms: calls.append(f"풂 {ms}")
+    )
+    return calls
+
+
+def test_engine_requests_the_timer_while_a_download_runs(timer_calls: list[str]) -> None:
+    """엔진 서비스는 제출할 때 타이머 1ms를 청하고 그 시도가 끝나면(on_done) 풀어야 한다.
+
+    TimedService.submit(on_done=기록) → 청 기록 확인 → 서비스가 on_done 부름
+    -> 제출 뒤 ["청 1"] · 끝난 뒤 ["청 1", "풂 1"] · 원래 on_done 불림
+    """
+    service = _Service()
+    done: list[int] = []
+
+    engine_process.TimedService(service).submit(object(), on_done=lambda: done.append(1))
+    after_submit = list(timer_calls)
+    service.on_done()
+
+    assert after_submit == ["청 1"]
+    assert timer_calls == ["청 1", "풂 1"]
+    assert done == [1]
+
+
+def test_engine_releases_the_timer_when_submit_fails(timer_calls: list[str]) -> None:
+    """서비스가 제출을 받지 않으면(예외) 청한 타이머를 바로 풀어야 한다.
+
+    제출이 ValueError를 던지는 서비스 대역으로 TimedService.submit
+    -> ValueError가 그대로 올라옴 · ["청 1", "풂 1"]
+    """
+    with pytest.raises(ValueError):
+        engine_process.TimedService(_Service(fail=True)).submit(object(), on_done=lambda: None)
+
+    assert timer_calls == ["청 1", "풂 1"]
+
+
+def test_engine_releases_the_timer_when_a_queued_download_is_abandoned(
+    timer_calls: list[str],
+) -> None:
+    """대기 큐에서 뺀 시도(abandon이 참)는 on_done이 오지 않아도 타이머를 풀어야 한다.
+
+    TimedService.submit → abandon(대기 큐에서 뺐다고 답하는 서비스) → 같은 핸들을 다시 abandon
+    -> ["청 1", "풂 1"](한 번만 풂)
+    """
+    timed = engine_process.TimedService(_Service(removed=True))
+    handle = timed.submit(object(), on_done=lambda: None)
+
+    timed.abandon(handle)
+    timed.abandon(handle)
+
+    assert timer_calls == ["청 1", "풂 1"]
+
+
+def test_index_release_is_logged_without_qt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """엔진의 색인 감시는 색인 객체가 사라지면 프로세스 메모리 기록을 한 번 불러야 한다.
+
+    틈 0초 · 기록 함수 대역 → watch_index_release(색인 대역) → 대역의 참조를 지움
+    -> 기록 ["색인을 놓은 뒤"]
+    """
+    logged: list[str] = []
+    monkeypatch.setattr(engine_process, "INDEX_RELEASE_LOG_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(engine_process, "log_process_memory", logged.append)
+
+    class Index:
+        pass
+
+    index = Index()
+    engine_process.watch_index_release(index)
+    del index
+
+    deadline = time.monotonic() + WAIT
+    while not logged and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert logged == ["색인을 놓은 뒤"]
