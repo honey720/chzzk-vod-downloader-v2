@@ -116,6 +116,9 @@ class ChildProcessTransport:
         # 끝내기(close · kill)를 한 번에 하나만 — ■과 앱 닫기가 같은 엔진을 함께 끝내도 엔진 회수와
         # 그룹 신호의 차례가 섞이지 않게 (#832)
         self._end_lock = threading.Lock()
+        # ■의 kill이 불렸다 — 잠금을 기다리기 전에 세운다. 먼저 잠금을 쥔 close가 엔진을 회수하면 이
+        # 표시를 보고 그룹에 남은 프로세스를 kill한다 (#832)
+        self._kill_requested = False
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
@@ -251,9 +254,10 @@ class ChildProcessTransport:
         self._outbox.put(None)
         if self.process is None:
             return True
-        return self._end_process(0.0, forced=True)
+        self._kill_requested = True
+        return self._end_process(0.0)
 
-    def _end_process(self, grace: float, *, forced: bool = False) -> bool:
+    def _end_process(self, grace: float) -> bool:
         """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.
 
         끝내기 신호를 보낸 뒤에 로그를 쓴다 — 로그 핸들러 잠금이 신호를 늦추지 않게.
@@ -262,9 +266,9 @@ class ChildProcessTransport:
         이미 회수된 엔진이면 신호를 보내지 않는다 — 그룹이 비었으면 그 번호가 다른 프로세스 그룹에
         다시 쓰였을 수 있다(``Popen.send_signal``이 회수한 pid에 보내지 않는 것과 같다) (#832).
 
-        Args:
-            forced: ■의 ``kill``이다 — 엔진이 ``grace`` 안에(이미) 끝났어도 그룹에 남은 프로세스를
-                kill한다. 정상 끝내기(``close``)는 엔진이 한도 안에 끝나면 신호를 보내지 않는다
+        ■의 ``kill``이 불렸으면(``_kill_requested``) 엔진이 ``grace`` 안에(이미) 끝났어도 그룹에
+        남은 프로세스를 kill한다 — 그 ``kill``이 잠금을 기다리는 동안 ``close``가 엔진을 회수해도
+        같다. ``kill`` 없는 정상 끝내기(``close``)는 엔진이 한도 안에 끝나면 신호를 보내지 않는다.
 
         Returns:
             엔진 프로세스가 끝난 것을 확인했는지
@@ -275,7 +279,7 @@ class ChildProcessTransport:
                 return True
             try:
                 process.wait(grace)
-                if forced:
+                if self._kill_requested:
                     self._end_group_rest()
                 return True
             except subprocess.TimeoutExpired:
