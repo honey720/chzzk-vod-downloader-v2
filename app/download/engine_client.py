@@ -262,7 +262,9 @@ class EngineClient:
         self._attempt = 0
         self._deaths = 0  # 엔진이 죽은 횟수 — 띄우지 못한 것도 센다
         self._disabled = False  # 더 띄우지 않는다(DEATHS_TO_DISABLE)
-        self._gone: set[int] = set()  # 끝을 처리한 전송의 id — EOF와 프로세스 끝을 한 번만 처리한다
+        # 끝을 처리한 전송 — EOF와 프로세스 끝을 한 번만 처리한다. id가 아니라 객체를 든다: 놓인 전송의
+        # id는 새 전송이 다시 받을 수 있다
+        self._gone: list[EngineTransport] = []
         self._retired: list[
             EngineTransport
         ] = []  # 앱이 끝내는 중인 전송 — 앱을 닫을 때 마저 끝낸다
@@ -513,7 +515,7 @@ class EngineClient:
 
         엔진이 죽었거나 앱이 끝낸 전송에는 보내지 않는다 — 그 시도는 실패 · ended로 끝난다.
         """
-        if transport is None or _closing(transport) or id(transport) in self._gone:
+        if transport is None or _closing(transport) or _held(self._gone, transport):
             logger.debug("엔진이 없어 명령을 버린다: %s", type(command).__name__)
             return
         transport.send(encode(command))
@@ -552,7 +554,7 @@ class EngineClient:
         통지가 ``UNRESPONSIVE_SECONDS`` 넘게 없으면 멈춤을 알린다(풀림은 읽기 스레드가 알린다).
         프로세스가 끝났는데 ``EXIT_EOF_GRACE_SECONDS`` 안에 EOF가 없으면 그 전송을 끝낸다.
         """
-        exited: tuple[int, float] | None = None  # 끝난 것을 본 전송의 id와 그때
+        exited: tuple[EngineTransport, float] | None = None  # 끝난 것을 본 전송과 그때
         while True:
             time.sleep(WATCH_SECONDS)
             with self._lock:
@@ -569,8 +571,8 @@ class EngineClient:
             if not _exited(transport):
                 exited = None
                 continue
-            if exited is None or exited[0] != id(transport):
-                exited = (id(transport), now)
+            if exited is None or exited[0] is not transport:
+                exited = (transport, now)
             elif now - exited[1] >= EXIT_EOF_GRACE_SECONDS:
                 logger.warning("엔진 프로세스가 끝났는데 통지 EOF가 없다 — 끝난 것으로 본다")
                 self._transport_ended(transport)
@@ -584,9 +586,9 @@ class EngineClient:
         끝낸다. 지금 전송이면 버린다 — 다음 제출이 새로 띄운다 (#825).
         """
         with self._lock:
-            if id(transport) in self._gone:
+            if _held(self._gone, transport):
                 return
-            self._gone.add(id(transport))
+            self._gone.append(transport)
             if self._transport is transport:
                 self._transport = None
                 self._unresponsive = False
@@ -677,6 +679,11 @@ def _progress_event(notice: ProgressNotice) -> ProgressEvent:
         active_threads=notice.active,
         counters=notice.counters,
     )
+
+
+def _held(transports: list[EngineTransport], transport: EngineTransport) -> bool:
+    """목록에 그 전송 객체가 있는지 — 같은 객체인지로 잰다(전송의 ``==``를 부르지 않는다)."""
+    return any(held is transport for held in transports)
 
 
 def _heartbeats(transport: EngineTransport) -> bool:
