@@ -329,7 +329,8 @@ class DownloadViewModel(QObject):
         item.output_bytes = None
         item.preparing = False
         item.prepare_pending = True
-        item.engine_unresponsive = False
+        # 받지 않는 동안 엔진이 멈췄으면 그 알림은 버려졌다 — 대리의 지금 값을 옮긴다 (#825)
+        item.engine_unresponsive = self._engineUnresponsive()
         # 지난 실행의 진행 표시를 지운다 (#309) — 중단한 카드를 다시 시작하면 엔진의 첫 통지가
         # 올 때까지(준비 중) 지난 실행의 진행률 · 크기가 그대로 보였다
         item.download_progress = 0
@@ -757,11 +758,15 @@ class DownloadViewModel(QObject):
             self.item.engine_unresponsive = False
 
     def _onEngineResponsive(self, responsive: bool) -> None:
-        """엔진의 멈춤이 바뀌었다 — 도는 카드에 「응답 없음」을 켜고 끈다 (#825). 메인 스레드에서 돈다."""
+        """엔진의 멈춤이 바뀌었다 — 도는 카드에 「응답 없음」을 켜고 끈다 (#825). 메인 스레드에서 돈다.
+
+        인자가 아니라 대리의 지금 값을 옮긴다 — 감시 스레드의 멈춤 알림과 읽기 스레드의 풀림 알림은
+        차례가 바뀌어 도착할 수 있다. 늦게 온 옛 알림이 지금 상태를 덮지 않는다.
+        """
         item = self.item
         if item is None or self.task is None:
             return
-        unresponsive = not responsive
+        unresponsive = self._engineUnresponsive()
         if item.engine_unresponsive == unresponsive:
             return
         item.engine_unresponsive = unresponsive

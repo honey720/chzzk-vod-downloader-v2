@@ -182,12 +182,25 @@ class ChildProcessTransport:
         while True:
             raw = self._notices.readline()
             if not raw:
+                self._release()
                 return None
             line = raw.rstrip("\n")
             if self.ready is not None:
                 return line
             if not self._greet(line):
                 return None
+
+    def _release(self) -> None:
+        """통지 EOF — 통지 파이프를 닫고 쓰기 스레드를 끝낸다(명령 파이프도 닫힌다) (#825).
+
+        엔진이 끝났으니 더 주고받을 것이 없다. 죽은 엔진마다 파이프 · 쓰기 스레드가 남지 않게 한다.
+        읽기 스레드만 부른다 — 통지 파이프를 읽는 스레드가 하나뿐이다.
+        """
+        self._outbox.put(None)
+        try:
+            self._notices.close()
+        except (OSError, ValueError):
+            pass
 
     def exited(self) -> bool:
         """엔진 프로세스가 끝났는지. 테스트의 파이프(프로세스 없음)는 늘 False."""

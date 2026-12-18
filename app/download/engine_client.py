@@ -38,6 +38,7 @@ import logging
 import queue
 import threading
 import time
+import weakref
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Protocol
@@ -258,9 +259,9 @@ class EngineClient:
         self._jobs: dict[tuple[str, int], EngineJob] = {}
         self._attempt = 0
         self._deaths = 0  # 엔진이 죽은 횟수(로그용) — 띄우지 못한 것도 센다
-        # 끝을 처리한 전송 — EOF와 프로세스 끝을 한 번만 처리한다. id가 아니라 객체를 든다: 놓인 전송의
-        # id는 새 전송이 다시 받을 수 있다
-        self._gone: list[EngineTransport] = []
+        # 끝을 처리한 전송 — EOF와 프로세스 끝을 한 번만 처리한다. id가 아니라 객체의 약한 참조를 든다:
+        # 놓인 전송의 id는 새 전송이 다시 받을 수 있고, 끝난 전송을 이 목록이 붙잡아 두지 않는다
+        self._gone: list[weakref.ref[EngineTransport]] = []
         self._retired: list[
             EngineTransport
         ] = []  # 앱이 끝내는 중인 전송 — 앱을 닫을 때 마저 끝낸다
@@ -340,10 +341,17 @@ class EngineClient:
                 on_accepted=on_accepted,
             )
             job.transport = transport
-            if transport is not None:
+            # 띄운 직후 엔진이 죽어 끝 처리가 이 등록보다 먼저 끝났다 — 그 전송에 등록하면 이 시도를
+            # 끝낼 곳이 없다. 끝 처리와 같은 잠금 안에서 본다 (#825)
+            stopped = transport is not None and _held(self._gone, transport)
+            if transport is not None and not stopped:
                 self._jobs[key] = job
         if transport is None:
             self._fail_unlaunched(job)
+            return job
+        if stopped:
+            logger.warning("제출하기 전에 엔진이 끝났다 — 이 시도를 실패로 끝낸다: %s", key)
+            self._fail_unlaunched(job, ENGINE_STOPPED_KEY)
             return job
         if transport.handover is not None:
             transport.handover.hand(key)
@@ -384,7 +392,14 @@ class EngineClient:
             if transport not in self._retired:
                 self._retired.append(transport)
         logger.warning("시도가 끝나지 않아 엔진 프로세스를 끝낸다 — 다음 다운로드에서 새로 띄운다")
-        threading.Thread(target=transport.kill, name="EngineClient-kill", daemon=True).start()
+
+        def end() -> None:
+            # 끝낸 엔진이 띄운 프로세스가 통지 파이프를 쥐고 있으면 EOF가 오지 않는다 — 감시 스레드도
+            # 놓인 전송은 살피지 않는다. 끝내기가 돌아오면 그 전송의 시도들을 직접 끝낸다
+            transport.kill()
+            self._transport_ended(transport)
+
+        threading.Thread(target=end, name="EngineClient-kill", daemon=True).start()
 
     def shutdown(self) -> None:
         """앱을 닫을 때 엔진 프로세스를 끝낸다 — ``shutdown`` 명령을 보내고 끝나기를 한도까지 기다린다.
@@ -466,10 +481,11 @@ class EngineClient:
         except Exception:
             logger.exception("엔진 응답 상태를 넘기지 못했다")
 
-    def _fail_unlaunched(self, job: EngineJob) -> None:
-        """엔진을 띄우지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
+    def _fail_unlaunched(self, job: EngineJob, key: str | None = None) -> None:
+        """엔진에 닿지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
 
-        안내 키 없이 끝낸다(#827) — 엔진이 멈춘 것이 아니다.
+        띄우지 못했으면 안내 키 없이 끝낸다(#827) — 엔진이 멈춘 것이 아니다. 띄운 엔진이 제출 전에
+        죽었으면 ``ENGINE_STOPPED_KEY``로 끝낸다.
 
         다른 스레드에서 넘긴다. 콜백은 읽기 스레드에서 불린다는 계약이라, 뷰모델은 콜백을 받으면
         시그널을 emit하고 메인 스레드 슬롯에서 실패를 처리한다. ``submit``을 부른 스레드(메인)에서
@@ -479,9 +495,9 @@ class EngineClient:
 
         def fail() -> None:
             try:
-                _deliver_failure(job, None, DownloadCounters(), None)
+                _deliver_failure(job, key, DownloadCounters(), None)
             except Exception:
-                logger.exception("엔진을 띄우지 못한 실패를 넘기지 못했다: %s", job.key)
+                logger.exception("엔진에 닿지 못한 실패를 넘기지 못했다: %s", job.key)
             finally:
                 job._ended.set()  # 뒤따르는 ended 통지가 없다 — 콜백이 실패해도 wait를 끝낸다
 
@@ -565,7 +581,8 @@ class EngineClient:
         with self._lock:
             if _held(self._gone, transport):
                 return
-            self._gone.append(transport)
+            self._gone = [ref for ref in self._gone if ref() is not None]
+            self._gone.append(weakref.ref(transport))
             if self._transport is transport:
                 self._transport = None
                 self._unresponsive = False
@@ -658,9 +675,9 @@ def _progress_event(notice: ProgressNotice) -> ProgressEvent:
     )
 
 
-def _held(transports: list[EngineTransport], transport: EngineTransport) -> bool:
-    """목록에 그 전송 객체가 있는지 — 같은 객체인지로 잰다(전송의 ``==``를 부르지 않는다)."""
-    return any(held is transport for held in transports)
+def _held(refs: list[weakref.ref[EngineTransport]], transport: EngineTransport) -> bool:
+    """약한 참조 목록에 그 전송 객체가 있는지 — 같은 객체인지로 잰다(전송의 ``==``를 부르지 않는다)."""
+    return any(ref() is transport for ref in refs)
 
 
 def _heartbeats(transport: EngineTransport) -> bool:
