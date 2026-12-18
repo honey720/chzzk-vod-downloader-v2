@@ -274,6 +274,80 @@ def test_unresponsive_engine_shows_not_responding_and_stop_ends_it(
     assert len(asked) == 1
 
 
+def test_late_unresponsive_notice_does_not_cover_a_recovered_engine(
+    qtbot,
+    window,
+    answers,
+    monkeypatch,
+) -> None:
+    """엔진이 다시 응답한 뒤 늦게 도착한 멈춤 알림은 카드에 「응답 없음」을 다시 켜지 않아야 한다.
+
+    살피는 간격 0.05초 · 시계를 돌림 → 대기 카드 하나 → ▶ → 시계 10.1초 → heartbeat 1줄 →
+    다른 스레드에서 멈춤 알림(False) 한 번 더
+    -> heartbeat 뒤 응답 없음 꺼짐 · 늦은 알림 뒤에도 꺼짐 · 대리도 응답함
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.05)
+    factory = _Factory(_StuckChild)
+    win = window(factory, cards=1)
+    [card] = _cards(win)
+    win.downloadButton.click()
+    footer._pump()
+    clock.now += 10.1
+    qtbot.waitUntil(lambda: card.engine_unresponsive, timeout=WAIT_MS)
+    factory.made[0].lines.put(encode(HeartbeatNotice(rss=ENGINE_MEMORY)))
+    qtbot.waitUntil(lambda: not card.engine_unresponsive, timeout=WAIT_MS)
+    client = win.downloadViewModel._service
+
+    late = threading.Thread(target=client._notify_responsive, args=(False,))
+    late.start()
+    late.join()
+    QApplication.processEvents()  # 큐 연결로 넘어온 알림을 메인 스레드 슬롯에 배달한다
+
+    assert card.downloadState == DownloadState.RUNNING
+    assert not card.engine_unresponsive
+    assert not client.unresponsive()
+
+
+def test_card_started_on_an_unresponsive_engine_shows_not_responding(
+    qtbot,
+    window,
+    answers,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """받지 않는 동안 엔진이 멈췄으면 그 뒤 시작한 카드에 바로 「응답 없음」이 보여야 한다.
+
+    살피는 간격 0.05초 · 시계를 돌림 → 대기 카드 하나 → ▶ → ■(엔진이 ended로 답함) →
+    시계 10.1초(받는 카드 없음) → 대기 카드 하나 더 → ▶
+    -> 멈춤은 받는 카드 없이 알려짐 · 새로 시작한 카드 RUNNING · 응답 없음 켜짐 ·
+       상태 글 끝 "Not responding"
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.05)
+    factory = _Factory(_ChildStandIn)
+    win = window(factory, cards=1)
+    win.downloadButton.click()
+    footer._pump()
+    win.onStop()
+    qtbot.waitUntil(lambda: not win.downloadViewModel.isDownloading(), timeout=WAIT_MS)
+    client = win.downloadViewModel._service
+    clock.now += 10.1
+    qtbot.waitUntil(client.unresponsive, timeout=WAIT_MS)
+    win.contentManager.model.addItem(footer._card(str(tmp_path), 2))
+    footer._pump()
+
+    win.downloadButton.click()
+    footer._pump()
+
+    running = [card for card in _cards(win) if card.downloadState == DownloadState.RUNNING]
+    assert len(running) == 1
+    assert running[0].engine_unresponsive
+    assert slot_texts(running[0]).status.endswith(" · Not responding")
+
+
 def test_footer_memory_adds_the_child_engine_memory(
     qtbot,
     window,

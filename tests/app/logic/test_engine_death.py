@@ -4,8 +4,10 @@
 대역이다. 통지 끝(EOF)은 테스트가 넣는다. 멈춤 판정의 시계는 테스트가 바꿔 끼운다.
 """
 
+import gc
 import queue
 import threading
+import weakref
 from collections.abc import Iterator
 
 import pytest
@@ -208,13 +210,24 @@ def test_ended_process_without_eof_is_a_death(watched, monkeypatch) -> None:
 
 
 class _Clock:
-    """테스트가 돌리는 시계."""
+    """테스트가 돌리는 시계 — 읽힌 횟수를 센다."""
 
     def __init__(self) -> None:
         self.now = 1000.0
+        self.reads = 0
+        self._read = threading.Condition()
 
     def __call__(self) -> float:
+        with self._read:
+            self.reads += 1
+            self._read.notify_all()
         return self.now
+
+    def wait_reads(self, count: int) -> bool:
+        """지금부터 시계가 ``count``번 더 읽히기를 기다린다."""
+        with self._read:
+            target = self.reads + count
+            return self._read.wait_for(lambda: self.reads >= target, WAIT)
 
 
 def test_engine_is_unresponsive_only_after_ten_seconds_without_notices(
@@ -232,7 +245,8 @@ def test_engine_is_unresponsive_only_after_ten_seconds_without_notices(
     _submit(client, events)
 
     clock.now += 9.9
-    threading.Event().wait(0.3)  # 감시 스레드가 몇 번 돌 틈
+    # 감시 한 바퀴는 시계 읽기와 판정을 한 잠금 안에서 한다 — 두 번 더 읽혔으면 9.9초를 본 바퀴가 끝났다
+    assert clock.wait_reads(2)
     assert not client.unresponsive()
     clock.now += 0.2
 
@@ -281,6 +295,92 @@ def test_abandon_kills_the_child_engine_without_counting_a_death(watched) -> Non
     events.add("marker")
     assert events.wait_for(1) == [("marker",)]
     assert len(factory.made) == 2
+
+
+class _NoEofOnKill(_ChildTransport):
+    """kill해도 통지 EOF를 내지 않는 자식 전송 대역 — 끝낸 엔진이 띄운 프로세스가 통지 파이프를 쥔 경우."""
+
+    def kill(self) -> None:
+        self.closing = True
+        self.killed.set()
+
+
+def test_abandoned_attempt_ends_after_kill_even_without_eof() -> None:
+    """abandon으로 끝낸 엔진의 통지 EOF가 오지 않아도 kill이 돌아오면 그 시도의 wait()가 끝나야 한다.
+
+    kill해도 EOF가 없는 전송 → 제출 → abandon
+    -> kill 불림 · wait() 참 · 죽음 · 실패 콜백 없음
+    """
+    made: list[_NoEofOnKill] = []
+
+    def factory() -> _NoEofOnKill:
+        made.append(_NoEofOnKill())
+        return made[-1]
+
+    events = _Events()
+    client = EngineClient(factory)
+    client.watch(
+        lambda: events.add("died"),
+        lambda responsive: events.add("responsive", responsive),
+    )
+    try:
+        job = _submit(client, events)
+
+        client.abandon(job)
+
+        assert made[0].killed.wait(WAIT)
+        assert job.wait(WAIT)
+        events.add("marker")  # 이 앞에 죽음 · 실패 콜백이 없음을 잰다
+        assert events.wait_for(1) == [("marker",)]
+    finally:
+        for transport in made:
+            transport.eof()
+
+
+def test_submit_fails_as_engine_stopped_when_the_engine_ended_before_registration(
+    watched, monkeypatch
+) -> None:
+    """띄운 엔진의 끝 처리가 제출 등록보다 먼저 끝나면 그 시도는 엔진 멈춤 실패로 끝나야 한다.
+
+    전송을 띄운 직후 그 전송의 끝(EOF) 처리 → 제출 등록
+    -> 콜백 차례 [died, failed("Engine stopped")] · wait() 참
+    """
+    client, _factory, events = watched
+    started = client._ensure_started
+
+    def start_then_end() -> _ChildTransport:
+        transport = started()
+        client._transport_ended(transport)  # 읽기 스레드가 EOF를 등록보다 먼저 처리한 차례
+        return transport
+
+    monkeypatch.setattr(client, "_ensure_started", start_then_end)
+
+    job = _submit(client, events)
+
+    assert job.wait(WAIT)
+    assert events.wait_for(2) == [("died",), ("failed", ENGINE_STOPPED_KEY)]
+
+
+def test_ended_transport_is_not_kept_alive_by_the_client(watched) -> None:
+    """끝을 처리한 전송은 대리가 붙잡지 않아 다른 참조가 없으면 회수돼야 한다.
+
+    제출 → EOF → 시도 · 공장 기록의 참조를 놓음 → gc
+    -> 전송의 약한 참조가 None
+    """
+    client, factory, events = watched
+    job = _submit(client, events)
+    factory.made[0].eof()
+    assert job.wait(WAIT)
+    gone = weakref.ref(factory.made.pop())
+    del job
+
+    for _ in range(100):  # 읽기 스레드가 끝 처리에서 돌아올 틈
+        gc.collect()
+        if gone() is None:
+            break
+        threading.Event().wait(0.02)
+
+    assert gone() is None
 
 
 def test_shutdown_sends_shutdown_then_closes_the_child_engine(watched) -> None:
