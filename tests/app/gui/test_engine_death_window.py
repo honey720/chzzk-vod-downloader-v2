@@ -374,6 +374,32 @@ def test_footer_memory_adds_the_child_engine_memory(
     assert win._footerSnapshot.memory == APP_MEMORY + ENGINE_MEMORY
 
 
+def test_footer_memory_is_empty_when_the_app_memory_cannot_be_read(
+    qtbot,
+    window,
+    answers,
+    monkeypatch,
+) -> None:
+    """앱 프로세스 메모리를 읽지 못하면 자식 엔진 메모리가 있어도 하단바 메모리가 비어야 한다.
+
+    앱 메모리 None · 자식 전송 대역 → ▶ → heartbeat(rss=500) → 1초 갱신
+    -> 갱신이 예외 없이 끝남 · 하단바 메모리 None
+    """
+    monkeypatch.setattr(mw_mod, "resident_bytes", lambda: None)
+    factory = _Factory(_ChildStandIn)
+    win = window(factory, cards=1)
+    win.downloadButton.click()
+    footer._pump()
+    factory.made[0].lines.put(encode(HeartbeatNotice(rss=ENGINE_MEMORY)))
+    qtbot.waitUntil(
+        lambda: win.downloadViewModel.engineResidentBytes() == ENGINE_MEMORY, timeout=WAIT_MS
+    )
+
+    footer._tick(win)
+
+    assert win._footerSnapshot.memory is None
+
+
 def test_footer_memory_is_the_app_memory_for_the_in_process_engine(
     window,
     service,

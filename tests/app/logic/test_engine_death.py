@@ -4,19 +4,29 @@
 대역이다. 통지 끝(EOF)은 테스트가 넣는다. 멈춤 판정의 시계는 테스트가 바꿔 끼운다.
 """
 
+import dataclasses
 import gc
 import queue
 import threading
 import weakref
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 import app.download.engine_client as client_module
 from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient, EngineJob
 from core.models.download_data import DownloadData
-from core.models.engine_wire import HeartbeatNotice, ShutdownCommand, decode, encode
+from core.models.engine_wire import (
+    FailedNotice,
+    FileRef,
+    HeartbeatNotice,
+    ShutdownCommand,
+    decode,
+    encode,
+)
 from core.models.events import DownloadCounters
+from tests.core.models.test_engine_wire import RECORD
 
 WAIT = 5.0  # 콜백 · ended를 기다리는 한도(초)
 
@@ -433,3 +443,152 @@ def test_shutdown_does_nothing_for_the_in_process_transport() -> None:
 
     assert [type(c).__name__ for c in transport.sent] == ["SubmitCommand"]
     transport.lines.put(None)
+
+
+def _failed(job: EngineJob, key: str, record=None) -> str:
+    """그 시도의 실패 통지 줄."""
+    notice = FailedNotice(
+        job=job.key[0],
+        attempt=job.key[1],
+        seq=1,
+        key=key,
+        counters=DownloadCounters(),
+        record=record,
+    )
+    return encode(notice)
+
+
+def test_engine_death_after_a_failure_does_not_fail_the_attempt_again(watched) -> None:
+    """실패 통지를 넘긴 뒤 ended 전에 엔진이 죽으면 그 시도에 실패를 다시 넘기지 않아야 한다.
+
+    제출 → 실패 통지(key="Network") → 통지 EOF
+    -> 콜백 [failed("Network"), died] · 표식 앞에 실패 1번 · wait() 참
+    """
+    client, factory, events = watched
+    job = _submit(client, events)
+    factory.made[0].lines.put(_failed(job, "Network"))
+    assert events.wait_for(1) == [("failed", "Network")]
+
+    factory.made[0].eof()
+
+    assert job.wait(WAIT)
+    events.add("marker")
+    assert events.wait_for(3) == [("failed", "Network"), ("died",), ("marker",)]
+
+
+def _moov(tmp_path: Path) -> FileRef:
+    path = tmp_path / "moov.bin"
+    path.write_bytes(b"moov")
+    return FileRef(path=str(path), size=4)
+
+
+def test_engine_death_removes_the_submitted_moov_file(watched, tmp_path: Path) -> None:
+    """엔진이 시도를 끝내기 전에 죽으면 그 시도의 제출 moov 파일을 지워야 한다.
+
+    제출(제출 moov 파일 있음) → 통지 EOF
+    -> wait() 참 · moov 파일 없음
+    """
+    client, factory, events = watched
+    job = _submit(client, events)
+    job.moov_file = _moov(tmp_path)  # 제출이 쓴 moov 파일 대역
+
+    factory.made[0].eof()
+
+    assert job.wait(WAIT)
+    assert not Path(job.moov_file.path).exists()
+
+
+def test_engine_death_keeps_the_moov_file_a_failure_record_points_to(
+    watched, tmp_path: Path
+) -> None:
+    """실패 기록이 제출 moov 파일을 가리키면 엔진이 죽어도 그 파일을 남겨야 한다.
+
+    제출(제출 moov 파일 있음) → 그 파일을 가리키는 기록을 실은 실패 통지 → 통지 EOF
+    -> wait() 참 · moov 파일 있음
+    """
+    client, factory, events = watched
+    job = _submit(client, events)
+    job.moov_file = _moov(tmp_path)
+    record = dataclasses.replace(RECORD, moov_file=job.moov_file)
+    factory.made[0].lines.put(_failed(job, "Network", record))
+    assert events.wait_for(1)
+
+    factory.made[0].eof()
+
+    assert job.wait(WAIT)
+    assert Path(job.moov_file.path).exists()
+
+
+def test_abandoned_engine_is_forgotten_once_its_end_is_confirmed(watched) -> None:
+    """abandon으로 끝낸 엔진이 끝난 것을 확인하면 앱을 닫을 때 다시 끝낼 목록에서 빠져야 한다.
+
+    제출 → abandon → wait() 참
+    -> 다시 끝낼 목록이 빔
+    """
+    client, _factory, events = watched
+    job = _submit(client, events)
+
+    client.abandon(job)
+
+    assert job.wait(WAIT)
+    for _ in range(100):  # 끝내기 스레드가 목록을 고칠 틈
+        if not client._retired:
+            break
+        threading.Event().wait(0.02)
+    assert client._retired == []
+
+
+class _Unkillable(_ChildTransport):
+    """kill해도 엔진이 끝나지 않는 자식 전송 대역 — 끝난 것을 확인하지 못한다(False)."""
+
+    def kill(self) -> bool:
+        self.closing = True
+        self.killed.set()
+        return False
+
+
+def test_abandoned_attempt_stays_unended_when_the_engine_does_not_end() -> None:
+    """abandon으로 끝낸 엔진이 끝난 것을 확인하지 못하면 그 시도를 끝내지 않고 다시 끝낼 목록에 둬야 한다.
+
+    kill이 False를 돌려주는 전송 → 제출 → abandon
+    -> kill 불림 · 0.5초 동안 wait() 거짓 · 다시 끝낼 목록에 그 전송
+    """
+    made: list[_Unkillable] = []
+
+    def factory() -> _Unkillable:
+        made.append(_Unkillable())
+        return made[-1]
+
+    client = EngineClient(factory)
+    events = _Events()
+    try:
+        job = _submit(client, events)
+
+        client.abandon(job)
+
+        assert made[0].killed.wait(WAIT)
+        assert not job.wait(0.5)
+        assert client._retired == [made[0]]
+    finally:
+        for transport in made:
+            transport.eof()
+
+
+def test_watch_thread_ends_after_shutdown(watched, monkeypatch) -> None:
+    """shutdown 뒤에는 감시 스레드가 끝나야 한다.
+
+    살피는 간격 0.05초 → 제출(감시 스레드 뜸) → shutdown
+    -> 감시 스레드가 끝남
+    """
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.05)
+    client, _factory, events = watched
+    before = set(threading.enumerate())  # 다른 대리의 감시 스레드와 가른다
+    _submit(client, events)
+    [watcher] = [
+        t for t in threading.enumerate() if t.name == "EngineClient-watch" and t not in before
+    ]
+
+    client.shutdown()
+
+    watcher.join(WAIT)
+    assert not watcher.is_alive()
