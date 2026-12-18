@@ -4,6 +4,7 @@
 명령은 큐로 넣고 통지 줄은 쓴 스레드 이름과 함께 적는다.
 """
 
+import logging
 import queue
 import threading
 import time
@@ -508,3 +509,41 @@ def test_host_ends_once_and_keeps_nothing_when_the_worker_ends_before_abandon_at
     assert [notice.how for notice in ended] == ["skipped"]
     assert abandon_calls == []
     assert (JOB, 1) not in handover._items
+
+
+class _StuckHandler(logging.Handler):
+    """로그 핸들러 대역 — 첫 레코드에서 핸들러 잠금을 쥔 채 풀어 줄 때까지 멈춘다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()  # 레코드를 받아 멈췄다
+        self.release = threading.Event()  # 테스트가 풀어 준다
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.entered.set()
+        self.release.wait(WAIT)
+
+
+def test_host_enters_ending_on_eof_while_command_logging_is_stuck() -> None:
+    """명령 처리 스레드가 로그 핸들러 잠금에 갇혀도 명령 EOF가 오면 끝에 들어서야 한다(#825).
+
+    깨진 명령 줄 → 처리 스레드가 그 줄의 오류 로그에서 멈춤 → 명령 EOF
+    -> wait_closing이 5초 안에 True
+    """
+    stuck = _StuckHandler()
+    host_logger = logging.getLogger(host_module.__name__)
+    host_logger.addHandler(stuck)
+    commands: queue.Queue[str | None] = queue.Queue()
+    engine_host = EngineHost(_Service(), read_command=commands.get, write_line=lambda line: None)
+    try:
+        engine_host.start()
+        commands.put("{깨진 줄")
+        assert stuck.entered.wait(WAIT), "처리 스레드가 로그에서 멈추지 않았다"
+        assert not engine_host.wait_closing(0.2)  # EOF 전에는 끝이 아니다
+
+        commands.put(None)
+
+        assert engine_host.wait_closing(WAIT)
+    finally:
+        host_logger.removeHandler(stuck)
+        stuck.release.set()
