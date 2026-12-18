@@ -136,6 +136,12 @@ class DownloadViewModel(QObject):
     # 내부 전용: 받을 구간이 하나도 없는 카드 — 엔진에 넘기지 않고 실패로 끝낸다. 큐로 돌려
     # start()가 돌아간 뒤에 끝낸다(끝내는 통지가 다음 카드의 start()를 부른다)
     _nothingToReceive = Signal(object)
+    # 내부 전용: 엔진이 죽었다(인자: 더 띄우지 않는지) · 멈춤이 바뀌었다(인자: 응답하는지) (#825).
+    # 엔진 대리의 읽기 · 감시 스레드에서 emit된다
+    _engineDied = Signal(bool)
+    _engineResponsive = Signal(bool)
+    # 엔진이 다시 죽어 이번 실행에서는 더 받을 수 없다 — 화면이 알리고 다운로드 버튼을 끈다 (#825)
+    engineDisabled = Signal()
 
     def __init__(
         self, content, service: DownloadService | EngineClient | None = None, parent=None
@@ -196,6 +202,10 @@ class DownloadViewModel(QObject):
         self._engineState.connect(self._onEngineState)
         self._engineAccepted.connect(self._onEngineAccepted)
         self._nothingToReceive.connect(self._onNothingToReceive, Qt.ConnectionType.QueuedConnection)
+        self._engineDied.connect(self._onEngineDied)
+        self._engineResponsive.connect(self._onEngineResponsive)
+        if isinstance(self._service, EngineClient):
+            self._service.watch(self._engineDied.emit, self._engineResponsive.emit)
         # 구 mainWindow.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
         self.progress.connect(content.update_progress)
@@ -224,6 +234,21 @@ class DownloadViewModel(QObject):
     def isDownloading(self) -> bool:
         """활성 다운로드 핸들 존재 여부 — 구 d_thread/m_thread truthiness 폴링 대체."""
         return self.handle is not None
+
+    def isEngineAvailable(self) -> bool:
+        """다운로드를 시작할 수 있는지 — 자식 엔진이 다시 죽어 더 띄우지 않으면 False (#825)."""
+        return not isinstance(self._service, EngineClient) or self._service.available()
+
+    def engineResidentBytes(self) -> int | None:
+        """자식 엔진 프로세스의 상주 메모리(바이트). 같은 프로세스 엔진이거나 아직 모르면 None (#825)."""
+        if isinstance(self._service, EngineClient):
+            return self._service.resident_bytes()
+        return None
+
+    def shutdownEngine(self) -> None:
+        """앱을 닫을 때 자식 엔진 프로세스를 끝낸다 (#825). 같은 프로세스 엔진은 할 일이 없다."""
+        if isinstance(self._service, EngineClient):
+            self._service.shutdown()
 
     # ============ 시작/일시정지/재개/중지 (구 DownloadManager 인터페이스) ============
 
@@ -310,6 +335,7 @@ class DownloadViewModel(QObject):
         item.output_bytes = None
         item.preparing = False
         item.prepare_pending = True
+        item.engine_unresponsive = False
         # 지난 실행의 진행 표시를 지운다 (#309) — 중단한 카드를 다시 시작하면 엔진의 첫 통지가
         # 올 때까지(준비 중) 지난 실행의 진행률 · 크기가 그대로 보였다
         item.download_progress = 0
@@ -500,10 +526,14 @@ class DownloadViewModel(QObject):
         self._endPreparing()
         handle = self.handle
         ended = True
-        if handle is not None and not handle.wait(_HANDLE_WAIT_TIMEOUT_S):
+        # 엔진이 멈췄으면(응답 없음) 기다리지 않고 바로 놓는다 — 자식 엔진은 끝낸다 (#825)
+        wait = 0.0 if self._engineUnresponsive() else _HANDLE_WAIT_TIMEOUT_S
+        if self.item is not None:
+            self.item.engine_unresponsive = False
+        if handle is not None and not handle.wait(wait):
             logger.warning(
                 "워커가 %.0f초 안에 끝나지 않아 대기를 포기한다 — 슬롯 방출 (#137)",
-                _HANDLE_WAIT_TIMEOUT_S,
+                wait,
             )
             self._service.abandon(handle)
             self._unended.append((handle, self.item, self._attempt))
@@ -719,6 +749,32 @@ class DownloadViewModel(QObject):
         self.removeThreads()
         self.finished.emit(item, download_time)
 
+    def _engineUnresponsive(self) -> bool:
+        """자식 엔진이 멈춘 것으로 보이는지 — heartbeat가 끊겼다 (#825)."""
+        return isinstance(self._service, EngineClient) and self._service.unresponsive()
+
+    def _onEngineDied(self, disabled: bool) -> None:
+        """엔진이 죽었다 — 더 띄우지 않으면 화면에 알린다 (#825). 메인 스레드에서 돈다.
+
+        도는 시도의 실패는 엔진 대리가 실패 통지로 넘긴다(_onEngineFailed). 다음 제출이 엔진을
+        다시 띄운다.
+        """
+        if self.item is not None and self.item.engine_unresponsive:
+            self.item.engine_unresponsive = False
+        if disabled:
+            self.engineDisabled.emit()
+
+    def _onEngineResponsive(self, responsive: bool) -> None:
+        """엔진의 멈춤이 바뀌었다 — 도는 카드에 「응답 없음」을 켜고 끈다 (#825). 메인 스레드에서 돈다."""
+        item = self.item
+        if item is None or self.task is None:
+            return
+        unresponsive = not responsive
+        if item.engine_unresponsive == unresponsive:
+            return
+        item.engine_unresponsive = unresponsive
+        self._content.model.notifyChanged(item)
+
     def _onNothingToReceive(self, item: ContentItem) -> None:
         """받을 구간이 하나도 없는 카드를 실패로 끝낸다 (#309). 엔진은 돌지 않았다."""
         self.failed.emit(item, self._outsideVideoMessage())
@@ -841,6 +897,14 @@ class DownloadViewModel(QObject):
         # (en ≤ 60자, ko ≤ 40자 — 640px 실측, tests/app/gui/test_card_state_matrix.py).
         # 왼쪽 키(매핑 키)는 내부 식별자라 그대로 두고 표시 문자열만 바꿨다.
         translated = {
+            "Engine stopped": self.tr(
+                "Download engine stopped · press retry\n"
+                "The download engine stopped unexpectedly. It starts again when you retry."
+            ),
+            "Engine stopped again": self.tr(
+                "Download engine stopped again · restart the app\n"
+                "The download engine stopped again. Restart the app to download."
+            ),
             "Postprocessing failed - ffmpeg not found": self.tr(
                 "ffmpeg not found · check the installation\n"
                 "Postprocessing failed: the ffmpeg executable could not be found."

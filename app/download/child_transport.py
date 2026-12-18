@@ -11,13 +11,18 @@
   파이프가 차서 엔진이 멈춘다(설계 11.1 #16)
 - 엔진은 앱과 함께 끝난다: Windows는 앱의 잡 객체에 넣고(``end_with_parent`` — ffmpeg와 같은 잡),
   어느 OS든 앱이 끝나면 명령 파이프가 닫혀 엔진이 EOF를 받고 끝난다
-- JSON으로 보낼 수 없는 옆 넘기기(``handover``)는 없다. 엔진이 죽거나 멈췄을 때의 처리 · 다시
-  띄우기 · 앱을 닫을 때의 ``shutdown``은 다음 단계(P3b-3)가 더한다
+- JSON으로 보낼 수 없는 옆 넘기기(``handover``)는 없다
+- 명령은 쓰기 스레드가 쓴다(``send``는 큐에 넣고 바로 돌아온다). 엔진이 명령을 읽지 않아 파이프가
+  차도 부른 스레드(메인)가 막히지 않는다 (#825)
+- 앱이 엔진을 끝낼 때(``close`` · ``kill``)는 ``closing``을 먼저 세운다 — 대리는 그 뒤의 EOF를 엔진의
+  죽음으로 세지 않는다. 끝나지 않으면 ``terminate`` → ``KILL_WAIT_SECONDS`` 뒤 ``kill``(설계 3.3)
+- 엔진이 죽었는지(EOF · ``exited``) · 멈췄는지(heartbeat)를 가리는 일은 대리(``EngineClient``)가 한다
 """
 
 import io
 import logging
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -45,6 +50,8 @@ ENGINE_STDERR_NAME = "engine-stderr.log"  # 엔진 표준 오류를 받는 파�
 _CREATE_NO_WINDOW = 0x08000000
 # 엔진을 끝낼 때 스스로 끝나기를 기다리는 한도(초). 넘으면 terminate한다
 CLOSE_WAIT_SECONDS = 2.0
+# terminate 뒤 끝나기를 기다리는 한도(초). 넘으면 kill한다(설계 3.3 — 오너 12-16 J694-3)
+KILL_WAIT_SECONDS = 2.0
 # Nuitka로 컴파일한 실행 파일인지 — Nuitka는 컴파일한 모듈에 __compiled__를 둔다
 _COMPILED = "__compiled__" in globals()
 # 이 실행을 띄운 실행 파일 — 불러올 때 절대 경로로 굳힌다. 컴파일한 실행 파일의 sys.executable은
@@ -81,6 +88,7 @@ class ChildProcessTransport:
     """
 
     handover = None  # JSON 밖으로 넘기는 것이 없다
+    heartbeats = True  # 엔진 호스트가 heartbeat를 보낸다 — 대리가 멈춤을 잰다
 
     def __init__(
         self,
@@ -96,12 +104,20 @@ class ChildProcessTransport:
             process: 띄운 엔진 프로세스. 테스트의 파이프면 None
         """
         self.process = process
+        # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
+        self.closing = False
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
         self._commands = io.TextIOWrapper(
             commands, encoding="utf-8", newline="\n", write_through=True
         )
         self._notices = io.TextIOWrapper(notices, encoding="utf-8", errors="replace", newline="\n")
-        self._send_lock = threading.Lock()
+        # 쓸 명령 줄 — 쓰기 스레드가 꺼내 쓴다. None은 다 썼으니 파이프를 닫으라는 표시다
+        self._outbox: queue.Queue[str | None] = queue.Queue()
+        self._write_failed = False  # 쓰기가 실패했다 — 그 뒤의 줄은 버린다
+        self._writer = threading.Thread(
+            target=self._write_loop, name="EngineChild-writer", daemon=True
+        )
+        self._writer.start()
         self.ready: ReadyNotice | None = None  # 엔진이 hello에 답한 ready. 받기 전에는 None
         self.send(
             encode(
@@ -148,13 +164,14 @@ class ChildProcessTransport:
         return cls(process.stdin, process.stdout, process)
 
     def send(self, line: str) -> None:
-        """명령 줄 하나를 쓴다. 엔진이 이미 끝나 쓸 수 없으면 경고만 남긴다."""
-        with self._send_lock:
-            try:
-                self._commands.write(line + "\n")
-                self._commands.flush()
-            except (OSError, ValueError):
-                logger.warning("엔진에 명령을 보내지 못했다 — 엔진이 끝났다", exc_info=True)
+        """명령 줄 하나를 쓰기 큐에 넣는다 — 기다리지 않는다 (#825).
+
+        엔진이 명령을 읽지 않아(멈춤) 파이프가 차도 부른 스레드(메인)는 막히지 않는다. 쓰기가
+        이미 실패했거나 닫는 중이면 버린다.
+        """
+        if self._write_failed:
+            return
+        self._outbox.put(line)
 
     def receive(self) -> str | None:
         """통지 줄 하나를 기다려 읽는다. EOF거나 엔진의 프로토콜 번호가 다르면 None.
@@ -172,31 +189,73 @@ class ChildProcessTransport:
             if not self._greet(line):
                 return None
 
+    def exited(self) -> bool:
+        """엔진 프로세스가 끝났는지. 테스트의 파이프(프로세스 없음)는 늘 False."""
+        return self.process is not None and self.process.poll() is not None
+
     def close(self, timeout: float = CLOSE_WAIT_SECONDS) -> None:
-        """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate한다.
+        """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate · kill한다.
 
-        파이프 닫기는 다른 스레드에서 한다 — 엔진이 명령을 읽지 않아 다른 스레드의 쓰기가 막혀
-        있으면 닫기도 그 쓰기를 기다린다. 한도가 지나면 terminate가 엔진을 끝내 막힌 쓰기가 풀린다.
+        ``closing``을 먼저 세운다 — 대리가 그 뒤의 EOF를 죽음으로 세지 않게. 남은 명령 줄은 쓰기
+        스레드가 다 쓴 뒤 파이프를 닫는다. 엔진이 명령을 읽지 않아 쓰기가 막혀 있으면 한도가 지나
+        terminate가 엔진을 끝내 막힌 쓰기가 풀린다. 앱을 닫을 때(``EngineClient.shutdown``) 부른다.
         """
-        closer = threading.Thread(
-            target=self._close_commands, name="EngineChild-close", daemon=True
-        )
-        closer.start()
-        closer.join(timeout)
-        if self.process is None:
-            return
-        try:
-            self.process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            self.process.terminate()
+        self.closing = True
+        self._outbox.put(None)
+        self._writer.join(timeout)
+        if self.process is not None:
+            self._end_process(timeout)
 
-    def _close_commands(self) -> None:
-        """명령 파이프를 닫는다 — 보내는 중인 줄이 있으면 그 쓰기가 끝난 뒤에."""
-        with self._send_lock:
+    def kill(self) -> None:
+        """엔진을 기다리지 않고 끝낸다 — terminate 뒤 ``KILL_WAIT_SECONDS`` 안에 안 끝나면 kill.
+
+        ■ 뒤 시도가 끝나지 않을 때 대리가 부른다(오너 12-18). ``closing``을 세워 죽음으로 세지
+        않는다. terminate · kill을 기다리는 동안 부른 스레드가 멈추므로 대리는 다른 스레드에서 부른다.
+        """
+        self.closing = True
+        self._outbox.put(None)
+        if self.process is not None:
+            self._end_process(0.0)
+
+    def _end_process(self, grace: float) -> None:
+        """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다."""
+        process = self.process
+        try:
+            process.wait(grace)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate한다: pid %d", grace, process.pid)
+        process.terminate()
+        try:
+            process.wait(KILL_WAIT_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        logger.warning("엔진이 terminate 뒤에도 끝나지 않아 kill한다: pid %d", process.pid)
+        process.kill()
+        try:
+            process.wait(KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
+
+    def _write_loop(self) -> None:
+        """쓰기 큐의 명령 줄을 차례로 쓴다. 끝 표시(None)나 쓰기 실패면 파이프를 닫고 끝난다."""
+        while True:
+            line = self._outbox.get()
+            if line is None:
+                break
             try:
-                self._commands.close()
+                self._commands.write(line + "\n")
+                self._commands.flush()
             except (OSError, ValueError):
-                pass
+                self._write_failed = True
+                logger.warning("엔진에 명령을 보내지 못했다 — 엔진이 끝났다", exc_info=True)
+                break
+        try:
+            self._commands.close()
+        except (OSError, ValueError):
+            pass
 
     def _greet(self, line: str) -> bool:
         """``ready`` 전의 줄 하나를 본다. 계속 읽을지 돌려준다 — 프로토콜 번호가 다르면 엔진을 끝내고 False."""

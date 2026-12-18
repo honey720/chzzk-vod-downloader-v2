@@ -16,7 +16,7 @@ from collections.abc import Callable
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import EngineTransport, InProcessTransport
 from app.download.engine_process import serve
-from core.services.engine_host import EngineHost, TaskLogger
+from core.services.engine_host import HEARTBEAT_SECONDS, EngineHost, TaskLogger
 
 TRANSPORT_ENV = "CVDV2_TEST_ENGINE_TRANSPORT"  # "child"면 경계 테스트가 자식 전송의 줄 통로로 돈다
 CHILD = "child"  # TRANSPORT_ENV에서 자식 전송 회차를 고르는 값
@@ -27,7 +27,9 @@ OPEN_PIPES: list["PipeEngineTransport"] = []  # 이 테스트가 만들고 아�
 class PipeEngineTransport(ChildProcessTransport):
     """자식 전송의 줄 통로 — 엔진 호스트는 이 프로세스의 스레드, 앱 쪽과는 OS 파이프로 잇는다.
 
-    ``InProcessTransport(service, logger_factory=...)``와 같은 꼴로 만든다.
+    ``InProcessTransport(service, logger_factory=...)``와 같은 꼴로 만든다. 호스트는 엔진 프로세스처럼
+    heartbeat를 보낸다 — 대리가 멈춤을 재므로, 보내지 않으면 10초 넘는 테스트가 「응답 없음」이 된다.
+    상주 메모리는 0으로 보낸다(앱 프로세스와 같은 프로세스라 더하면 두 번 센다).
     """
 
     def __init__(
@@ -40,9 +42,23 @@ class PipeEngineTransport(ChildProcessTransport):
         notice_read, notice_write = os.pipe()
         self._engine_ends = (os.fdopen(command_read, "rb"), os.fdopen(notice_write, "wb"))
         self._client_notices = os.fdopen(notice_read, "rb")
-        self.host: EngineHost = serve(service, *self._engine_ends, logger_factory=logger_factory)
+        self.host: EngineHost = serve(
+            service,
+            *self._engine_ends,
+            logger_factory=logger_factory,
+            heartbeat_seconds=HEARTBEAT_SECONDS,
+            resident_bytes=lambda: 0,
+        )
         super().__init__(os.fdopen(command_write, "wb"), self._client_notices)
         OPEN_PIPES.append(self)
+
+    def kill(self) -> None:
+        """엔진 프로세스 끝내기를 흉내 낸다 — 통지 파이프의 엔진 쪽 끝을 닫아 대리가 EOF를 받는다."""
+        super().kill()
+        try:
+            self._engine_ends[1].close()
+        except (OSError, ValueError):
+            pass
 
     def shut(self) -> None:
         """파이프 네 끝을 닫는다 — 명령 EOF로 호스트를 끝내고, 통지 EOF로 대리의 읽기 스레드를 끝낸다."""

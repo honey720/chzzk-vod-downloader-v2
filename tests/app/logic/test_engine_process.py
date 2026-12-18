@@ -468,25 +468,46 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     assert report["engine_exit"] == 0
 
 
-def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> None:
-    """명령을 읽지 않는 자식에 보내던 쓰기가 막혀 있어도 close는 한도 뒤 자식을 끝내고 돌아와야 한다.
+def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
+    """명령을 읽지 않는 자식에 파이프를 채우는 명령 줄을 보내도 send는 바로 돌아와야 한다(#825).
 
-    표준 입력을 읽지 않고 자는 자식을 launch → 다른 스레드에서 4MB 명령 줄 send(파이프가 차서 막힘)
-    → close(timeout=1)
-    -> close가 10초 안에 돌아옴 · 자식이 끝남 · 막혔던 send도 돌아옴
+    표준 입력을 읽지 않고 자는 자식을 launch → 다른 스레드에서 4MB 명령 줄 send 2번
+    -> 두 send가 1초 안에 돌아옴
     """
     transport = ChildProcessTransport.launch(
         str(tmp_path), command=[sys.executable, "-c", "import time; time.sleep(120)"]
     )
-    sender = threading.Thread(target=transport.send, args=("x" * (4 * 1024 * 1024),), daemon=True)
-    sender.start()
+    line = "x" * (4 * 1024 * 1024)  # 파이프 버퍼(수십 KB ~ 1MB)보다 크다
+    sender = threading.Thread(
+        target=lambda: (transport.send(line), transport.send(line)), daemon=True
+    )
+    try:
+        sender.start()
+        sender.join(1.0)
+        assert not sender.is_alive()
+    finally:
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> None:
+    """명령을 읽지 않는 자식에 보내던 쓰기가 막혀 있어도 close는 한도 뒤 자식을 끝내고 돌아와야 한다.
+
+    표준 입력을 읽지 않고 자는 자식을 launch → 4MB 명령 줄 send(쓰기 스레드가 파이프가 차서 막힘)
+    → close(timeout=1)
+    -> close가 10초 안에 돌아옴 · 자식이 끝남 · 막혔던 쓰기 스레드도 끝남
+    """
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", "import time; time.sleep(120)"]
+    )
+    transport.send("x" * (4 * 1024 * 1024))
     time.sleep(0.5)  # 쓰기가 파이프를 채우고 막힐 틈
     try:
-        assert sender.is_alive()  # 대조군: 쓰기가 실제로 막혔다
+        assert transport._writer.is_alive()  # 대조군: 쓰기가 실제로 막혔다
         _call_with_timeout(lambda: transport.close(timeout=1.0), GONE_WAIT)
         assert _gone_within(transport.process.pid, GONE_WAIT)
-        sender.join(GONE_WAIT)
-        assert not sender.is_alive()
+        transport._writer.join(GONE_WAIT)
+        assert not transport._writer.is_alive()
     finally:
         _force_end(transport.process.pid)
         transport.process.wait()

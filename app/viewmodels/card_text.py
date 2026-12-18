@@ -621,6 +621,15 @@ def slot_texts(item: ContentItem, level: int = 0) -> SlotTexts:
     # 구간 집계(「 · 2/3」)는 ⑥에서 뺀다 — 진행률이 이미 앞에 있다(프로토 가는 집계를 적지 않는다).
     # 실패 카드의 집계는 사유 앞(무엇이 실패했는지)이라 빼지 않는다
     tally = section_tally(item) if level < LEVEL_REMAIN else ""
+    if state in (DownloadState.RUNNING, DownloadState.PAUSED) and getattr(
+        item, "engine_unresponsive", False
+    ):
+        # 자식 엔진이 멈춘 것으로 보인다 (#825) — 진행률 · 「응답 없음」만. 속도 · 남은 시간은 멈춘
+        # 엔진의 마지막 값이라 적지 않는다. ■로 끝낼 수 있다
+        unresponsive_text = QCoreApplication.translate("ContentItemWidget", "Not responding")
+        status = f"{progress_text(progress_value(item))} · {unresponsive_text}"
+        icon = "down" if state == DownloadState.RUNNING else "pause"
+        return SlotTexts(status, info_text(item, level=level), icon=icon)
     if state == DownloadState.RUNNING:
         if is_preparing(item):
             # 엔진이 받을 것을 정하는 중 (#309) — 진행률 · 속도가 아직 없다. 막대는 값 없이 움직인다

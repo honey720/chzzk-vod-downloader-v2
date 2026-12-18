@@ -288,6 +288,9 @@ class VodDownloader(QMainWindow):
         self.monitorTimer.timeout.connect(self._tickFooter)
         # 다운로드 버튼(▶)은 시작할 것이 있을 때만 켠다 — 카드 수 · 상태가 바뀔 때마다 다시 본다
         self.contentManager.order.countsChanged.connect(self._syncDownloadEnabled)
+        # 자식 엔진이 다시 죽으면 한 번 알리고 다운로드 버튼을 끈다 (#825 — 오너 12-18)
+        self._engineDisabledShown = False
+        self.downloadViewModel.engineDisabled.connect(self._onEngineDisabled)
         self._syncDownloadEnabled()
         self.monitorTimer.start()
         self._tickFooter()  # 첫 1초를 기다리지 않고 여유 공간을 잰다
@@ -1578,7 +1581,25 @@ class VodDownloader(QMainWindow):
         """
         order = self.contentManager.order
         waiting = order.counts()["waiting"] - order.loadingCount()
-        self.downloadButton.setEnabled(self.downloadViewModel.isDownloading() or waiting > 0)
+        # 자식 엔진이 다시 죽어 더 띄우지 않으면 대기 카드가 있어도 끈다 (#825)
+        startable = waiting > 0 and self.downloadViewModel.isEngineAvailable()
+        self.downloadButton.setEnabled(self.downloadViewModel.isDownloading() or startable)
+
+    def _onEngineDisabled(self) -> None:
+        """자식 엔진이 다시 죽어 이번 실행에서는 받을 수 없다 — 버튼을 끄고 한 번 알린다 (#825).
+
+        토스트 대신 확인 대화상자다 — 앱을 다시 실행해야 하는, 확인이 필요한 일이다(설계 §2
+        「알림 자리」, 오너 12-18).
+        """
+        self._syncDownloadEnabled()
+        if self._engineDisabledShown:
+            return
+        self._engineDisabledShown = True
+        QMessageBox.warning(
+            self,
+            self.tr("Warning"),
+            self.tr("The download engine stopped again. Restart the app to download."),
+        )
 
     def _tickFooter(self) -> None:
         """1초마다 — 여유 공간을 다시 재게 하고 하단바 모니터링을 고친다 (#504)."""
@@ -1592,9 +1613,17 @@ class VodDownloader(QMainWindow):
         프로세스의 메모리, 여유 공간은 저장 위치 버튼의 지금 위치를 마지막으로 잰 값이다.
         """
         readings = self.downloadViewModel.transferReadings()
-        memory = resident_bytes() if readings else None
+        memory = self._memoryBytes() if readings else None
         free = self.freeSpace.value(self.saveLocations.current())
         self._putFooter(combine_readings(readings, memory, free))
+
+    def _memoryBytes(self) -> int:
+        """하단바 메모리 — 앱 프로세스에 자식 엔진 프로세스의 메모리를 더한다 (#825).
+
+        같은 프로세스 엔진이면(기본) 앱 프로세스의 값만이다 — 엔진이 그 안에 있다.
+        """
+        engine = self.downloadViewModel.engineResidentBytes()
+        return resident_bytes() + (engine or 0)
 
     def _showFreeSpace(self) -> None:
         """하단바 여유 공간 칸만 지금 위치의 마지막 측정값으로 고친다 (#578).
@@ -1789,7 +1818,16 @@ class VodDownloader(QMainWindow):
     def startDownload(self, item: ContentItem) -> None:
         """
         특정 해상도에 대한 다운로드 스레드를 생성 및 시작하기 전 UI 상태 업데이트를 수행한다.
+
+        자식 엔진이 다시 죽어 더 띄우지 않으면 시작하지 않고 이번 다운로드 작업을 멈춘다 (#825) —
+        카드는 대기로 남는다. 다운로드 뒤 동작(절전 · 종료)은 하지 않는다.
         """
+        if not self.downloadViewModel.isEngineAvailable():
+            logger.warning("엔진을 쓸 수 없어 다운로드를 시작하지 않는다: %s", item.title)
+            self.setStopButtonEnable(False)
+            self._syncDownloadButton()
+            self.runResult.finish()
+            return
         self.contentManager.start(item)
         self.downloadViewModel.start(item)
         self.setStopButtonEnable(True)
@@ -1813,6 +1851,8 @@ class VodDownloader(QMainWindow):
                 return
             else:
                 self.stopDownload()
+        # 자식 엔진 프로세스를 끝낸다 (#825) — 같은 프로세스 엔진(기본)이면 할 일이 없다
+        self.downloadViewModel.shutdownEngine()
         # 카드 기록의 moov 파일은 엔진이 멈춘 뒤에 지운다 — stopDownload가 엔진의 끝을 상한까지
         # 기다린다. 상한 안에 끝나지 않은 다운로드의 카드는 남긴다 (#818)
         self.contentManager.discardRetryRecords(keep=self.downloadViewModel.unendedItems())
