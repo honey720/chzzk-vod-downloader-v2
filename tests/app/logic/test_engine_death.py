@@ -592,3 +592,33 @@ def test_watch_thread_ends_after_shutdown(watched, monkeypatch) -> None:
 
     watcher.join(WAIT)
     assert not watcher.is_alive()
+
+
+def test_failure_notice_read_before_the_engine_end_is_dropped_after_the_end(
+    watched, tmp_path: Path
+) -> None:
+    """읽기 스레드가 실패 통지의 시도를 찾은 뒤 엔진의 끝 처리가 먼저 끝나면 그 통지는 버려야 한다.
+
+    제출(제출 moov 파일 있음) → 그 파일을 가리키는 기록을 실은 실패 통지 — 시도를 찾은 직후
+    끝 처리(프로세스 끝, EOF 없음)가 끼어듦
+    -> 콜백 [died, failed("Engine stopped")] · 늦은 실패 통지는 넘기지 않음 · moov 파일 없음
+    """
+    client, factory, events = watched
+    job = _submit(client, events)
+    transport = factory.made[0]
+    job.moov_file = _moov(tmp_path)
+    record = dataclasses.replace(RECORD, moov_file=job.moov_file)
+    fresh = job._fresh
+
+    def end_first(seq: int) -> bool:
+        client._transport_ended(transport)  # 감시 스레드의 끝 처리가 이 통지보다 먼저 끝난 차례
+        return fresh(seq)
+
+    job._fresh = end_first
+
+    transport.lines.put(_failed(job, "Network", record))
+
+    assert job.wait(WAIT)
+    events.add("marker")
+    assert events.wait_for(3) == [("died",), ("failed", ENGINE_STOPPED_KEY), ("marker",)]
+    assert not Path(job.moov_file.path).exists()
