@@ -520,11 +520,11 @@ class _StuckHandler(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
         self.entered = threading.Event()  # 레코드를 받아 멈췄다
-        self.release = threading.Event()  # 테스트가 풀어 준다
+        self.unblock = threading.Event()  # 테스트가 풀어 준다
 
     def emit(self, record: logging.LogRecord) -> None:
         self.entered.set()
-        self.release.wait(STUCK_SECONDS)
+        self.unblock.wait(STUCK_SECONDS)
 
 
 def test_host_enters_ending_on_eof_while_command_logging_is_stuck() -> None:
@@ -549,4 +549,4 @@ def test_host_enters_ending_on_eof_while_command_logging_is_stuck() -> None:
         assert engine_host.wait_closing(WAIT)
     finally:
         host_logger.removeHandler(stuck)
-        stuck.release.set()
+        stuck.unblock.set()
