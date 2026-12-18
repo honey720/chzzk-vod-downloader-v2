@@ -200,8 +200,10 @@ class EngineJob:
         self.on_failed_key = on_failed_key
         self.on_failed_record = on_failed_record
         self.on_accepted = on_accepted  # 엔진이 예약한 구간 파일 경로를 받는다 (#818)
-        # 통지 하나를 넘기는 동안 쥔다 — 실패로 끝낸 뒤에 앞서 확인을 지난 통지가 닿지 않게 한다
-        self.delivery = threading.Lock()
+        # 통지 하나를 넘기는 동안과 끝 처리(``_close_out``)에서 쥔다 — 실패로 끝낸 뒤에 앞서 확인을
+        # 지난 통지가 닿지 않게 한다. 통지를 넘기는 스레드가 끝 처리를 부를 수 있어 재진입을 허용한다.
+        # ``_lock``보다 먼저 잡는다
+        self.delivery = threading.RLock()
         self._lock = threading.Lock()
         self._pending = 0  # 보냈지만 답(state 통지)이 아직 오지 않은 상태 명령 수
         self._last_seq = 0  # 마지막으로 받은 seq
@@ -270,8 +272,11 @@ class EngineJob:
             return True
 
     def _close_out(self) -> bool:
-        """엔진의 끝으로 이 시도를 끝낸다고 적는다 — 이미 결과를 넘겼는지 돌려준다 (#825)."""
-        with self._lock:
+        """엔진의 끝으로 이 시도를 끝낸다고 적는다 — 이미 결과를 넘겼는지 돌려준다 (#825).
+
+        넘기는 중인 통지가 있으면 그 콜백이 끝나기를 기다린다.
+        """
+        with self.delivery, self._lock:
             self.closed_out = True
             return self.concluded
 
@@ -744,9 +749,7 @@ class EngineClient:
             self._deaths += 1
         self._notify_died()
         for job in jobs:
-            with job.delivery:
-                concluded = job._close_out()
-            if concluded:
+            if job._close_out():
                 continue
             try:
                 _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)

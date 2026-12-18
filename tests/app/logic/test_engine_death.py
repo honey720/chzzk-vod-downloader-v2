@@ -1071,11 +1071,12 @@ def test_attempt_registered_while_the_unready_engine_is_ended_fails(
     assert not Path(moov.path).exists()
 
 
-def test_failure_waits_for_the_notice_being_delivered(unended) -> None:
+@pytest.mark.parametrize("ends", [False, True], ids=["end-unconfirmed", "end-confirmed"])
+def test_failure_waits_for_the_notice_being_delivered(unended, ends: bool) -> None:
     """통지를 넘기는 중에 ready 한도가 지나면 그 콜백이 끝난 뒤에 실패를 넘겨야 한다.
 
-    병합 콜백이 멈춰 있음 → 시계 30.1초 → died → 콜백을 풂
-    -> 콜백 차례 [died, merge, failed]
+    병합 콜백이 멈춰 있음 → 시계 30.1초 → kill이 False · True → 콜백을 풂
+    -> 병합 콜백이 실패 콜백보다 먼저 · 실패 1번
     """
     client, made, events, clock = unended
     data = _data()
@@ -1092,15 +1093,17 @@ def test_failure_waits_for_the_notice_being_delivered(unended) -> None:
         on_merge_start=on_merge_start,
         on_failed_key=lambda key, counters: events.add("failed"),
     )
+    made[0].ends = ends
     made[0].lines.put(encode(MergeStartNotice(job=job.key[0], attempt=job.key[1], seq=1)))
     assert entered.wait(WAIT)
 
     clock.now += 30.1
-    events.wait_for(1)
+    assert made[0].killed.wait(WAIT)
     time.sleep(0.2)  # 순서를 지키지 않으면 이 사이에 실패가 먼저 온다
     go.set()
 
-    assert events.wait_for(3) == [("died",), ("merge",), ("failed",)]
+    calls = [call[0] for call in events.wait_for(3) if call[0] != "died"]
+    assert calls == ["merge", "failed"]
 
 
 @pytest.mark.parametrize("own", [True, False], ids=["submitted-moov", "card-record-moov"])
