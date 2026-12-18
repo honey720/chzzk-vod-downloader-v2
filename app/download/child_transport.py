@@ -26,6 +26,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from typing import BinaryIO
 
@@ -312,9 +313,18 @@ ENGINE_CHECK_FLAG = (
     "--engine-check"  # 실행 파일이 엔진 자식을 띄워 hello/ready를 보고 결과를 찍는다
 )
 ENGINE_CHECK_SECONDS = 30.0  # 점검에서 ready를 기다리는 한도(초) — 실행 파일 시작 · 풀기 포함
+# 점검의 끝내기 길을 고르는 인자 앞부분. 값은 close(기본 — 명령 파이프를 닫는 정상 끝내기) ·
+# kill(■과 같은 ``kill``)
+ENGINE_CHECK_END_PREFIX = "--end="
+ENGINE_CHECK_ENDS = ("close", "kill")  # 점검이 받는 끝내기 길
+# kill 뒤 남은 엔진 쪽 프로세스가 사라지기를 기다리는 한도(초) — kill이 부트스트랩만 기다리므로
+# 그 자식(실제 엔진)이 뒤따라 끝날 틈을 준다
+ENGINE_CHECK_LEFT_WAIT_SECONDS = KILL_WAIT_SECONDS
+_STILL_ACTIVE = 259  # Windows GetExitCodeProcess가 아직 도는 프로세스에 돌려주는 값
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # Windows OpenProcess 권한 — 종료 코드만 읽는다
 
 
-def run_engine_check() -> int:
+def run_engine_check(argv: Sequence[str] = ()) -> int:
     """엔진 자식을 띄워 ``hello``/``ready``를 주고받고 결과를 표준 출력에 JSON 한 줄로 찍는다.
 
     ``CVDv2.py --engine-check``가 부른다. 실행 파일에서만 확인되는 것(자식 실행 명령 · 파이프
@@ -322,43 +332,159 @@ def run_engine_check() -> int:
     스스로 엔진을 띄운다. 데이터 폴더는 새 임시 폴더다(사용자 데이터 폴더에 쓰지 않는다). 로그 파일
     끝을 결과에 옮긴 뒤 지운다.
 
+    ``--end=kill``이면 ready 뒤 ■과 같은 ``kill``로 끝내고, 그 뒤 엔진 쪽 프로세스(띄운 프로세스와
+    ``ready.pid`` — Linux onefile에서는 부트스트랩과 실제 엔진)가 남았는지 결과에 싣는다(#825).
+    남은 것은 결과를 적은 뒤 끝낸다 — 점검이 기기에 프로세스를 남기지 않게.
+
+    Args:
+        argv: 실행 인자(``sys.argv[1:]``). ``--end=close|kill``만 읽는다
+
     Returns:
-        종료 코드 — ``ready``를 받고 엔진이 0으로 끝났으면 0, 아니면 1
+        종료 코드 — 정상 끝내기는 ``ready``를 받고 엔진이 0으로 끝났으면 0. kill은 ``ready``를 받고
+        kill이 끝을 확인했고 남은 엔진 쪽 프로세스가 없으면 0. 아니면 1
     """
     import json
     import shutil
     import tempfile
 
+    end = "close"
+    for arg in argv:
+        if arg.startswith(ENGINE_CHECK_END_PREFIX):
+            end = arg[len(ENGINE_CHECK_END_PREFIX) :]
     data_dir = tempfile.mkdtemp(prefix="cvdv2-engine-check-")
     result: dict[str, object] = {
         "compiled": _COMPILED,
         "executable": sys.executable,
         "argv0": sys.argv[0],
         "command": engine_command(data_dir),
+        "end": end,
     }
-    try:
-        transport = ChildProcessTransport.launch(data_dir)
-    except OSError as e:
-        result["error"] = f"launch: {e}"
+    ok = False
+    if end not in ENGINE_CHECK_ENDS:
+        result["error"] = f"end: {end}"
     else:
-        first: list[str | None] = []
-        reader = threading.Thread(target=lambda: first.append(transport.receive()), daemon=True)
-        reader.start()
-        reader.join(ENGINE_CHECK_SECONDS)
-        ready = transport.ready
-        result["ready"] = None if ready is None else {"protocol": ready.protocol, "pid": ready.pid}
-        result["engine_pid"] = transport.process.pid
-        result["first_line_after_ready"] = first[0] if first else None
-        transport.close(timeout=ENGINE_CHECK_SECONDS)
-        result["engine_exit"] = transport.process.poll()
-        result["files"] = _check_files(os.path.join(data_dir, "logs"))
+        try:
+            transport = ChildProcessTransport.launch(data_dir)
+        except OSError as e:
+            result["error"] = f"launch: {e}"
+        else:
+            first: list[str | None] = []
+            reader = threading.Thread(target=lambda: first.append(transport.receive()), daemon=True)
+            reader.start()
+            reader.join(ENGINE_CHECK_SECONDS)
+            ready = transport.ready
+            result["ready"] = (
+                None if ready is None else {"protocol": ready.protocol, "pid": ready.pid}
+            )
+            result["engine_pid"] = transport.process.pid
+            result["first_line_after_ready"] = first[0] if first else None
+            if end == "kill":
+                ok = _check_kill(transport, data_dir, result)
+            else:
+                transport.close(timeout=ENGINE_CHECK_SECONDS)
+                result["engine_exit"] = transport.process.poll()
+                ok = bool(result.get("ready")) and result.get("engine_exit") == 0
+            result["files"] = _check_files(os.path.join(data_dir, "logs"))
     shutil.rmtree(data_dir, ignore_errors=True)
-    ok = bool(result.get("ready")) and result.get("engine_exit") == 0
     result["ok"] = ok
     # ASCII로만 쓴다 — 표준 출력 인코딩은 OS 로케일을 따르므로(Windows cp1252 등) 한글을 그대로 쓰면 깨진다
     sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
     sys.stdout.flush()
     return 0 if ok else 1
+
+
+def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[str, object]) -> bool:
+    """점검의 kill 길 — ■과 같은 ``kill``을 부르고 남은 엔진 쪽 프로세스를 결과에 싣는다.
+
+    kill 바로 뒤와 ``ENGINE_CHECK_LEFT_WAIT_SECONDS`` 뒤에 두 번 본다. 바로 뒤에만 남은 것은 뒤따라
+    끝난 것이고, 기다린 뒤에도 남은 것이 「kill 뒤 남은 프로세스」다. 남은 것은 적은 뒤 끝낸다.
+
+    Returns:
+        ready를 받았고 kill이 끝을 확인했고 기다린 뒤 남은 엔진 쪽 프로세스가 없는지
+    """
+    ready = transport.ready
+    pids = [transport.process.pid]
+    if ready is not None and ready.pid not in pids:
+        pids.append(ready.pid)
+    started = time.monotonic()
+    ended = transport.kill()
+    result["kill_returned"] = ended
+    result["kill_seconds"] = round(time.monotonic() - started, 3)
+    result["engine_exit"] = transport.process.poll()
+    result["left_after_kill"] = _engine_processes(pids, data_dir)
+    deadline = time.monotonic() + ENGINE_CHECK_LEFT_WAIT_SECONDS
+    left = result["left_after_kill"]
+    while left and time.monotonic() < deadline:
+        time.sleep(0.1)
+        left = _engine_processes(pids, data_dir)
+    result["left_after_wait"] = left
+    for row in left:
+        _end_left(int(row["pid"]))
+    return ready is not None and ended and not left
+
+
+def _engine_processes(pids: Sequence[int], data_dir: str) -> list[dict[str, object]]:
+    """살아 있는 엔진 쪽 프로세스 — ``pids`` 가운데 살아 있는 것과, POSIX에서는 명령에 데이터 폴더가 든 것.
+
+    부트스트랩이 kill로 먼저 끝나면 실제 엔진은 다른 부모 밑으로 옮겨 가 띄운 프로세스의 자손으로
+    찾을 수 없다 — 그래서 pid와 명령(점검마다 새로 만드는 데이터 폴더)으로 찾는다. 좀비는 끝난
+    것으로 본다.
+    """
+    if sys.platform == "win32":
+        return [{"pid": pid} for pid in pids if _windows_alive(pid)]
+    try:
+        listing = subprocess.run(
+            ["ps", "axww", "-o", "pid=,stat=,args="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return [{"error": f"ps: {e}"}]
+    found: list[dict[str, object]] = []
+    for row in listing.splitlines():
+        parts = row.split(None, 2)
+        if len(parts) < 2 or not parts[0].isdigit() or parts[1].startswith("Z"):
+            continue
+        pid = int(parts[0])
+        args = parts[2] if len(parts) > 2 else ""
+        if pid in pids or (data_dir in args and pid != os.getpid()):
+            found.append({"pid": pid, "args": args})
+    return found
+
+
+def _windows_alive(pid: int) -> bool:
+    """Windows에서 pid의 프로세스가 아직 도는지 — 종료 코드가 ``STILL_ACTIVE``인지로 본다."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == _STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _end_left(pid: int) -> None:
+    """점검이 남긴 엔진 쪽 프로세스를 끝낸다. 이미 끝났으면 넘어간다.
+
+    Windows는 엔진이 앱의 잡 객체에 들어 있어 점검이 끝날 때 함께 끝난다 — 따로 끝내지 않는다.
+    """
+    if sys.platform == "win32":
+        return
+    import signal
+
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def _check_files(logs_dir: str) -> dict[str, str]:

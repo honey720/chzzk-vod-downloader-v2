@@ -468,6 +468,29 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     assert report["engine_exit"] == 0
 
 
+def test_engine_check_kill_leaves_no_engine_process() -> None:
+    """CVDv2.py --engine-check --end=kill은 ■과 같은 kill 뒤 남은 엔진 쪽 프로세스가 없어야 한다(#825).
+
+    CVDv2.py --engine-check --end=kill 실행(표준 입력 비움)
+    -> 종료 코드 0 · ok 참 · end "kill" · kill_returned 참 · left_after_wait 빔
+    """
+    result = subprocess.run(
+        [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check", "--end=kill"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT * 4,
+        cwd=ROOT_DIR,
+    )
+
+    [line] = result.stdout.decode("utf-8").splitlines()
+    report = json.loads(line)
+    assert report["end"] == "kill"
+    assert report["kill_returned"] is True
+    assert report["left_after_wait"] == []
+    assert report["ok"] is True
+    assert result.returncode == 0, result.stderr
+
+
 def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
     """명령을 읽지 않는 자식에 파이프를 채우는 명령 줄을 보내도 send는 바로 돌아와야 한다(#825).
 
