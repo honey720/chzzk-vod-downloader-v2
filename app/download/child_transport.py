@@ -411,12 +411,17 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     result["kill_returned"] = ended
     result["kill_seconds"] = round(time.monotonic() - started, 3)
     result["engine_exit"] = transport.process.poll()
-    result["left_after_kill"] = _engine_processes(pids, data_dir)
-    deadline = time.monotonic() + ENGINE_CHECK_LEFT_WAIT_SECONDS
-    left = result["left_after_kill"]
-    while left and time.monotonic() < deadline:
-        time.sleep(0.1)
+    try:
         left = _engine_processes(pids, data_dir)
+        result["left_after_kill"] = left
+        deadline = time.monotonic() + ENGINE_CHECK_LEFT_WAIT_SECONDS
+        while left and time.monotonic() < deadline:
+            time.sleep(0.1)
+            left = _engine_processes(pids, data_dir)
+    except OSError as e:
+        # 남은 프로세스를 보지 못했다 — 「남은 것 없음」으로 치지 않고 점검을 실패로 둔다
+        result["error"] = f"processes: {e}"
+        return False
     result["left_after_wait"] = left
     for row in left:
         _end_left(int(row["pid"]))
@@ -429,20 +434,26 @@ def _engine_processes(pids: Sequence[int], data_dir: str) -> list[dict[str, obje
     부트스트랩이 kill로 먼저 끝나면 실제 엔진은 다른 부모 밑으로 옮겨 가 띄운 프로세스의 자손으로
     찾을 수 없다 — 그래서 pid와 명령(점검마다 새로 만드는 데이터 폴더)으로 찾는다. 좀비는 끝난
     것으로 본다.
+
+    Raises:
+        OSError: 프로세스 목록을 읽지 못했을 때(``ps`` 없음 · 시간 초과 · 0이 아닌 종료 코드)
     """
     if sys.platform == "win32":
         return [{"pid": pid} for pid in pids if _windows_alive(pid)]
     try:
-        listing = subprocess.run(
+        completed = subprocess.run(
             ["ps", "axww", "-o", "pid=,stat=,args="],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=10,
-        ).stdout
-    except (OSError, subprocess.SubprocessError) as e:
-        return [{"error": f"ps: {e}"}]
+        )
+    except subprocess.SubprocessError as e:
+        raise OSError(f"ps: {e}") from e
+    if completed.returncode != 0:
+        raise OSError(f"ps: 종료 코드 {completed.returncode}")
+    listing = completed.stdout
     found: list[dict[str, object]] = []
     for row in listing.splitlines():
         parts = row.split(None, 2)

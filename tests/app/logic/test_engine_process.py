@@ -10,13 +10,14 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from app.download import engine_process
+from app.download import child_transport, engine_process
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import EngineClient
 from app.system import platform_adapter, settings
@@ -491,6 +492,42 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps 경로")
+def test_engine_check_kill_fails_when_the_process_listing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """kill 점검은 ps가 0이 아닌 종료 코드로 끝나면 남은 것 없음으로 치지 않고 실패여야 한다(#825).
+
+    ps 대역(종료 코드 1 · 빈 출력) · kill이 끝을 확인한 전송 대역 → _check_kill
+    -> 반환 False · result["error"]에 "ps" · left_after_wait 없음
+    """
+
+    def failing_ps(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["ps"], returncode=1, stdout="", stderr="")
+
+    class Process:
+        pid = 101
+
+        def poll(self) -> int:
+            return -15
+
+    class Transport:
+        process = Process()
+        ready = types.SimpleNamespace(pid=102)
+
+        def kill(self) -> bool:
+            return True
+
+    monkeypatch.setattr(child_transport.subprocess, "run", failing_ps)
+    result: dict[str, object] = {}
+
+    ok = child_transport._check_kill(Transport(), "/no-such-engine-check-dir", result)
+
+    assert ok is False
+    assert "ps" in str(result["error"])
+    assert "left_after_wait" not in result
+
+
 def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
     """명령을 읽지 않는 자식에 파이프를 채우는 명령 줄을 보내도 send는 바로 돌아와야 한다(#825).
 
@@ -547,7 +584,7 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 # job: 서비스가 제출을 받을 때 잠금을 쥐고, 그 시도는 끝내지 않는다 — 호스트의 남은 시도 경고가 막힌다
 _LOCKED_LOG_ENGINE = r"""
 import logging, os, sys, threading, time
-from app.download import engine_process
+from app.download import child_transport, engine_process
 from core.services import engine_host
 
 engine_process.SHUTDOWN_GRACE_SECONDS = 0.5
