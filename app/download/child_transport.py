@@ -285,7 +285,8 @@ class ChildProcessTransport:
         """terminate로 엔진이 끝난 뒤 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832).
 
         ``wait``는 엔진 프로세스 하나의 끝만 확인한다. 엔진이 띄운 프로세스가 SIGTERM을 무시하면
-        엔진만 끝나고 그 프로세스는 남는다 — 끝난 엔진의 일을 이어 받을 쪽이 없으니 바로 SIGKILL한다.
+        엔진만 끝나고 그 프로세스는 남는다. 일시정지로 SIGSTOP된 ffmpeg도 SIGTERM을 처리하지 못해 남는다
+        (SIGKILL은 멈춘 프로세스에도 듣는다). 끝난 엔진의 일을 이어 받을 쪽이 없으니 바로 SIGKILL한다.
         기다리지 않는다(끝내기 한도는 그대로). 남은 것이 없으면 넘어간다.
         """
         if not self.own_group:
@@ -300,9 +301,10 @@ class ChildProcessTransport:
 
         macOS · Linux에서 엔진 프로세스 하나에만 보내면 엔진이 띄운 ffmpeg(Linux onefile이면 부트스트랩
         아래의 실제 엔진까지)가 신호를 받지 않고 남는다. 그래서 ``launch``가 띄운 엔진은 그룹에
-        SIGTERM · SIGKILL을 보낸다. SIGTERM 뒤에는 SIGCONT도 보낸다 — 일시정지로 SIGSTOP된 ffmpeg는
-        다시 돌아야 SIGTERM을 받고 끝난다. 그룹이 이미 비었으면 넘어간다. Windows와 그룹이 없는
-        엔진(테스트가 넘긴 프로세스)은 지금처럼 ``Popen.terminate`` · ``Popen.kill``이다.
+        SIGTERM · SIGKILL을 보낸다. SIGTERM으로 끝나지 않은 구성원(SIGTERM 무시 · 일시정지로 SIGSTOP된
+        ffmpeg)은 엔진이 끝난 뒤 ``_end_group_rest``가 끝낸다. 그룹이 이미 비었으면 넘어간다.
+        Windows와 그룹이 없는 엔진(테스트가 넘긴 프로세스)은 지금처럼 ``Popen.terminate`` ·
+        ``Popen.kill``이다.
         """
         process = self.process
         if not self.own_group:
@@ -312,11 +314,7 @@ class ChildProcessTransport:
                 process.terminate()
             return
         try:
-            if kill:
-                os.killpg(process.pid, signal.SIGKILL)
-            else:
-                os.killpg(process.pid, signal.SIGTERM)
-                os.killpg(process.pid, signal.SIGCONT)
+            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
         except ProcessLookupError:
             pass  # 그룹에 남은 프로세스가 없다 — 이미 다 끝났다
 
