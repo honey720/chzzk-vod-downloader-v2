@@ -615,9 +615,19 @@ def test_failure_notice_read_before_the_engine_end_is_dropped_after_the_end(
         return fresh(seq)
 
     job._fresh = end_first
+    deliver = client._deliver
+    delivered = threading.Event()  # 읽기 스레드가 실패 통지 처리에서 돌아왔다
+
+    def deliver_then_mark(notice, sent_by) -> None:
+        deliver(notice, sent_by)
+        if isinstance(notice, FailedNotice):
+            delivered.set()
+
+    client._deliver = deliver_then_mark
 
     transport.lines.put(_failed(job, "Network", record))
 
+    assert delivered.wait(WAIT)
     assert job.wait(WAIT)
     events.add("marker")
     assert events.wait_for(3) == [("died",), ("failed", ENGINE_STOPPED_KEY), ("marker",)]
