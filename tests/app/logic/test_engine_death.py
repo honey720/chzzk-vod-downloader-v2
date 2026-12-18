@@ -539,12 +539,16 @@ def test_abandoned_engine_is_forgotten_once_its_end_is_confirmed(watched) -> Non
 
 
 class _Unkillable(_ChildTransport):
-    """kill해도 엔진이 끝나지 않는 자식 전송 대역 — 끝난 것을 확인하지 못한다(False)."""
+    """kill해도 엔진이 끝나지 않는 자식 전송 대역 — ``ends``가 거짓이면 끝난 것을 확인하지 못한다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ends = False  # kill이 돌려줄 값 — 엔진이 끝난 것을 확인했는지
 
     def kill(self) -> bool:
         self.closing = True
         self.killed.set()
-        return False
+        return self.ends
 
 
 def test_abandoned_attempt_stays_unended_when_the_engine_does_not_end() -> None:
@@ -632,3 +636,117 @@ def test_failure_notice_read_before_the_engine_end_is_dropped_after_the_end(
     events.add("marker")
     assert events.wait_for(3) == [("died",), ("failed", ENGINE_STOPPED_KEY), ("marker",)]
     assert not Path(job.moov_file.path).exists()
+
+
+def _client_of(transport_type: type) -> tuple[EngineClient, list, _Events]:
+    """``transport_type`` 대역을 만드는 공장을 쓰는 대리 · 만든 전송 목록 · 콜백 기록."""
+    made: list = []
+
+    def factory() -> _ChildTransport:
+        made.append(transport_type())
+        return made[-1]
+
+    events = _Events()
+    client = EngineClient(factory)
+    client.watch(
+        lambda: events.add("died"),
+        lambda responsive: events.add("responsive", responsive),
+    )
+    return client, made, events
+
+
+class _EofBeforeUnconfirmedKill(_Unkillable):
+    """kill이 통지 EOF를 낸 뒤, 대리가 그 EOF를 처리하고 나서 끝을 확인하지 못했다(False)고 답하는 대역."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.eof_handled = threading.Event()  # 대리의 끝 처리가 이 전송으로 불렸다
+
+    def kill(self) -> bool:
+        self.closing = True
+        self.killed.set()
+        self.lines.put(None)
+        self.eof_handled.wait(WAIT)
+        return False
+
+
+def test_eof_before_an_unconfirmed_kill_leaves_the_attempt_and_its_moov_file(
+    tmp_path: Path,
+) -> None:
+    """끝내는 엔진의 통지 EOF가 kill의 끝 확인보다 먼저 와도 확인하지 못하면 시도와 moov 파일을 남겨야 한다.
+
+    kill이 EOF를 낸 뒤 그 EOF의 끝 처리가 불리고 나서 False를 돌려주는 전송 → 제출(제출 moov 파일
+    있음) → abandon
+    -> 끝 처리가 불림 · 0.5초 동안 wait() 거짓 · moov 파일 있음 · 다시 끝낼 목록에 그 전송
+    """
+    client, made, events = _client_of(_EofBeforeUnconfirmedKill)
+    ended = client._transport_ended
+
+    def ended_then_mark(transport) -> None:
+        ended(transport)
+        transport.eof_handled.set()
+
+    client._transport_ended = ended_then_mark
+    try:
+        job = _submit(client, events)
+        job.moov_file = _moov(tmp_path)
+
+        client.abandon(job)
+
+        assert made[0].eof_handled.wait(WAIT)
+        assert not job.wait(0.5)
+        assert Path(job.moov_file.path).exists()
+        assert client._retired == [made[0]]
+    finally:
+        for transport in made:
+            transport.eof()
+
+
+def test_shutdown_ends_the_attempt_of_an_abandoned_engine_once_its_end_is_confirmed() -> None:
+    """abandon 때 끝을 확인하지 못한 엔진을 shutdown이 끝내고 확인하면 그 시도를 끝내야 한다.
+
+    kill이 False를 돌려주는 전송 → 제출 → abandon → kill이 True를 돌려주게 바꿈 → shutdown
+    -> abandon 뒤 wait() 거짓 · shutdown 뒤 wait() 참 · 다시 끝낼 목록이 빔 · 죽음 콜백 없음
+    """
+    client, made, events = _client_of(_Unkillable)
+    try:
+        job = _submit(client, events)
+        client.abandon(job)
+        assert made[0].killed.wait(WAIT)
+        assert not job.wait(0.5)
+        made[0].ends = True
+
+        client.shutdown()
+
+        assert job.wait(WAIT)
+        assert client._retired == []
+        events.add("marker")
+        assert events.wait_for(1) == [("marker",)]
+    finally:
+        for transport in made:
+            transport.eof()
+
+
+def test_engine_death_right_after_registration_removes_the_moov_file(
+    watched, tmp_path: Path, monkeypatch
+) -> None:
+    """제출이 moov 파일을 쓰는 사이 엔진이 죽어도 그 시도는 엔진 멈춤 실패로 끝나고 파일은 지워져야 한다.
+
+    moov 파일을 쓰는 중에 그 엔진의 끝(EOF) 처리가 끼어듦 → 제출
+    -> 콜백 [died, failed("Engine stopped")] · wait() 참 · moov 파일 없음
+    """
+    client, factory, events = watched
+    written: list[FileRef] = []
+
+    def write_while_the_engine_dies(_head: object) -> FileRef:
+        client._transport_ended(factory.made[-1])  # 엔진이 죽어 끝 처리가 끝난 차례
+        written.append(_moov(tmp_path))
+        return written[-1]
+
+    monkeypatch.setattr(client_module, "write_moov_file", write_while_the_engine_dies)
+
+    job = _submit(client, events)
+
+    assert job.wait(WAIT)
+    assert events.wait_for(2) == [("died",), ("failed", ENGINE_STOPPED_KEY)]
+    assert not Path(written[0].path).exists()
