@@ -585,8 +585,9 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
 # ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
-# "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남) | "exits-later"
-# (자식 pid를 적고 1.5초 뒤 스스로 끝남). 자식은 신호 처리를 세운 뒤 자기 pid를 「파일.child」에 적는다
+# "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남) | "exits-on-go"
+# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남). 자식은 신호 처리를 세운 뒤 자기 pid를
+# 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
 pid_file, state, engine = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -606,9 +607,10 @@ while not os.path.exists(pid_file + ".child"):
 if state == "stopped":
     os.kill(grandchild.pid, signal.SIGSTOP)
 os.replace(pid_file + ".child", pid_file)
-if engine == "exits-later":
-    time.sleep(1.5)
-if engine in ("exits", "exits-later"):
+if engine == "exits-on-go":
+    while not os.path.exists(pid_file + ".go"):
+        time.sleep(0.01)
+if engine in ("exits", "exits-on-go"):
     os._exit(0)
 time.sleep(120)
 """
@@ -746,23 +748,34 @@ def test_kill_ends_the_child_of_an_engine_that_already_ended(tmp_path: Path) -> 
 def test_kill_waiting_behind_close_still_ends_the_child(tmp_path: Path) -> None:
     """close가 끝내기를 쥔 동안 불린 kill은 close가 엔진을 회수한 뒤에도 엔진이 띄운 자식을 끝내야 한다(#832).
 
-    자식 하나(120초 잠)를 띄우고 1.5초 뒤 스스로 끝나는 엔진 대역을 launch → 다른 스레드에서
-    close(timeout=5)(끝내기 잠금을 쥐고 기다림) → kill()
+    자식 하나(120초 잠)를 띄우고 표지 파일이 생기면 스스로 끝나는 엔진 대역을 launch → 다른
+    스레드에서 close(timeout=WAIT)(끝내기 잠금을 쥐고 기다림) → 또 다른 스레드에서 kill()(잠금을
+    기다림) → 표지 파일을 만들어 엔진을 끝냄
     -> kill이 True · 자식이 10초 안에 사라짐
     """
-    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-later")
-    closer = threading.Thread(target=lambda: transport.close(timeout=5.0), daemon=True)
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-on-go")
+    closer = threading.Thread(target=lambda: transport.close(timeout=WAIT), daemon=True)
+    killed: list[bool] = []
+    killer = threading.Thread(target=lambda: killed.append(transport.kill()), daemon=True)
     try:
         closer.start()
         deadline = time.monotonic() + WAIT
         while not transport._end_lock.locked() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert transport._end_lock.locked()  # 대조군: close가 끝내기 잠금을 쥐고 기다린다
+        killer.start()
+        while not transport._kill_requested and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert transport._kill_requested  # 대조군: kill이 불려 잠금을 기다린다
+        assert killer.is_alive()
 
-        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+        (tmp_path / "grandchild.pid.go").write_text("", encoding="utf-8")
+        killer.join(GONE_WAIT)
 
+        assert killed == [True]
         assert _gone_within(grandchild, GONE_WAIT)
     finally:
+        (tmp_path / "grandchild.pid.go").write_text("", encoding="utf-8")
         closer.join(GONE_WAIT)
         _force_end(grandchild)
         _force_end(transport.process.pid)
