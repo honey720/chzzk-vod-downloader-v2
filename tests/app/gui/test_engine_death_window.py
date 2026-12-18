@@ -200,39 +200,45 @@ def test_engine_death_fails_the_card_and_the_next_card_runs_on_a_new_engine(
     assert win.downloadButton.isEnabled()
 
 
-def test_second_engine_death_shows_one_dialog_and_disables_download(
+def test_repeated_engine_deaths_keep_download_startable_on_a_new_engine(
     qtbot,
     window,
     service,
     answers,
+    tmp_path,
 ) -> None:
-    """자식 엔진이 두 번째로 죽으면 확인 대화상자를 한 번 띄우고 ▶를 끄고 남은 카드를 시작하지 않아야 한다.
+    """자식 엔진이 거듭 죽어도 카드만 실패하고 ▶는 켜져 있어 새 카드를 새 엔진으로 받아야 한다.
 
-    대기 카드 셋 → ▶ → 첫 엔진 끊김 → 둘째 엔진 끊김
-    -> 대화상자 1번("The download engine stopped again. …") · 둘째 카드 사유 첫 줄
-       "Download engine stopped again · restart the app" · 셋째 카드 WAITING · ▶ 꺼짐 ·
-       전송 공장 2번
+    대기 카드 둘 → ▶ → 첫 엔진 끊김 → 둘째 엔진 끊김 → 대기 카드 하나 더 → ▶
+    -> 두 카드 FAILED · 사유 첫 줄 모두 "Download engine stopped · press retry" ·
+       더한 뒤 ▶ 켜짐 · 셋째 카드 RUNNING · 전송 공장 3번 · 확인 대화상자 없음
     """
     asked, _reply = answers
     factory = _Factory(partial(PipeEngineTransport, service))
-    win = window(factory, cards=3)
-    first, second, third = _cards(win)
+    win = window(factory, cards=2)
+    first, second = _cards(win)
     win.downloadButton.click()
     qtbot.waitUntil(lambda: len(service.submissions) == 1, timeout=WAIT_MS)
     _die(factory.made[0])
     qtbot.waitUntil(lambda: len(service.submissions) == 2, timeout=WAIT_MS)
-
     _die(factory.made[1])
-
     qtbot.waitUntil(lambda: second.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: not win.downloadViewModel.isDownloading(), timeout=WAIT_MS)
+
+    win.contentManager.model.addItem(footer._card(str(tmp_path), 3))
     footer._pump()
-    assert asked == ["The download engine stopped again. Restart the app to download."]
-    assert second.stateMessage.splitlines()[0] == (
-        "Download engine stopped again · restart the app"
-    )
-    assert third.downloadState == DownloadState.WAITING
-    assert not win.downloadButton.isEnabled()
-    assert len(factory.made) == 2
+    started = win.downloadButton.isEnabled()
+    win.downloadButton.click()
+
+    qtbot.waitUntil(lambda: len(service.submissions) == 3, timeout=WAIT_MS)
+    third = _cards(win)[2]
+    assert started
+    for card in (first, second):
+        assert card.downloadState == DownloadState.FAILED
+        assert card.stateMessage.splitlines()[0] == "Download engine stopped · press retry"
+    assert third.downloadState == DownloadState.RUNNING
+    assert len(factory.made) == 3
+    assert asked == []
 
 
 def test_unresponsive_engine_shows_not_responding_and_stop_ends_it(

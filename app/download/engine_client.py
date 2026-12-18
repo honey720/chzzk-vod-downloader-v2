@@ -22,8 +22,8 @@
 
   - 죽음 — 통지 EOF, 또는 엔진 프로세스가 끝났는데 ``EXIT_EOF_GRACE_SECONDS`` 안에 EOF가 없음.
     그 전송의 남은 시도를 ``Engine stopped`` 실패로 끝내고 전송을 버린다 — 다음 제출이 새로
-    띄운다. ``DEATHS_TO_DISABLE``번 죽으면(띄우기 실패도 센다) 더 띄우지 않고 이후 제출은
-    ``Engine stopped again`` 실패다. 앱이 끝낸 엔진(``closing``)의 EOF는 죽음으로 세지 않는다
+    띄운다. 몇 번 죽어도 같다 — 알리기만 하고 시작을 막지 않는다(오너 12-18). 앱이 끝낸
+    엔진(``closing``)의 EOF는 죽음으로 세지 않는다
   - 멈춤 — 통지(``heartbeat`` 포함)가 ``UNRESPONSIVE_SECONDS`` 동안 없음. 다시 오면 풀린다
 
   둘 다 ``watch``로 받은 콜백으로 알린다 — 읽기 · 감시 스레드에서 불린다
@@ -89,10 +89,7 @@ WATCH_SECONDS = 1.0  # 엔진의 멈춤 · 끝남을 살피는 간격(초)
 # 엔진 프로세스가 끝난 것을 본 뒤 통지 EOF를 기다리는 한도(초) — 넘으면 EOF 없이 죽음으로 본다.
 # 엔진이 띄운 프로세스가 통지 파이프를 물려받아 열어 두면 EOF가 오지 않는다
 EXIT_EOF_GRACE_SECONDS = 1.0
-DEATHS_TO_DISABLE = 2  # 엔진이 이만큼 죽으면 이번 실행에서는 다시 띄우지 않는다(설계 3.3)
 ENGINE_STOPPED_KEY = "Engine stopped"  # 엔진이 죽어 끝난 시도의 안내 키 — 다음 제출이 다시 띄운다
-# 엔진이 다시 죽어 더 띄우지 않을 때의 안내 키 — 앱을 다시 실행해야 받을 수 있다
-ENGINE_STOPPED_AGAIN_KEY = "Engine stopped again"
 
 _clock = time.monotonic  # 멈춤을 재는 시계 — 테스트가 바꿔 끼운다
 
@@ -260,8 +257,7 @@ class EngineClient:
         self._lock = threading.Lock()
         self._jobs: dict[tuple[str, int], EngineJob] = {}
         self._attempt = 0
-        self._deaths = 0  # 엔진이 죽은 횟수 — 띄우지 못한 것도 센다
-        self._disabled = False  # 더 띄우지 않는다(DEATHS_TO_DISABLE)
+        self._deaths = 0  # 엔진이 죽은 횟수(로그용) — 띄우지 못한 것도 센다
         # 끝을 처리한 전송 — EOF와 프로세스 끝을 한 번만 처리한다. id가 아니라 객체를 든다: 놓인 전송의
         # id는 새 전송이 다시 받을 수 있다
         self._gone: list[EngineTransport] = []
@@ -272,25 +268,21 @@ class EngineClient:
         self._unresponsive = False  # 지금 전송이 멈춘 것으로 보인다
         self._resident: int | None = None  # 지금 엔진 프로세스의 상주 메모리(바이트) — heartbeat 값
         self._watching = False  # 감시 스레드를 띄웠다
-        self._on_died: Callable[[bool], None] | None = None
+        self._on_died: Callable[[], None] | None = None
         self._on_responsive: Callable[[bool], None] | None = None
 
-    def watch(self, on_died: Callable[[bool], None], on_responsive: Callable[[bool], None]) -> None:
+    def watch(self, on_died: Callable[[], None], on_responsive: Callable[[bool], None]) -> None:
         """엔진의 죽음 · 멈춤을 받을 콜백을 건다. 제출 전에 한 번 부른다 (#825).
 
         콜백은 읽기 · 감시 스레드에서 불린다 — 받는 쪽은 큐 연결 시그널로 메인 스레드에 넘긴다.
         죽음 콜백은 그 전송의 시도들의 실패 콜백보다 먼저 불린다.
 
         Args:
-            on_died: 엔진이 죽었다. 인자는 이제 더 띄우지 않는지(``available()``이 False)
+            on_died: 엔진이 죽었다. 다음 제출이 새 엔진을 띄운다
             on_responsive: 엔진이 멈췄다(False) · 다시 통지가 온다(True)
         """
         self._on_died = on_died
         self._on_responsive = on_responsive
-
-    def available(self) -> bool:
-        """엔진을 띄울 수 있는지 — 엔진이 ``DEATHS_TO_DISABLE``번 죽었으면 False."""
-        return not self._disabled
 
     def unresponsive(self) -> bool:
         """지금 엔진이 멈춘 것으로 보이는지 — 통지가 ``UNRESPONSIVE_SECONDS`` 넘게 없다."""
@@ -319,8 +311,7 @@ class EngineClient:
         이어받기 모델(``content.section_resume``)은 기록으로 바꿔 싣는다. 구간을 정할 때 받은
         moov는 파일로 써 싣는다(#818) — 이 대리가 부르는 스레드(메인)에서 쓴다.
 
-        엔진을 띄우지 못했거나 더 띄우지 않으면(``available()``이 False) 그 시도를 실패로 끝낸다 —
-        실패 콜백은 다른 스레드에서 불린다.
+        엔진을 띄우지 못했으면 그 시도를 실패로 끝낸다 — 실패 콜백은 다른 스레드에서 불린다.
 
         Args:
             log_info: 다운로드 로그 시작 정보 블록 — 이름 → 글, 적을 차례대로 (#825). 엔진이
@@ -333,7 +324,7 @@ class EngineClient:
         """
         if data.content is not content:
             raise ValueError("data.content가 제출한 content와 같은 객체여야 한다")
-        transport, failure = self._ensure_started()
+        transport = self._ensure_started()
         with self._lock:
             self._attempt += 1
             key = (content.id, self._attempt)
@@ -352,7 +343,7 @@ class EngineClient:
             if transport is not None:
                 self._jobs[key] = job
         if transport is None:
-            self._fail_unlaunched(job, failure)
+            self._fail_unlaunched(job)
             return job
         if transport.handover is not None:
             transport.handover.hand(key)
@@ -417,19 +408,15 @@ class EngineClient:
 
     # ============ 전송 ============
 
-    def _ensure_started(self) -> tuple[EngineTransport | None, str | None]:
+    def _ensure_started(self) -> EngineTransport | None:
         """지금 전송을 돌려준다. 없으면 만들고 읽기 스레드를 띄운다.
 
-        Returns:
-            (전송, None). 엔진을 쓸 수 없으면 (None, 그 시도의 안내 키) — 더 띄우지 않으면
-            ``ENGINE_STOPPED_AGAIN_KEY``. 띄우지 못했으면 죽음으로 세고, 그 때문에 더 띄우지 않게
-            됐을 때만 ``ENGINE_STOPPED_AGAIN_KEY``, 아니면 None
+        엔진이 몇 번 죽었어도 새로 띄운다(오너 12-18). 띄우지 못하면 죽음으로 세고 알린 뒤 None을
+        돌려준다 — 다음 제출이 다시 띄워 본다.
         """
         with self._lock:
             if self._transport is not None:
-                return self._transport, None
-            if self._disabled:
-                return None, ENGINE_STOPPED_AGAIN_KEY
+                return self._transport
             try:
                 transport = self._transport_factory()
             except OSError:
@@ -451,30 +438,18 @@ class EngineClient:
                     threading.Thread(
                         target=self._watch_loop, name="EngineClient-watch", daemon=True
                     ).start()
-                return transport, None
-            disabled = self._count_death()
-        self._notify_died(disabled)
-        # 띄우지 못한 첫 실패는 안내 키 없이 끝낸다(#827 그대로) — 엔진이 멈춘 것이 아니다
-        return None, ENGINE_STOPPED_AGAIN_KEY if disabled else None
+                return transport
+            self._deaths += 1
+        self._notify_died()
+        return None
 
-    def _count_death(self) -> bool:
-        """엔진의 죽음 하나를 센다 — 잠금 안에서 부른다. 이제 더 띄우지 않는지 돌려준다."""
-        self._deaths += 1
-        if self._deaths >= DEATHS_TO_DISABLE:
-            self._disabled = True
-        return self._disabled
-
-    def _notify_died(self, disabled: bool) -> None:
+    def _notify_died(self) -> None:
         """죽음 콜백을 부른다 — 잠금 밖에서. 콜백의 예외는 기록하고 삼킨다."""
-        logger.error(
-            "엔진이 죽었다(%d번째)%s",
-            self._deaths,
-            " — 더 띄우지 않는다" if disabled else " — 다음 다운로드에서 다시 띄운다",
-        )
+        logger.error("엔진이 죽었다(%d번째) — 다음 다운로드에서 다시 띄운다", self._deaths)
         if self._on_died is None:
             return
         try:
-            self._on_died(disabled)
+            self._on_died()
         except Exception:
             logger.exception("엔진 죽음을 넘기지 못했다")
 
@@ -491,8 +466,10 @@ class EngineClient:
         except Exception:
             logger.exception("엔진 응답 상태를 넘기지 못했다")
 
-    def _fail_unlaunched(self, job: EngineJob, key: str | None) -> None:
-        """엔진에 보내지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
+    def _fail_unlaunched(self, job: EngineJob) -> None:
+        """엔진을 띄우지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
+
+        안내 키 없이 끝낸다(#827) — 엔진이 멈춘 것이 아니다.
 
         다른 스레드에서 넘긴다. 콜백은 읽기 스레드에서 불린다는 계약이라, 뷰모델은 콜백을 받으면
         시그널을 emit하고 메인 스레드 슬롯에서 실패를 처리한다. ``submit``을 부른 스레드(메인)에서
@@ -502,7 +479,7 @@ class EngineClient:
 
         def fail() -> None:
             try:
-                _deliver_failure(job, key, DownloadCounters(), None)
+                _deliver_failure(job, None, DownloadCounters(), None)
             except Exception:
                 logger.exception("엔진을 띄우지 못한 실패를 넘기지 못했다: %s", job.key)
             finally:
@@ -582,8 +559,8 @@ class EngineClient:
         """전송이 끝났다(EOF · 프로세스 끝) — 그 전송의 남은 시도를 끝낸다. 한 번만 처리한다.
 
         앱이 끝낸 전송(``closing``)이면 시도들의 ended만 세운다. 아니면 엔진의 죽음이다: 죽음을
-        세고 알린 뒤, 시도들을 ``Engine stopped``(더 띄우지 않으면 ``Engine stopped again``) 실패로
-        끝낸다. 지금 전송이면 버린다 — 다음 제출이 새로 띄운다 (#825).
+        세고 알린 뒤, 시도들을 ``Engine stopped`` 실패로 끝낸다. 지금 전송이면 버린다 — 다음
+        제출이 새로 띄운다. 몇 번째 죽음이든 같다(#825, 오너 12-18).
         """
         with self._lock:
             if _held(self._gone, transport):
@@ -597,17 +574,17 @@ class EngineClient:
             for job in jobs:
                 self._jobs.pop(job.key, None)
             died = not _closing(transport)
-            disabled = self._count_death() if died else self._disabled
+            if died:
+                self._deaths += 1
         if not died:
             logger.info("엔진 전송이 끝났다 — 남은 시도 %d개", len(jobs))
             for job in jobs:
                 job._ended.set()
             return
-        self._notify_died(disabled)
-        key = ENGINE_STOPPED_AGAIN_KEY if disabled else ENGINE_STOPPED_KEY
+        self._notify_died()
         for job in jobs:
             try:
-                _deliver_failure(job, key, DownloadCounters(), None)
+                _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
             except Exception:
                 logger.exception("엔진 죽음의 실패를 넘기지 못했다: %s", job.key)
             finally:

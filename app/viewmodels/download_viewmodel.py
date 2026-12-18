@@ -136,12 +136,10 @@ class DownloadViewModel(QObject):
     # 내부 전용: 받을 구간이 하나도 없는 카드 — 엔진에 넘기지 않고 실패로 끝낸다. 큐로 돌려
     # start()가 돌아간 뒤에 끝낸다(끝내는 통지가 다음 카드의 start()를 부른다)
     _nothingToReceive = Signal(object)
-    # 내부 전용: 엔진이 죽었다(인자: 더 띄우지 않는지) · 멈춤이 바뀌었다(인자: 응답하는지) (#825).
+    # 내부 전용: 엔진이 죽었다 · 멈춤이 바뀌었다(인자: 응답하는지) (#825).
     # 엔진 대리의 읽기 · 감시 스레드에서 emit된다
-    _engineDied = Signal(bool)
+    _engineDied = Signal()
     _engineResponsive = Signal(bool)
-    # 엔진이 다시 죽어 이번 실행에서는 더 받을 수 없다 — 화면이 알리고 다운로드 버튼을 끈다 (#825)
-    engineDisabled = Signal()
 
     def __init__(
         self, content, service: DownloadService | EngineClient | None = None, parent=None
@@ -234,10 +232,6 @@ class DownloadViewModel(QObject):
     def isDownloading(self) -> bool:
         """활성 다운로드 핸들 존재 여부 — 구 d_thread/m_thread truthiness 폴링 대체."""
         return self.handle is not None
-
-    def isEngineAvailable(self) -> bool:
-        """다운로드를 시작할 수 있는지 — 자식 엔진이 다시 죽어 더 띄우지 않으면 False (#825)."""
-        return not isinstance(self._service, EngineClient) or self._service.available()
 
     def engineResidentBytes(self) -> int | None:
         """자식 엔진 프로세스의 상주 메모리(바이트). 같은 프로세스 엔진이거나 아직 모르면 None (#825)."""
@@ -753,16 +747,14 @@ class DownloadViewModel(QObject):
         """자식 엔진이 멈춘 것으로 보이는지 — heartbeat가 끊겼다 (#825)."""
         return isinstance(self._service, EngineClient) and self._service.unresponsive()
 
-    def _onEngineDied(self, disabled: bool) -> None:
-        """엔진이 죽었다 — 더 띄우지 않으면 화면에 알린다 (#825). 메인 스레드에서 돈다.
+    def _onEngineDied(self) -> None:
+        """엔진이 죽었다 — 도는 카드의 「응답 없음」을 끈다 (#825). 메인 스레드에서 돈다.
 
         도는 시도의 실패는 엔진 대리가 실패 통지로 넘긴다(_onEngineFailed). 다음 제출이 엔진을
-        다시 띄운다.
+        다시 띄운다 — 몇 번 죽어도 시작을 막지 않는다(오너 12-18).
         """
         if self.item is not None and self.item.engine_unresponsive:
             self.item.engine_unresponsive = False
-        if disabled:
-            self.engineDisabled.emit()
 
     def _onEngineResponsive(self, responsive: bool) -> None:
         """엔진의 멈춤이 바뀌었다 — 도는 카드에 「응답 없음」을 켜고 끈다 (#825). 메인 스레드에서 돈다."""
@@ -900,10 +892,6 @@ class DownloadViewModel(QObject):
             "Engine stopped": self.tr(
                 "Download engine stopped · press retry\n"
                 "The download engine stopped unexpectedly. It starts again when you retry."
-            ),
-            "Engine stopped again": self.tr(
-                "Download engine stopped again · restart the app\n"
-                "The download engine stopped again. Restart the app to download."
             ),
             "Postprocessing failed - ffmpeg not found": self.tr(
                 "ffmpeg not found · check the installation\n"

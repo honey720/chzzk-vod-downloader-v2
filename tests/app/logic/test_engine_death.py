@@ -11,12 +11,7 @@ from collections.abc import Iterator
 import pytest
 
 import app.download.engine_client as client_module
-from app.download.engine_client import (
-    ENGINE_STOPPED_AGAIN_KEY,
-    ENGINE_STOPPED_KEY,
-    EngineClient,
-    EngineJob,
-)
+from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient, EngineJob
 from core.models.download_data import DownloadData
 from core.models.engine_wire import HeartbeatNotice, ShutdownCommand, decode, encode
 from core.models.events import DownloadCounters
@@ -98,7 +93,7 @@ def watched() -> Iterator[tuple[EngineClient, _Factory, _Events]]:
     events = _Events()
     client = EngineClient(factory)
     client.watch(
-        lambda disabled: events.add("died", disabled),
+        lambda: events.add("died"),
         lambda responsive: events.add("responsive", responsive),
     )
     yield client, factory, events
@@ -130,7 +125,7 @@ def test_eof_fails_the_running_attempt_as_engine_stopped(watched) -> None:
     """도는 시도가 있을 때 자식 엔진의 통지 EOF가 오면 죽음을 알린 뒤 그 시도가 엔진 멈춤 실패로 끝나야 한다.
 
     제출 1번 → 통지 EOF
-    -> 콜백 차례 [died(False), failed("Engine stopped")] · wait() 참 · available() 참
+    -> 콜백 차례 [died, failed("Engine stopped")] · wait() 참
     """
     client, factory, events = watched
     job = _submit(client, events)
@@ -138,8 +133,7 @@ def test_eof_fails_the_running_attempt_as_engine_stopped(watched) -> None:
     factory.made[0].eof()
 
     assert job.wait(WAIT)
-    assert events.wait_for(2) == [("died", False), ("failed", ENGINE_STOPPED_KEY)]
-    assert client.available()
+    assert events.wait_for(2) == [("died",), ("failed", ENGINE_STOPPED_KEY)]
 
 
 def test_submit_after_a_death_launches_a_new_engine(watched) -> None:
@@ -159,39 +153,31 @@ def test_submit_after_a_death_launches_a_new_engine(watched) -> None:
     assert [type(c).__name__ for c in factory.made[1].sent] == ["SubmitCommand"]
 
 
-def test_second_death_disables_the_engine(watched) -> None:
-    """엔진이 두 번째로 죽으면 더 띄우지 않고 그 시도는 다시 멈춤 실패로 끝나야 한다.
+def test_every_death_is_handled_alike_and_the_next_submit_launches_a_new_engine(watched) -> None:
+    """엔진이 여러 번 죽어도 죽을 때마다 같은 멈춤 실패로 끝나고 다음 제출은 새 엔진에 가야 한다.
 
-    제출 → EOF → 제출 → EOF → 제출
-    -> 두 번째 죽음 콜백 died(True) · 두 번째 시도 failed("Engine stopped again") ·
-       available() 거짓 · 세 번째 제출도 failed("Engine stopped again") · 전송 공장 2번
+    (제출 → EOF) 3번 → 제출
+    -> 콜백 차례 [died, failed("Engine stopped")] × 3 · 전송 공장 4번 ·
+       네 번째 전송에 제출 명령 1개
     """
     client, factory, events = watched
-    first = _submit(client, events)
-    factory.made[0].eof()
-    assert first.wait(WAIT)
-    second = _submit(client, events)
-    factory.made[1].eof()
-    assert second.wait(WAIT)
+    for n in range(3):
+        job = _submit(client, events)
+        factory.made[n].eof()
+        assert job.wait(WAIT)
 
-    third = _submit(client, events)
+    _submit(client, events)
 
-    assert third.wait(WAIT)
-    calls = events.wait_for(5)
-    assert calls[2:] == [
-        ("died", True),
-        ("failed", ENGINE_STOPPED_AGAIN_KEY),
-        ("failed", ENGINE_STOPPED_AGAIN_KEY),
-    ]
-    assert not client.available()
-    assert len(factory.made) == 2
+    assert events.wait_for(6) == [("died",), ("failed", ENGINE_STOPPED_KEY)] * 3
+    assert len(factory.made) == 4
+    assert [type(c).__name__ for c in factory.made[3].sent] == ["SubmitCommand"]
 
 
 def test_eof_after_the_app_closed_the_engine_is_not_a_death(watched) -> None:
     """앱이 끝내는 중인 엔진(closing)의 EOF는 죽음으로 세지 않고 시도의 ended만 세워야 한다.
 
     제출 → closing을 세움 → EOF → 표식 콜백
-    -> 콜백 [("marker",)] 하나 · wait() 참 · available() 참
+    -> 콜백 [("marker",)] 하나 · wait() 참
     """
     client, factory, events = watched
     job = _submit(client, events)
@@ -202,14 +188,13 @@ def test_eof_after_the_app_closed_the_engine_is_not_a_death(watched) -> None:
     assert job.wait(WAIT)
     events.add("marker")  # 이 앞에 죽음 · 실패 콜백이 없음을 잰다
     assert events.wait_for(1) == [("marker",)]
-    assert client.available()
 
 
 def test_ended_process_without_eof_is_a_death(watched, monkeypatch) -> None:
     """엔진 프로세스가 끝났는데 통지 EOF가 오지 않아도 한도 뒤 죽음으로 처리해야 한다.
 
     살피는 간격 0.05초 · EOF 한도 0.1초 → 제출 → 프로세스 끝남(EOF 없음)
-    -> 콜백 [died(False), failed("Engine stopped")] · wait() 참
+    -> 콜백 [died, failed("Engine stopped")] · wait() 참
     """
     monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.05)
     monkeypatch.setattr(client_module, "EXIT_EOF_GRACE_SECONDS", 0.1)
@@ -219,7 +204,7 @@ def test_ended_process_without_eof_is_a_death(watched, monkeypatch) -> None:
     factory.made[0].process_ended = True
 
     assert job.wait(WAIT)
-    assert events.wait_for(2) == [("died", False), ("failed", ENGINE_STOPPED_KEY)]
+    assert events.wait_for(2) == [("died",), ("failed", ENGINE_STOPPED_KEY)]
 
 
 class _Clock:

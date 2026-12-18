@@ -266,12 +266,6 @@ The download engine stopped unexpectedly. It starts again when you retry.</sourc
 The download engine stopped unexpectedly. It starts again when you retry.</translation>
     </message>
     <message>
-        <source>Download engine stopped again · restart the app
-The download engine stopped again. Restart the app to download.</source>
-        <translation>Download engine stopped again · restart the app
-The download engine stopped again. Restart the app to download.</translation>
-    </message>
-    <message>
         <source>ffmpeg not found · check the installation
 Postprocessing failed: the ffmpeg executable could not be found.</source>
         <translation>ffmpeg not found · check the installation
@@ -1149,10 +1143,6 @@ The language changes the next time you open the app.</translation>
     <message>
         <source>Pause all</source>
         <translation>Pause all</translation>
-    </message>
-    <message>
-        <source>The download engine stopped again. Restart the app to download.</source>
-        <translation>The download engine stopped again. Restart the app to download.</translation>
     </message>
     <message>
         <source>Download failed</source>

@@ -288,9 +288,6 @@ class VodDownloader(QMainWindow):
         self.monitorTimer.timeout.connect(self._tickFooter)
         # 다운로드 버튼(▶)은 시작할 것이 있을 때만 켠다 — 카드 수 · 상태가 바뀔 때마다 다시 본다
         self.contentManager.order.countsChanged.connect(self._syncDownloadEnabled)
-        # 자식 엔진이 다시 죽으면 한 번 알리고 다운로드 버튼을 끈다 (#825 — 오너 12-18)
-        self._engineDisabledShown = False
-        self.downloadViewModel.engineDisabled.connect(self._onEngineDisabled)
         self._syncDownloadEnabled()
         self.monitorTimer.start()
         self._tickFooter()  # 첫 1초를 기다리지 않고 여유 공간을 잰다
@@ -1581,25 +1578,7 @@ class VodDownloader(QMainWindow):
         """
         order = self.contentManager.order
         waiting = order.counts()["waiting"] - order.loadingCount()
-        # 자식 엔진이 다시 죽어 더 띄우지 않으면 대기 카드가 있어도 끈다 (#825)
-        startable = waiting > 0 and self.downloadViewModel.isEngineAvailable()
-        self.downloadButton.setEnabled(self.downloadViewModel.isDownloading() or startable)
-
-    def _onEngineDisabled(self) -> None:
-        """자식 엔진이 다시 죽어 이번 실행에서는 받을 수 없다 — 버튼을 끄고 한 번 알린다 (#825).
-
-        토스트 대신 확인 대화상자다 — 앱을 다시 실행해야 하는, 확인이 필요한 일이다(설계 §2
-        「알림 자리」, 오너 12-18).
-        """
-        self._syncDownloadEnabled()
-        if self._engineDisabledShown:
-            return
-        self._engineDisabledShown = True
-        QMessageBox.warning(
-            self,
-            self.tr("Warning"),
-            self.tr("The download engine stopped again. Restart the app to download."),
-        )
+        self.downloadButton.setEnabled(self.downloadViewModel.isDownloading() or waiting > 0)
 
     def _tickFooter(self) -> None:
         """1초마다 — 여유 공간을 다시 재게 하고 하단바 모니터링을 고친다 (#504)."""
@@ -1818,16 +1797,7 @@ class VodDownloader(QMainWindow):
     def startDownload(self, item: ContentItem) -> None:
         """
         특정 해상도에 대한 다운로드 스레드를 생성 및 시작하기 전 UI 상태 업데이트를 수행한다.
-
-        자식 엔진이 다시 죽어 더 띄우지 않으면 시작하지 않고 이번 다운로드 작업을 멈춘다 (#825) —
-        카드는 대기로 남는다. 다운로드 뒤 동작(절전 · 종료)은 하지 않는다.
         """
-        if not self.downloadViewModel.isEngineAvailable():
-            logger.warning("엔진을 쓸 수 없어 다운로드를 시작하지 않는다: %s", item.title)
-            self.setStopButtonEnable(False)
-            self._syncDownloadButton()
-            self.runResult.finish()
-            return
         self.contentManager.start(item)
         self.downloadViewModel.start(item)
         self.setStopButtonEnable(True)

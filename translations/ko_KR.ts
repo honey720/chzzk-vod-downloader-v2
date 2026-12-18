@@ -265,12 +265,6 @@ The download engine stopped unexpectedly. It starts again when you retry.</sourc
 다운로드 엔진이 예기치 않게 멈췄습니다. 다시 시도하면 엔진을 새로 띄웁니다.</translation>
     </message>
     <message>
-        <source>Download engine stopped again · restart the app
-The download engine stopped again. Restart the app to download.</source>
-        <translation>다운로드 엔진이 또 멈췄습니다 · 앱을 다시 실행해 주세요
-다운로드 엔진이 다시 멈췄습니다. 앱을 다시 실행해야 받을 수 있습니다.</translation>
-    </message>
-    <message>
         <source>ffmpeg not found · check the installation
 Postprocessing failed: the ffmpeg executable could not be found.</source>
         <translation>ffmpeg를 찾을 수 없습니다 · 설치 상태를 확인해 주세요
@@ -1144,10 +1138,6 @@ The language changes the next time you open the app.</source>
     <message>
         <source>Pause all</source>
         <translation>모두 일시정지</translation>
-    </message>
-    <message>
-        <source>The download engine stopped again. Restart the app to download.</source>
-        <translation>다운로드 엔진이 또 멈췄습니다. 앱을 다시 실행해야 받을 수 있습니다.</translation>
     </message>
     <message>
         <source>Download failed</source>

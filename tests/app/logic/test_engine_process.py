@@ -632,24 +632,24 @@ def _live_submit(client: EngineClient, tmp_path: Path) -> object:
     return client.submit(content, data=data, log_info={"app_version": "engine-death-test"})
 
 
-def test_killed_engine_process_is_relaunched_once_then_disabled(tmp_path: Path) -> None:
-    """실제 엔진 프로세스가 죽으면 다음 제출이 새 엔진을 띄우고 두 번째로 죽으면 더 띄우지 않아야 한다.
+def test_killed_engine_process_is_relaunched_every_time(tmp_path: Path) -> None:
+    """실제 엔진 프로세스가 죽을 때마다 다음 제출이 새 엔진을 띄워야 한다.
 
-    엔진 대리 + 실제 엔진 프로세스 → 제출(바로 실패) → 엔진 kill → 제출 → 새 엔진 kill
-    -> 죽음 콜백 [False, True] · 두 엔진의 pid가 다름 · available() 거짓
+    엔진 대리 + 실제 엔진 프로세스 → (제출(바로 실패) → 그 엔진 kill) 3번
+    -> 죽음 콜백 3번 · 세 엔진의 pid가 모두 다름
     """
     data_dir = tmp_path / "engine-data"
     client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir)))
-    died: list[bool] = []
+    died: list[int] = []
     told = threading.Event()
 
-    def on_died(disabled: bool) -> None:
-        died.append(disabled)
+    def on_died() -> None:
+        died.append(1)
         told.set()
 
     client.watch(on_died, lambda responsive: None)
     pids: list[int] = []
-    for _ in range(2):
+    for _ in range(3):
         job = _live_submit(client, tmp_path)
         assert job.wait(WAIT), "ended가 오지 않았다"
         process = client._transport.process
@@ -659,9 +659,8 @@ def test_killed_engine_process_is_relaunched_once_then_disabled(tmp_path: Path) 
         process.wait(WAIT)
         assert told.wait(WAIT), "죽음 콜백이 오지 않았다"
 
-    assert died == [False, True]
-    assert pids[0] != pids[1]
-    assert not client.available()
+    assert len(died) == 3
+    assert len(set(pids)) == 3
 
 
 def test_shutdown_ends_the_engine_process(tmp_path: Path) -> None:
