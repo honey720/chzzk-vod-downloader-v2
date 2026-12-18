@@ -20,7 +20,9 @@ from core.models.download_data import DownloadData
 from core.models.engine_wire import (
     FailedNotice,
     FileRef,
+    EndedNotice,
     HeartbeatNotice,
+    MergeStartNotice,
     ShutdownCommand,
     decode,
     encode,
@@ -890,7 +892,10 @@ class _NeverReady(_ChildTransport):
         self.ends = True  # kill이 돌려줄 값 — 엔진이 끝난 것을 확인했는지
 
     def kill(self) -> bool:
-        super().kill()
+        self.closing = True
+        self.killed.set()
+        if self.ends:
+            self.eof()  # 끝나지 않는 엔진은 통지 파이프를 쥐고 있어 EOF가 없다
         self.release.wait(WAIT)
         return self.ends
 
@@ -983,3 +988,37 @@ def test_engine_without_ready_that_does_not_end_is_kept_until_shutdown(
     assert job.wait(WAIT)
     assert not moov_path.exists()
     assert [call[0] for call in events.calls].count("failed") == 1
+
+
+def test_late_notices_of_an_engine_without_ready_do_not_reach_the_failed_attempt(
+    monkeypatch,
+) -> None:
+    """끝을 확인하지 못한 엔진이 실패 뒤에 보낸 통지는 버리고 ended만 받아야 한다.
+
+    kill이 False인 ready 없는 전송 → 제출 → 시계 30.1초 → 실패 → merge_start(seq 1) → ended(seq 2)
+    -> 병합 콜백 0번 · wait() 참
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.02)
+    client, made, events = _client_of(_NeverReady)
+    data = _data()
+    merges: list[int] = []
+    job = client.submit(
+        data.content,
+        data=data,
+        on_merge_start=lambda: merges.append(1),
+        on_failed_key=lambda key, counters: events.add("failed", key),
+    )
+    made[0].ends = False
+    made[0].release.set()
+    clock.now += 30.1
+    assert events.wait_for(2)[-1] == ("failed", ENGINE_STOPPED_KEY)
+
+    made[0].lines.put(encode(MergeStartNotice(job=job.key[0], attempt=job.key[1], seq=1)))
+    made[0].lines.put(encode(EndedNotice(job=job.key[0], attempt=job.key[1], seq=2, how="stopped")))
+
+    assert job.wait(WAIT)
+    assert merges == []
+    made[0].ends = True
+    client.shutdown()

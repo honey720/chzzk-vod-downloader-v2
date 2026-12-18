@@ -726,7 +726,7 @@ class EngineClient:
 
         엔진이 아직 돌 수 있다. 전송은 앱이 끝내는 중인 목록에, 시도는 등록된 채로, 제출 moov 파일은
         지우지 않고 둔다 — 앱을 닫을 때(``shutdown``) 다시 끝내 확인되면 그때 정리한다. 엔진이 늦게
-        보낸 완료 · 실패 통지는 버린다.
+        보낸 통지는 ``ended``만 받는다(``_deliver``).
         """
         logger.error("ready를 보내지 않은 엔진이 끝나지 않았다 — 앱을 닫을 때 다시 끝낸다")
         with self._lock:
@@ -813,6 +813,9 @@ class EngineClient:
             return
         seq = getattr(notice, "seq", None)
         if seq is not None and not job._fresh(seq):
+            return
+        if job.closed_out and not isinstance(notice, EndedNotice):
+            # 대리가 이미 끝낸 시도 — 끝나지 않은 엔진의 늦은 통지가 실패한 카드를 바꾸지 않게 한다
             return
         if isinstance(notice, StateNotice):
             job._take_state(notice.state)
