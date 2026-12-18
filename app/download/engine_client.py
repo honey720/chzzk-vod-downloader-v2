@@ -455,7 +455,9 @@ class EngineClient:
                 self._transport_ended(transport)
             finally:
                 with self._lock:
-                    self._ending = [event for event in self._ending if event is not returned]
+                    # 컴프리헨션을 쓰지 않는다 — try 안의 return 때문에 Nuitka가 finally 절을
+                    # 나가는 길마다 복제하고, 복제한 컴프리헨션의 임시 변수 이름이 겹쳐 빌드가 멈춘다
+                    self._ending.remove(returned)
                 returned.set()
 
         threading.Thread(target=end, name="EngineClient-kill", daemon=True).start()
