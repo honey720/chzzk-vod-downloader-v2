@@ -219,38 +219,51 @@ class ChildProcessTransport:
         if self.process is not None:
             self._end_process(timeout)
 
-    def kill(self) -> None:
+    def kill(self) -> bool:
         """엔진을 기다리지 않고 끝낸다 — terminate 뒤 ``KILL_WAIT_SECONDS`` 안에 안 끝나면 kill.
 
         ■ 뒤 시도가 끝나지 않을 때 대리가 부른다(오너 12-18). ``closing``을 세워 죽음으로 세지
         않는다. terminate · kill을 기다리는 동안 부른 스레드가 멈추므로 대리는 다른 스레드에서 부른다.
+
+        Returns:
+            엔진 프로세스가 끝난 것을 확인했는지. kill 뒤에도 끝나지 않았으면 False — 그 엔진의
+            시도는 아직 파일을 쓰고 있을 수 있다. 테스트의 파이프(프로세스 없음)는 True
         """
         self.closing = True
         self._outbox.put(None)
-        if self.process is not None:
-            self._end_process(0.0)
+        if self.process is None:
+            return True
+        return self._end_process(0.0)
 
-    def _end_process(self, grace: float) -> None:
-        """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다."""
+    def _end_process(self, grace: float) -> bool:
+        """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.
+
+        끝내기 신호를 보낸 뒤에 로그를 쓴다 — 로그 핸들러 잠금이 신호를 늦추지 않게.
+
+        Returns:
+            엔진 프로세스가 끝난 것을 확인했는지
+        """
         process = self.process
         try:
             process.wait(grace)
-            return
+            return True
         except subprocess.TimeoutExpired:
             pass
-        logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate한다: pid %d", grace, process.pid)
         process.terminate()
+        logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate했다: pid %d", grace, process.pid)
         try:
             process.wait(KILL_WAIT_SECONDS)
-            return
+            return True
         except subprocess.TimeoutExpired:
             pass
-        logger.warning("엔진이 terminate 뒤에도 끝나지 않아 kill한다: pid %d", process.pid)
         process.kill()
+        logger.warning("엔진이 terminate 뒤에도 끝나지 않아 kill했다: pid %d", process.pid)
         try:
             process.wait(KILL_WAIT_SECONDS)
+            return True
         except subprocess.TimeoutExpired:
             logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
+            return False
 
     def _write_loop(self) -> None:
         """쓰기 큐의 명령 줄을 차례로 쓴다. 끝 표시(None)나 쓰기 실패면 파이프를 닫고 끝난다."""

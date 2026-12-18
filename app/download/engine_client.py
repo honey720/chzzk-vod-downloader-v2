@@ -52,6 +52,7 @@ from core.models.engine_wire import (
     AcceptedNotice,
     EndedNotice,
     FailedNotice,
+    FileRef,
     FinishedNotice,
     HeartbeatNotice,
     MergeStartNotice,
@@ -78,7 +79,7 @@ from core.models.events import (
 from core.services.download_service import DownloadService, FailedRecordCallback
 from core.services.engine_host import BYTES_PER_MB, EngineHost, InProcessHandover, TaskLogger
 
-from app.download.moov_handoff import write_moov_file
+from app.download.moov_handoff import discard_moov_file, write_moov_file
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,11 @@ class EngineJob:
         self.key = key
         self.mirror = mirror
         self.transport: EngineTransport | None = None  # 이 시도를 보낸 전송 — 제출한 뒤 정한다
+        # 제출 명령에 실은 moov 파일 — 엔진이 시도를 끝내며 지운다. 엔진이 그 전에 끝나면 대리가 지운다
+        self.moov_file: FileRef | None = None
+        self.kept_moov: str | None = None  # 실패 기록이 가리켜 카드가 드는 moov 파일의 경로
+        # 완료 · 실패를 넘겼다 — 그 뒤 엔진이 끝나도 실패를 다시 넘기지 않는다 (#825)
+        self.concluded = False
         self.on_progress = on_progress
         self.on_merge_start = on_merge_start
         self.on_finished_counters = on_finished_counters
@@ -269,6 +275,8 @@ class EngineClient:
         self._unresponsive = False  # 지금 전송이 멈춘 것으로 보인다
         self._resident: int | None = None  # 지금 엔진 프로세스의 상주 메모리(바이트) — heartbeat 값
         self._watching = False  # 감시 스레드를 띄웠다
+        # 감시 스레드의 세대 — shutdown이 올린다. 띄울 때의 세대와 다르면 감시 스레드가 끝난다
+        self._watch_generation = 0
         self._on_died: Callable[[], None] | None = None
         self._on_responsive: Callable[[bool], None] | None = None
 
@@ -357,6 +365,7 @@ class EngineClient:
             return job
         if transport.handover is not None:
             transport.handover.hand(key)
+        job.moov_file = write_moov_file(content.mp4_head or content.mp4_pending)
         transport.send(
             encode(
                 SubmitCommand(
@@ -364,7 +373,7 @@ class EngineClient:
                     attempt=key[1],
                     content=spec_of(content),
                     resume=_record_of(content),
-                    moov=write_moov_file(content.mp4_head or content.mp4_pending),
+                    moov=job.moov_file,
                     log_info=dict(log_info or {}),
                 )
             )
@@ -397,8 +406,13 @@ class EngineClient:
 
         def end() -> None:
             # 끝낸 엔진이 띄운 프로세스가 통지 파이프를 쥐고 있으면 EOF가 오지 않는다 — 감시 스레드도
-            # 놓인 전송은 살피지 않는다. 끝내기가 돌아오면 그 전송의 시도들을 직접 끝낸다
-            transport.kill()
+            # 놓인 전송은 살피지 않는다. 엔진이 끝난 것을 확인하면 그 전송의 시도들을 직접 끝낸다.
+            # 확인하지 못했으면 시도를 끝내지 않는다 — 카드 기록이 남고, 앱을 닫을 때 다시 끝낸다
+            if transport.kill() is False:
+                logger.error("끝낸 엔진이 끝나지 않았다 — 그 시도를 끝나지 않은 것으로 둔다")
+                return
+            with self._lock:
+                self._retired = [t for t in self._retired if t is not transport]
             self._transport_ended(transport)
 
         threading.Thread(target=end, name="EngineClient-kill", daemon=True).start()
@@ -417,6 +431,8 @@ class EngineClient:
             if transport is not None:
                 self._transport = None
             retired, self._retired = self._retired, []
+            self._watch_generation += 1  # 감시 스레드를 끝낸다 — 다음 제출이 새로 띄운다
+            self._watching = False
         if transport is not None:
             transport.send(encode(ShutdownCommand()))
             transport.close()
@@ -453,7 +469,10 @@ class EngineClient:
                 if _heartbeats(transport) and not self._watching:
                     self._watching = True
                     threading.Thread(
-                        target=self._watch_loop, name="EngineClient-watch", daemon=True
+                        target=self._watch_loop,
+                        args=(self._watch_generation,),
+                        name="EngineClient-watch",
+                        daemon=True,
                     ).start()
                 return transport
             self._deaths += 1
@@ -543,16 +562,19 @@ class EngineClient:
             except Exception:
                 logger.exception("엔진 통지를 넘기지 못했다: %s", type(notice).__name__)
 
-    def _watch_loop(self) -> None:
+    def _watch_loop(self, generation: int) -> None:
         """지금 자식 전송의 멈춤 · 프로세스 끝을 살핀다 — 감시 스레드 본체 (#825).
 
         통지가 ``UNRESPONSIVE_SECONDS`` 넘게 없으면 멈춤을 알린다(풀림은 읽기 스레드가 알린다).
         프로세스가 끝났는데 ``EXIT_EOF_GRACE_SECONDS`` 안에 EOF가 없으면 그 전송을 끝낸다.
+        ``shutdown``이 세대를 올리면 끝난다.
         """
         exited: tuple[EngineTransport, float] | None = None  # 끝난 것을 본 전송과 그때
         while True:
             time.sleep(WATCH_SECONDS)
             with self._lock:
+                if self._watch_generation != generation:
+                    return
                 transport = self._transport
                 if transport is None or not _heartbeats(transport):
                     exited = None
@@ -595,6 +617,8 @@ class EngineClient:
             died = not _closing(transport)
             if died:
                 self._deaths += 1
+        for job in jobs:
+            _discard_unkept_moov(job)
         if not died:
             logger.info("엔진 전송이 끝났다 — 남은 시도 %d개", len(jobs))
             for job in jobs:
@@ -602,6 +626,10 @@ class EngineClient:
             return
         self._notify_died()
         for job in jobs:
+            if job.concluded:
+                # 완료 · 실패를 이미 넘겼다 — ended만 오지 않았다. 그 결과를 그대로 둔다
+                job._ended.set()
+                continue
             try:
                 _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
             except Exception:
@@ -635,9 +663,13 @@ class EngineClient:
                 job.on_merge_start()
         elif isinstance(notice, FinishedNotice):
             job._elapsed = notice.elapsed
+            job.concluded = True
             if job.on_finished_counters is not None:
                 job.on_finished_counters(notice.counters)
         elif isinstance(notice, FailedNotice):
+            job.concluded = True
+            if notice.record is not None and notice.record.moov_file is not None:
+                job.kept_moov = notice.record.moov_file.path
             _deliver_failure(job, notice.key, notice.counters, notice.record)
         elif isinstance(notice, EndedNotice):
             with self._lock:
@@ -696,6 +728,18 @@ def _exited(transport: EngineTransport) -> bool:
     """전송의 엔진 프로세스가 끝났는지. 프로세스가 없는 전송은 False."""
     exited = getattr(transport, "exited", None)
     return bool(exited()) if exited is not None else False
+
+
+def _discard_unkept_moov(job: EngineJob) -> None:
+    """끝난 엔진이 지우지 못한 그 시도의 제출 moov 파일을 지운다 (#825).
+
+    엔진은 시도를 끝내며 제출 moov 파일을 지운다. 엔진이 그 전에 끝나면(죽음 · 앱이 끝냄) 파일이
+    남는다. 실패 기록이 그 파일을 가리키면 카드가 기록과 함께 들므로 지우지 않는다(#818).
+    """
+    moov_file = job.moov_file
+    if moov_file is None or moov_file.path == job.kept_moov:
+        return
+    discard_moov_file(moov_file)
 
 
 def _deliver_failure(

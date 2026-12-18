@@ -1596,13 +1596,17 @@ class VodDownloader(QMainWindow):
         free = self.freeSpace.value(self.saveLocations.current())
         self._putFooter(combine_readings(readings, memory, free))
 
-    def _memoryBytes(self) -> int:
+    def _memoryBytes(self) -> int | None:
         """하단바 메모리 — 앱 프로세스에 자식 엔진 프로세스의 메모리를 더한다 (#825).
 
-        같은 프로세스 엔진이면(기본) 앱 프로세스의 값만이다 — 엔진이 그 안에 있다.
+        같은 프로세스 엔진이면(기본) 앱 프로세스의 값만이다 — 엔진이 그 안에 있다. 앱 프로세스의
+        값을 읽지 못했으면 None이다(지금까지처럼 메모리 칸을 비운다).
         """
+        app = resident_bytes()
+        if app is None:
+            return None
         engine = self.downloadViewModel.engineResidentBytes()
-        return resident_bytes() + (engine or 0)
+        return app + (engine or 0)
 
     def _showFreeSpace(self) -> None:
         """하단바 여유 공간 칸만 지금 위치의 마지막 측정값으로 고친다 (#578).
