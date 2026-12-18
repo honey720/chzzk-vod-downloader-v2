@@ -12,8 +12,8 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import Qt, QTimer, QTranslator
-from PySide6.QtGui import QGuiApplication, QKeySequence
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QTranslator
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,6 +39,7 @@ pytestmark = pytest.mark.os_window
 ACTIVE_WAIT_MS = (
     3000  # 창 활성 · 확인 대화상자를 기다리는 한도(ms) — X11 · xvfb는 활성이 비동기로 온다
 )
+COLOUR_SLACK = 24  # 색이 같다고 보는 한도 — 세 채널 차의 합(안티앨리어싱)
 PROMPT_POLL_MS = 10  # 닫기 확인 대화상자가 떴는지 다시 보는 간격(ms)
 TAB_ORDER = ["general", "download", "display", "account", "advanced"]  # 탭 차례 — 설계 §14.3
 #: 옮긴 항목 → 있어야 할 탭(#644). 라벨이 있는 칸은 라벨도 같은 탭이다
@@ -936,3 +937,89 @@ def test_tab_row_fits_inside_the_minimum_width(
             assert left + tab.width() <= next_left, f"{tab.text()}: 다음 탭과 겹친다"
     inner_right = dialog.width() - dialog.layout().contentsMargins().right()
     assert lefts[-1] + tabs[-1].width() <= inner_right
+
+
+# ================================================================ 고른 탭 칩 면
+
+
+@pytest.fixture(params=["dark", "light"])
+def scheme(request: pytest.FixtureRequest, qapp: QApplication, app_style: None) -> Iterator[str]:
+    """그 색 체계의 팔레트 · 실제 QSS를 세우고 끝나면 다크로 되돌린다(`app_style` 정리보다 먼저)."""
+
+    def apply(name: str) -> None:
+        theme.set_color_scheme(name)
+        qapp.setPalette(theme.build_palette())
+        qapp.setStyleSheet(
+            theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH))
+        )
+
+    apply(request.param)
+    yield request.param
+    apply("dark")
+
+
+def _rect(window: QWidget, widget: QWidget) -> QRect:
+    return QRect(widget.mapTo(window, QPoint(0, 0)), widget.size())
+
+
+def _pixel(image: QImage, x: int, y: int) -> QColor:
+    ratio = image.devicePixelRatio()
+    return image.pixelColor(int(x * ratio), int(y * ratio))
+
+
+def _gap(a: QColor, b: QColor) -> int:
+    return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+
+
+def _is(colour: QColor, token: str) -> bool:
+    return _gap(colour, QColor(theme.current_tokens()[token])) <= COLOUR_SLACK
+
+
+def _pointer_to(dialog: SettingDialog, spot: QPoint) -> None:
+    """창(`QWindow`)에 합성 포인터 이동 이벤트를 보낸다 — 실제 커서는 옮기지 않는다."""
+    QTest.mouseMove(dialog.windowHandle(), spot)
+    QApplication.processEvents()
+
+
+def _chosen_face(dialog: SettingDialog) -> QColor:
+    """고른 탭(일반)의 왼쪽 안쪽 3px · 세로 가운데 pixel을 창 `grab()`에서 읽는다."""
+    tab = dialog.tabs["general"]
+    assert tab.isVisible() and tab.isChecked(), "전제: 일반 탭이 보이고 골라져 있다"
+    rect = _rect(dialog, tab)
+    return _pixel(dialog.grab().toImage(), rect.left() + 3, rect.center().y())
+
+
+def test_chosen_tab_chip_face_is_bar_selected(
+    opened: Callable[[], SettingDialog], scheme: str
+) -> None:
+    """고른 탭 칩의 면은 barSelected이고 바 면에서 호버 면보다 멀어야 한다.
+
+    다크 · 라이트, 포인터 = 창 왼쪽 위 (1, 1) -> 일반 탭 왼쪽 안쪽 3px · 세로 가운데 ≈ barSelected,
+    그 pixel ↔ barBg 채널 차 합 > barHover ↔ barBg 채널 차 합 (#748)
+    """
+    dialog = opened()
+    _pointer_to(dialog, QPoint(1, 1))  # 창 바깥 여백 — 탭 줄 밖
+    assert not dialog.tabs["general"].underMouse(), "전제: 포인터가 탭 밖이다"
+    face = _chosen_face(dialog)
+    tokens = theme.current_tokens()
+    bar, hover = QColor(tokens["barBg"]), QColor(tokens["barHover"])
+    assert _is(face, "barSelected"), f"{scheme}: {face.name()}"
+    assert _gap(face, bar) > _gap(hover, bar), f"{scheme}: {face.name()}"
+
+
+def test_chosen_tab_chip_keeps_its_face_under_the_pointer(
+    opened: Callable[[], SettingDialog], scheme: str
+) -> None:
+    """고른 탭 칩에 포인터를 올려도 면은 barHover가 아니라 barSelected여야 한다.
+
+    다크 · 라이트, 합성 포인터 (1, 1) -> 일반 탭 가운데 -> 일반 탭 왼쪽 안쪽 3px · 세로 가운데
+    ≈ barSelected, ≉ barHover (#748)
+    """
+    dialog = opened()
+    tab = dialog.tabs["general"]
+    _pointer_to(dialog, QPoint(1, 1))  # 앞 자리와 다르게 시작한다 — 탭에 들어오는 이벤트가 난다
+    _pointer_to(dialog, _rect(dialog, tab).center())
+    assert tab.underMouse(), "전제: 포인터가 일반 탭 위다"
+    face = _chosen_face(dialog)
+    assert _is(face, "barSelected"), f"{scheme}: {face.name()}"
+    assert not _is(face, "barHover"), f"{scheme}: {face.name()}"
