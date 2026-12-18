@@ -17,7 +17,8 @@
 - 다운로드 로그 파일은 엔진 쪽이 만든다(#825). 대리는 앱이 만든 시작 정보 블록을
   ``submit.log_info``로 싣는다
 - 같은 프로세스 전송은 JSON으로 보낼 수 없는 ``abandon``을 ``InProcessHandover``로 옆에 넘긴다.
-  자식 전송의 ``abandon``은 엔진 프로세스를 끝낸다 — 다음 제출이 새로 띄운다(오너 12-18)
+  자식 전송의 ``abandon``은 엔진 프로세스를 끝낸다 — 다음 제출이 그 끝 확인을 한도까지 기다린 뒤
+  새로 띄운다(오너 12-18)
 - 엔진의 죽음과 멈춤은 자식 전송에서만 일어난다(#825, 설계 3.3):
 
   - 죽음 — 통지 EOF, 또는 엔진 프로세스가 끝났는데 ``EXIT_EOF_GRACE_SECONDS`` 안에 EOF가 없음.
@@ -79,6 +80,7 @@ from core.models.events import (
 from core.services.download_service import DownloadService, FailedRecordCallback
 from core.services.engine_host import BYTES_PER_MB, EngineHost, InProcessHandover, TaskLogger
 
+from app.download.child_transport import KILL_WAIT_SECONDS
 from app.download.moov_handoff import discard_moov_file, write_moov_file
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,9 @@ WATCH_SECONDS = 1.0  # 엔진의 멈춤 · 끝남을 살피는 간격(초)
 # 엔진 프로세스가 끝난 것을 본 뒤 통지 EOF를 기다리는 한도(초) — 넘으면 EOF 없이 죽음으로 본다.
 # 엔진이 띄운 프로세스가 통지 파이프를 물려받아 열어 두면 EOF가 오지 않는다
 EXIT_EOF_GRACE_SECONDS = 1.0
+# 새 엔진을 띄우기 전에 ■로 끝내는 중인 엔진의 끝 확인을 기다리는 한도(초) — 끝내기의 terminate 뒤
+# 기다림과 kill 뒤 기다림을 합친 시간. 넘으면 기다리지 않고 새 엔진을 띄운다(오너 12-18)
+RETIRED_END_WAIT_SECONDS = 2 * KILL_WAIT_SECONDS
 ENGINE_STOPPED_KEY = "Engine stopped"  # 엔진이 죽어 끝난 시도의 안내 키 — 다음 제출이 다시 띄운다
 
 _clock = time.monotonic  # 멈춤을 재는 시계 — 테스트가 바꿔 끼운다
@@ -294,6 +299,9 @@ class EngineClient:
         self._retired: list[
             EngineTransport
         ] = []  # 앱이 끝내는 중인 전송 — 앱을 닫을 때 마저 끝낸다
+        # 끝내기 스레드가 아직 돌아오지 않은 끝내기 — 끝을 확인했거나 확인하지 못하고 끝나면 세운다.
+        # 새 엔진을 띄우기 전에 기다린다(``_await_retired_ends``)
+        self._ending: list[threading.Event] = []
         self._last_notice = 0.0  # 지금 전송의 마지막 통지를 받은 때(_clock)
         self._unresponsive = False  # 지금 전송이 멈춘 것으로 보인다
         self._resident: int | None = None  # 지금 엔진 프로세스의 상주 메모리(바이트) — heartbeat 값
@@ -413,7 +421,8 @@ class EngineClient:
 
         같은 프로세스 전송은 서비스 슬롯을 회수한다. 자식 전송은 그 엔진 프로세스를 끝낸다 — 앱이
         끝낸 것이라 죽음으로 세지 않고, 다음 제출이 새로 띄운다(오너 12-18). 끝내기(terminate →
-        kill)는 다른 스레드에서 한다 — 부르는 쪽(메인)을 기다리게 하지 않는다.
+        kill)는 다른 스레드에서 한다 — 부르는 쪽(메인)을 기다리게 하지 않는다. 다음 제출은 새 엔진을
+        띄우기 전에 이 끝내기가 돌아오기를 기다린다(``_await_retired_ends``).
         """
         transport = job.transport
         if transport is None:
@@ -423,6 +432,7 @@ class EngineClient:
             return
         if not _heartbeats(transport):
             return
+        returned = threading.Event()
         with self._lock:
             if self._transport is transport:
                 self._transport = None
@@ -430,17 +440,23 @@ class EngineClient:
                 self._resident = None
             if transport not in self._retired:
                 self._retired.append(transport)
+            self._ending.append(returned)
         logger.warning("시도가 끝나지 않아 엔진 프로세스를 끝낸다 — 다음 다운로드에서 새로 띄운다")
 
         def end() -> None:
             # 끝낸 엔진이 띄운 프로세스가 통지 파이프를 쥐고 있으면 EOF가 오지 않는다 — 감시 스레드도
             # 놓인 전송은 살피지 않는다. 엔진이 끝난 것을 확인하면 그 전송의 시도들을 직접 끝낸다.
             # 확인하지 못했으면 시도를 끝내지 않는다 — 카드 기록이 남고, 앱을 닫을 때 다시 끝낸다
-            if transport.kill() is False:
-                logger.error("끝낸 엔진이 끝나지 않았다 — 그 시도를 끝나지 않은 것으로 둔다")
-                return
-            self._forget_retired(transport)
-            self._transport_ended(transport)
+            try:
+                if transport.kill() is False:
+                    logger.error("끝낸 엔진이 끝나지 않았다 — 그 시도를 끝나지 않은 것으로 둔다")
+                    return
+                self._forget_retired(transport)
+                self._transport_ended(transport)
+            finally:
+                with self._lock:
+                    self._ending = [event for event in self._ending if event is not returned]
+                returned.set()
 
         threading.Thread(target=end, name="EngineClient-kill", daemon=True).start()
 
@@ -483,8 +499,15 @@ class EngineClient:
         """지금 전송을 돌려준다. 없으면 만들고 읽기 스레드를 띄운다.
 
         엔진이 몇 번 죽었어도 새로 띄운다(오너 12-18). 띄우지 못하면 죽음으로 세고 알린 뒤 None을
-        돌려준다 — 다음 제출이 다시 띄워 본다.
+        돌려준다 — 다음 제출이 다시 띄워 본다. 새로 띄우기 전에 ■로 끝내는 중인 엔진의 끝 확인을
+        기다린다(``_await_retired_ends``).
         """
+        with self._lock:
+            if self._transport is not None:
+                return self._transport
+            ending = list(self._ending)
+        if ending:
+            self._await_retired_ends(ending)
         with self._lock:
             if self._transport is not None:
                 return self._transport
@@ -516,6 +539,24 @@ class EngineClient:
             self._deaths += 1
         self._notify_died()
         return None
+
+    def _await_retired_ends(self, ending: list[threading.Event]) -> None:
+        """■로 끝내는 중인 엔진의 끝내기가 돌아오기를 기다린다 — 다 합쳐 ``RETIRED_END_WAIT_SECONDS``까지.
+
+        끝을 확인하기 전에 새 엔진을 띄우면 두 엔진이 같은 이어받기 임시 파일 · 구간 경로를 받을
+        수 있다 — 두 엔진은 예약 표를 공유하지 않는다. 보통은 바로 돌아온다. 엔진이 안 끝나는
+        최악에는 부른 스레드(메인)가 한도만큼 멈춘다(오너 12-18). 한도를 넘기면 그 시도 · 카드
+        기록을 남긴 채(앱을 닫을 때 다시 끝낸다) 새 엔진을 띄운다. 잠금 밖에서 부른다 — 끝내기
+        스레드가 끝 처리에서 잠금을 잡는다.
+        """
+        deadline = time.monotonic() + RETIRED_END_WAIT_SECONDS
+        for returned in ending:
+            if not returned.wait(max(0.0, deadline - time.monotonic())):
+                logger.warning(
+                    "끝내는 엔진의 끝을 %.0f초 안에 확인하지 못했다 — 새 엔진을 띄운다",
+                    RETIRED_END_WAIT_SECONDS,
+                )
+                return
 
     def _notify_died(self) -> None:
         """죽음 콜백을 부른다 — 잠금 밖에서. 콜백의 예외는 기록하고 삼킨다."""
