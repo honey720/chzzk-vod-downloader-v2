@@ -579,6 +579,80 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
         transport.process.wait()
 
 
+# 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
+# ffmpeg의 자리. 인자: pid를 적을 파일
+_SPAWNING_ENGINE = r"""
+import os, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as f:
+    f.write(str(grandchild.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)
+"""
+
+
+def _launch_spawning_engine(tmp_path: Path) -> tuple[ChildProcessTransport, int]:
+    """자식 하나를 띄운 엔진 대역을 launch하고 전송과 그 자식의 pid를 돌려준다."""
+    pid_file = tmp_path / "grandchild.pid"
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file)]
+    )
+    deadline = time.monotonic() + WAIT
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not pid_file.exists():
+        _force_end(transport.process.pid)
+        transport.process.wait()
+        pytest.fail("엔진 대역이 자식의 pid를 적지 않았다")
+    return transport, int(pid_file.read_text(encoding="utf-8"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows는 잡 객체로 함께 끝낸다")
+@pytest.mark.parametrize("end", ["kill", "close"])
+def test_forced_end_leaves_no_child_the_engine_spawned(tmp_path: Path, end: str) -> None:
+    """macOS · Linux에서 엔진을 강제로 끝내면 엔진이 띄운 자식도 한도 안에 끝나야 한다(#832).
+
+    자식 하나(120초 잠)를 띄우고 명령 파이프를 읽지 않는 엔진 대역을 launch
+    → kill() 또는 close(timeout=0.5)(한도 안에 안 끝나 terminate로 넘어감)
+    -> 끝내기가 엔진의 끝을 확인 · 엔진이 띄운 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path)
+    try:
+        assert _alive(grandchild)  # 대조군: 끝내기 전에는 자식이 돈다
+
+        if end == "kill":
+            assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+        else:
+            _call_with_timeout(lambda: transport.close(timeout=0.5), GONE_WAIT)
+            assert transport.process.poll() is not None
+
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_engine_runs_in_its_own_process_group(tmp_path: Path) -> None:
+    """macOS · Linux에서 엔진은 앱과 다른 새 프로세스 그룹의 맨 앞(그룹 id = 엔진 pid)이어야 한다(#832).
+
+    120초 자는 엔진 대역을 launch
+    -> 엔진의 프로세스 그룹 id == 엔진 pid · 테스트 프로세스의 그룹 id와 다름
+    """
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", "import time; time.sleep(120)"]
+    )
+    try:
+        group = os.getpgid(transport.process.pid)
+
+        assert group == transport.process.pid
+        assert group != os.getpgid(0)
+    finally:
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
 # 로그 핸들러 잠금을 쥔 워커가 있는 엔진 대역. 인자: --engine --data-dir <폴더> <idle | job>
 # idle: 호스트를 띄운 뒤 잠금을 쥔다 — 끝 로그가 막힌다
 # job: 서비스가 제출을 받을 때 잠금을 쥐고, 그 시도는 끝내지 않는다 — 호스트의 남은 시도 경고가 막힌다
