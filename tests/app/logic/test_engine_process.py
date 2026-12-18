@@ -621,8 +621,11 @@ def _launch_spawning_engine(
     while not pid_file.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     if not pid_file.exists():
-        # 자식 pid를 모른다 — 엔진의 그룹째 끝내 자식도 남기지 않는다
-        os.killpg(transport.process.pid, 9)
+        # 자식 pid를 모른다 — 엔진의 그룹째 끝내 자식도 남기지 않는다(POSIX 전용 테스트만 부른다)
+        try:
+            os.killpg(transport.process.pid, 9)
+        except ProcessLookupError:
+            pass  # 그룹이 이미 비었다
         transport.process.wait()
         pytest.fail("엔진 대역이 자식의 pid를 적지 않았다")
     return transport, int(pid_file.read_text(encoding="utf-8"))
