@@ -103,6 +103,10 @@
         <translation>Sections {0}</translation>
     </message>
     <message>
+        <source>Not responding</source>
+        <translation>Not responding</translation>
+    </message>
+    <message>
         <source>Preparing</source>
         <translation>Preparing</translation>
     </message>
@@ -254,6 +258,12 @@ The file could not be saved. Check the download path and free disk space.</trans
 Sections that start after the end of this resolution were skipped. Edit the sections or pick another resolution.</source>
         <translation>Section is outside the video · edit the sections
 Sections that start after the end of this resolution were skipped. Edit the sections or pick another resolution.</translation>
+    </message>
+    <message>
+        <source>Download engine stopped · press retry
+The download engine stopped unexpectedly. It starts again when you retry.</source>
+        <translation>Download engine stopped · press retry
+The download engine stopped unexpectedly. It starts again when you retry.</translation>
     </message>
     <message>
         <source>ffmpeg not found · check the installation

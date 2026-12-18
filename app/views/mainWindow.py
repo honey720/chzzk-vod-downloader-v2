@@ -1592,9 +1592,21 @@ class VodDownloader(QMainWindow):
         프로세스의 메모리, 여유 공간은 저장 위치 버튼의 지금 위치를 마지막으로 잰 값이다.
         """
         readings = self.downloadViewModel.transferReadings()
-        memory = resident_bytes() if readings else None
+        memory = self._memoryBytes() if readings else None
         free = self.freeSpace.value(self.saveLocations.current())
         self._putFooter(combine_readings(readings, memory, free))
+
+    def _memoryBytes(self) -> int | None:
+        """하단바 메모리 — 앱 프로세스에 자식 엔진 프로세스의 메모리를 더한다 (#825).
+
+        같은 프로세스 엔진이면(기본) 앱 프로세스의 값만이다 — 엔진이 그 안에 있다. 앱 프로세스의
+        값을 읽지 못했으면 None이다(지금까지처럼 메모리 칸을 비운다).
+        """
+        app = resident_bytes()
+        if app is None:
+            return None
+        engine = self.downloadViewModel.engineResidentBytes()
+        return app + (engine or 0)
 
     def _showFreeSpace(self) -> None:
         """하단바 여유 공간 칸만 지금 위치의 마지막 측정값으로 고친다 (#578).
@@ -1813,6 +1825,8 @@ class VodDownloader(QMainWindow):
                 return
             else:
                 self.stopDownload()
+        # 자식 엔진 프로세스를 끝낸다 (#825) — 같은 프로세스 엔진(기본)이면 할 일이 없다
+        self.downloadViewModel.shutdownEngine()
         # 카드 기록의 moov 파일은 엔진이 멈춘 뒤에 지운다 — stopDownload가 엔진의 끝을 상한까지
         # 기다린다. 상한 안에 끝나지 않은 다운로드의 카드는 남긴다 (#818)
         self.contentManager.discardRetryRecords(keep=self.downloadViewModel.unendedItems())

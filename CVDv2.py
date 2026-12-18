@@ -13,7 +13,7 @@ if __name__ == "__main__" and "--engine" in sys.argv[1:]:
 if __name__ == "__main__" and "--engine-check" in sys.argv[1:]:
     from app.download.child_transport import run_engine_check
 
-    sys.exit(run_engine_check())
+    sys.exit(run_engine_check(sys.argv[1:]))
 
 import logging
 from PySide6.QtWidgets import QApplication

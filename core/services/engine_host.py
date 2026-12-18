@@ -225,7 +225,7 @@ class _Job:
 class EngineHost:
     """명령 줄을 읽어 서비스를 부르고, 서비스 콜백을 통지 줄로 써 내는 엔진 쪽 명령 루프.
 
-    ``start()``가 명령 읽기 스레드와 쓰기 스레드를 띄운다. 명령 읽기 함수가 None을 돌려주거나
+    ``start()``가 명령 읽기 · 처리 스레드와 쓰기 스레드를 띄운다. 명령 읽기 함수가 None을 돌려주거나
     ``shutdown`` 명령이 오면 도는 일을 모두 중지하고 명령 읽기를 그만둔다.
     """
 
@@ -261,6 +261,11 @@ class EngineHost:
         self._heartbeat_seconds = heartbeat_seconds
         self._resident_bytes = resident_bytes
         self._closing = threading.Event()  # 끝 명령을 받았다 — heartbeat를 그만 보낸다
+        # 끝에 들어섰다 — 명령 입력이 끝났거나(EOF) 끝 명령 · 통지 쓰기 실패. 명령 처리가 로그 잠금
+        # 등에 갇혀도 읽기 스레드가 EOF로 세운다 — 엔진 프로세스가 끝내기 한도를 잴 수 있게 (#825)
+        self._ending = threading.Event()
+        # 읽기 스레드가 읽은 명령 줄 — 처리 스레드가 꺼낸다. None은 입력의 끝이다
+        self._inbox: queue.Queue[str | None] = queue.Queue()
         # heartbeat 넣기와 끝 표시를 한 잠금 안에서 한다 — 끝 표식(None) 뒤에 heartbeat가 들어가지 않게
         self._beat_lock = threading.Lock()
         self._jobs: dict[JobKey, _Job] = {}
@@ -273,8 +278,9 @@ class EngineHost:
         )
 
     def start(self) -> None:
-        """명령 읽기 스레드와 쓰기 스레드(간격을 받았으면 heartbeat 스레드도)를 띄운다. 한 번만 부른다."""
+        """명령 읽기 · 처리 스레드와 쓰기 스레드(간격을 받았으면 heartbeat 스레드도)를 띄운다. 한 번만 부른다."""
         self._writer.start()
+        threading.Thread(target=self._read_loop, name="EngineHost-reader", daemon=True).start()
         threading.Thread(target=self._command_loop, name="EngineHost-commands", daemon=True).start()
         if self._heartbeat_seconds is not None:
             threading.Thread(
@@ -285,15 +291,18 @@ class EngineHost:
             ).start()
 
     def wait_closing(self, timeout: float | None = None) -> bool:
-        """끝에 들어서기를 기다린다 — 명령 읽기 끝 · ``shutdown`` · 통지 쓰기 실패.
+        """끝에 들어서기를 기다린다 — 명령 입력의 끝(EOF) · ``shutdown`` · 통지 쓰기 실패.
 
         끝에 들어선 뒤의 정리(도는 시도 중지 · 기다림)는 ``join``으로 기다린다. 엔진 프로세스는
         이 둘을 나눠 정리에만 시간 제한을 둔다 (#825).
 
+        명령 입력의 끝은 읽기 스레드가 알린다 — 명령 처리 스레드가 로그 핸들러 잠금을 기다리며
+        갇혀 있어도 끝을 알 수 있다.
+
         Returns:
             제한 시간 안에 끝에 들어섰는지
         """
-        return self._closing.wait(timeout)
+        return self._ending.wait(timeout)
 
     def join(self, timeout: float | None = None) -> bool:
         """쓰기 스레드가 끝나기를 기다린다 — 끝(명령 읽기 끝 · shutdown) 뒤 도는 시도가 다 끝나면 끝난다.
@@ -315,10 +324,12 @@ class EngineHost:
             try:
                 self._write_line(line)
             except Exception:
-                logger.exception("통지 줄을 쓰지 못해 쓰기를 그만둔다")
-                # 읽을 쪽이 없으니 heartbeat도 그만 넣는다 — 큐가 끝없이 늘지 않게 (#825)
+                # 읽을 쪽이 없으니 heartbeat도 그만 넣는다 — 큐가 끝없이 늘지 않게 (#825). 끝 표시를
+                # 로그보다 먼저 세운다 — 로그 핸들러 잠금에 갇혀도 엔진 프로세스가 끝을 안다
                 with self._beat_lock:
                     self._closing.set()
+                self._ending.set()
+                logger.exception("통지 줄을 쓰지 못해 쓰기를 그만둔다")
                 return
 
     def _heartbeat_loop(self, seconds: float) -> None:
@@ -359,10 +370,26 @@ class EngineHost:
 
     # ============ 명령 ============
 
+    def _read_loop(self) -> None:
+        """명령 줄을 읽어 처리 스레드에 넘긴다. 입력이 끝나면 끝 표시를 세운다 (#825).
+
+        로그를 쓰지 않는다 — 다른 스레드가 로그 핸들러 잠금을 쥐고 갇혀도 EOF를 읽어 끝을 알린다.
+        예전에는 명령을 처리하는 스레드가 읽기까지 해서, 처리 중의 로그가 막히면 EOF를 읽지 못했다.
+        """
+        try:
+            while True:
+                line = self._read_command()
+                self._inbox.put(line)
+                if line is None:
+                    return
+        finally:
+            self._ending.set()
+            self._inbox.put(None)  # 읽기 함수가 예외를 내도 처리 스레드가 끝을 받는다
+
     def _command_loop(self) -> None:
-        """명령 줄을 읽어 처리한다. 끝이면 도는 일을 모두 중지하고, 다 끝난 뒤 쓰기를 끝낸다."""
+        """넘겨받은 명령을 처리한다. 끝이면 도는 일을 모두 중지하고, 다 끝난 뒤 쓰기를 끝낸다."""
         while True:
-            line = self._read_command()
+            line = self._inbox.get()
             if line is None:
                 break
             try:
@@ -371,6 +398,7 @@ class EngineHost:
                 logger.exception("명령 줄을 읽지 못했다 — 버린다")
                 continue
             if isinstance(command, ShutdownCommand):
+                self._ending.set()
                 break
             try:
                 self._dispatch(command)

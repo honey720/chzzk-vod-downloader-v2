@@ -10,13 +10,14 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from app.download import engine_process
+from app.download import child_transport, engine_process
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import EngineClient
 from app.system import platform_adapter, settings
@@ -468,25 +469,111 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     assert report["engine_exit"] == 0
 
 
-def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> None:
-    """명령을 읽지 않는 자식에 보내던 쓰기가 막혀 있어도 close는 한도 뒤 자식을 끝내고 돌아와야 한다.
+def test_engine_check_kill_leaves_no_engine_process() -> None:
+    """CVDv2.py --engine-check --end=kill은 ■과 같은 kill 뒤 남은 엔진 쪽 프로세스가 없어야 한다(#825).
 
-    표준 입력을 읽지 않고 자는 자식을 launch → 다른 스레드에서 4MB 명령 줄 send(파이프가 차서 막힘)
-    → close(timeout=1)
-    -> close가 10초 안에 돌아옴 · 자식이 끝남 · 막혔던 send도 돌아옴
+    CVDv2.py --engine-check --end=kill 실행(표준 입력 비움)
+    -> 종료 코드 0 · ok 참 · end "kill" · kill_returned 참 · left_after_wait 빔
+    """
+    result = subprocess.run(
+        [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check", "--end=kill"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT * 4,
+        cwd=ROOT_DIR,
+    )
+
+    [line] = result.stdout.decode("utf-8").splitlines()
+    report = json.loads(line)
+    assert report["end"] == "kill"
+    assert report["kill_returned"] is True
+    assert report["left_after_wait"] == []
+    assert report["ok"] is True
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps 경로")
+def test_engine_check_kill_fails_when_the_process_listing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """kill 점검은 ps가 0이 아닌 종료 코드로 끝나면 남은 것 없음으로 치지 않고 실패여야 한다(#825).
+
+    ps 대역(종료 코드 1 · 빈 출력) · kill이 끝을 확인한 전송 대역 → _check_kill
+    -> 반환 False · result["error"]에 "ps" · left_after_wait 없음
+    """
+
+    def failing_ps(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["ps"], returncode=1, stdout="", stderr="")
+
+    class Process:
+        pid = 101
+
+        def poll(self) -> int:
+            return -15
+
+    class Transport:
+        process = Process()
+        ready = types.SimpleNamespace(pid=102)
+
+        def kill(self) -> bool:
+            return True
+
+    monkeypatch.setattr(child_transport.subprocess, "run", failing_ps)
+    result: dict[str, object] = {}
+
+    ok = child_transport._check_kill(Transport(), "/no-such-engine-check-dir", result)
+
+    assert ok is False
+    assert "ps" in str(result["error"])
+    assert "left_after_wait" not in result
+
+
+def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
+    """명령을 읽지 않는 자식에 파이프를 채우는 명령 줄을 보내도 send는 바로 돌아와야 한다(#825).
+
+    표준 입력을 읽지 않고 자는 자식을 launch → 다른 스레드에서 4MB 명령 줄 send 2번
+    -> 두 send가 1초 안에 돌아옴
     """
     transport = ChildProcessTransport.launch(
         str(tmp_path), command=[sys.executable, "-c", "import time; time.sleep(120)"]
     )
-    sender = threading.Thread(target=transport.send, args=("x" * (4 * 1024 * 1024),), daemon=True)
-    sender.start()
-    time.sleep(0.5)  # 쓰기가 파이프를 채우고 막힐 틈
+    line = "x" * (4 * 1024 * 1024)  # 파이프 버퍼(수십 KB ~ 1MB)보다 크다
+    sender = threading.Thread(
+        target=lambda: (transport.send(line), transport.send(line)), daemon=True
+    )
     try:
-        assert sender.is_alive()  # 대조군: 쓰기가 실제로 막혔다
+        sender.start()
+        sender.join(1.0)
+        assert not sender.is_alive()
+    finally:
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> None:
+    """명령을 읽지 않는 자식에 보내던 쓰기가 막혀 있어도 close는 한도 뒤 자식을 끝내고 돌아와야 한다.
+
+    표준 입력을 읽지 않고 자는 자식을 launch → 4MB 명령 줄 send(쓰기 스레드가 파이프가 차서 막힘)
+    → close(timeout=1)
+    -> close가 10초 안에 돌아옴 · 자식이 끝남 · 막혔던 쓰기 스레드도 끝남
+    """
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", "import time; time.sleep(120)"]
+    )
+    transport.send("x" * (4 * 1024 * 1024))
+    try:
+        # 대조군: 쓰기 스레드가 hello와 4MB 줄을 큐에서 꺼냈다(4MB는 어느 OS의 파이프 버퍼보다 크다)
+        # · 그 쓰기에서 돌아오지 않았다 — 쓰기가 실제로 막혔다
+        deadline = time.monotonic() + WAIT
+        while not transport._outbox.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert transport._outbox.empty()
+        transport._writer.join(0.5)
+        assert transport._writer.is_alive()
         _call_with_timeout(lambda: transport.close(timeout=1.0), GONE_WAIT)
         assert _gone_within(transport.process.pid, GONE_WAIT)
-        sender.join(GONE_WAIT)
-        assert not sender.is_alive()
+        transport._writer.join(GONE_WAIT)
+        assert not transport._writer.is_alive()
     finally:
         _force_end(transport.process.pid)
         transport.process.wait()
@@ -497,7 +584,7 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 # job: 서비스가 제출을 받을 때 잠금을 쥐고, 그 시도는 끝내지 않는다 — 호스트의 남은 시도 경고가 막힌다
 _LOCKED_LOG_ENGINE = r"""
 import logging, os, sys, threading, time
-from app.download import engine_process
+from app.download import child_transport, engine_process
 from core.services import engine_host
 
 engine_process.SHUTDOWN_GRACE_SECONDS = 0.5
@@ -596,3 +683,96 @@ def test_engine_ends_while_a_worker_holds_the_log_handler_lock(tmp_path: Path, m
     finally:
         _force_end(transport.process.pid)
         transport.process.wait()
+
+
+def _live_submit(client: EngineClient, tmp_path: Path) -> object:
+    """지원하지 않는 live 컨텐츠를 제출한다 — 엔진이 떠서 바로 실패로 끝낸다."""
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path=str(tmp_path / "out.mp4"),
+        download_path=str(tmp_path),
+    )
+    data = DownloadData.from_content(content)
+    data.model.start()
+    return client.submit(content, data=data, log_info={"app_version": "engine-death-test"})
+
+
+def test_killed_engine_process_is_relaunched_every_time(tmp_path: Path) -> None:
+    """실제 엔진 프로세스가 죽을 때마다 다음 제출이 새 엔진을 띄워야 한다.
+
+    엔진 대리 + 실제 엔진 프로세스 → (제출(바로 실패) → 그 엔진 kill) 3번
+    -> 죽음 콜백 3번 · 세 엔진의 pid가 모두 다름
+    """
+    data_dir = tmp_path / "engine-data"
+    client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir)))
+    died: list[int] = []
+    told = threading.Event()
+
+    def on_died() -> None:
+        died.append(1)
+        told.set()
+
+    client.watch(on_died, lambda responsive: None)
+    pids: list[int] = []
+    processes: list = []  # 띄운 엔진 프로세스 — 중간 단언이 실패해도 끝에 정리한다
+    try:
+        for _ in range(3):
+            job = _live_submit(client, tmp_path)
+            processes.append(client._transport.process)
+            assert job.wait(WAIT), "ended가 오지 않았다"
+            process = processes[-1]
+            pids.append(process.pid)
+            told.clear()
+            process.kill()
+            process.wait(WAIT)
+            assert told.wait(WAIT), "죽음 콜백이 오지 않았다"
+
+        assert len(died) == 3
+        assert len(set(pids)) == 3
+    finally:
+        _end_all(processes)
+
+
+def test_shutdown_ends_the_engine_process(tmp_path: Path) -> None:
+    """앱을 닫을 때 shutdown을 부르면 실제 엔진 프로세스가 0으로 끝나야 한다.
+
+    엔진 대리 + 실제 엔진 프로세스 → 제출(바로 실패) → shutdown
+    -> shutdown이 돌아온 뒤 엔진 종료 코드 0
+    """
+    client = EngineClient(partial(ChildProcessTransport.launch, str(tmp_path / "engine-data")))
+    job = _live_submit(client, tmp_path)
+    process = client._transport.process
+    try:
+        assert job.wait(WAIT), "ended가 오지 않았다"
+
+        _call_with_timeout(client.shutdown, WAIT)
+
+        assert process.wait(WAIT) == 0
+    finally:
+        _end_all([process])
+
+
+def test_notice_eof_releases_the_pipes_and_the_writer_thread(tmp_path: Path) -> None:
+    """엔진의 통지 EOF를 읽으면 통지 파이프를 닫고 쓰기 스레드가 끝나야 한다(#825).
+
+    바로 끝나는 자식을 launch → receive
+    -> receive가 None · 통지 파이프 닫힘 · 쓰기 스레드 끝남
+    """
+    transport = ChildProcessTransport.launch(str(tmp_path), command=[sys.executable, "-c", "pass"])
+    try:
+        assert transport.receive() is None
+
+        transport._writer.join(GONE_WAIT)
+        assert transport._notices.closed
+        assert not transport._writer.is_alive()
+    finally:
+        _end_all([transport.process])
+
+
+def _end_all(processes: list) -> None:
+    """테스트가 띄운 엔진 프로세스 가운데 아직 도는 것을 끝내고 회수한다."""
+    for process in processes:
+        if process.poll() is None:
+            _force_end(process.pid)
+        process.wait(GONE_WAIT)
