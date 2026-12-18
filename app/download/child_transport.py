@@ -268,6 +268,7 @@ class ChildProcessTransport:
         logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate했다: pid %d", grace, process.pid)
         try:
             process.wait(KILL_WAIT_SECONDS)
+            self._end_group_rest()
             return True
         except subprocess.TimeoutExpired:
             pass
@@ -279,6 +280,20 @@ class ChildProcessTransport:
         except subprocess.TimeoutExpired:
             logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
             return False
+
+    def _end_group_rest(self) -> None:
+        """terminate로 엔진이 끝난 뒤 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832).
+
+        ``wait``는 엔진 프로세스 하나의 끝만 확인한다. 엔진이 띄운 프로세스가 SIGTERM을 무시하면
+        엔진만 끝나고 그 프로세스는 남는다 — 끝난 엔진의 일을 이어 받을 쪽이 없으니 바로 SIGKILL한다.
+        기다리지 않는다(끝내기 한도는 그대로). 남은 것이 없으면 넘어간다.
+        """
+        if not self.own_group:
+            return
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # 그룹에 남은 프로세스가 없다
 
     def _signal(self, *, kill: bool) -> None:
         """엔진에 terminate(False) · kill(True)을 보낸다 — 자기 그룹이면 그룹 전체에 (#832).

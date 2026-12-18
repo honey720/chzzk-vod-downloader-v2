@@ -584,15 +584,27 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 
 
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
-# ffmpeg의 자리. 인자: pid를 적을 파일 · "running" | "stopped"(자식을 SIGSTOP — 일시정지한 ffmpeg)
+# ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
+# "ignores-term"(SIGTERM 무시). 자식은 신호 처리를 세운 뒤 자기 pid를 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
-grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-if sys.argv[2] == "stopped":
+pid_file, state = sys.argv[1], sys.argv[2]
+grandchild_code = (
+    "import os, signal, sys, time\n"
+    "if sys.argv[2] == 'ignores-term':\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid()))\n"
+    "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+    "time.sleep(120)\n"
+)
+grandchild = subprocess.Popen(
+    [sys.executable, "-c", grandchild_code, pid_file + ".child", state]
+)
+while not os.path.exists(pid_file + ".child"):
+    time.sleep(0.01)
+if state == "stopped":
     os.kill(grandchild.pid, signal.SIGSTOP)
-with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as f:
-    f.write(str(grandchild.pid))
-os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+os.replace(pid_file + ".child", pid_file)
 time.sleep(120)
 """
 
@@ -609,7 +621,8 @@ def _launch_spawning_engine(
     while not pid_file.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     if not pid_file.exists():
-        _force_end(transport.process.pid)
+        # 자식 pid를 모른다 — 엔진의 그룹째 끝내 자식도 남기지 않는다
+        os.killpg(transport.process.pid, 9)
         transport.process.wait()
         pytest.fail("엔진 대역이 자식의 pid를 적지 않았다")
     return transport, int(pid_file.read_text(encoding="utf-8"))
@@ -655,6 +668,27 @@ def test_kill_ends_a_stopped_child_the_engine_spawned(tmp_path: Path) -> None:
             ["ps", "-o", "stat=", "-p", str(grandchild)], capture_output=True, text=True
         ).stdout.strip()
         assert state.startswith("T")
+
+        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 신호")
+def test_kill_ends_a_child_that_ignores_sigterm(tmp_path: Path) -> None:
+    """macOS · Linux에서 엔진이 띄운 자식이 SIGTERM을 무시해도 kill 뒤 한도 안에 끝나야 한다(#832).
+
+    SIGTERM을 무시하는 자식 하나(120초 잠)를 띄우고 명령 파이프를 읽지 않는 엔진 대역을 launch
+    → kill()(엔진은 SIGTERM으로 끝남)
+    -> kill이 엔진의 끝을 확인 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, "ignores-term")
+    try:
+        assert _alive(grandchild)  # 대조군: 끝내기 전에는 자식이 돈다
 
         assert _call_with_timeout(transport.kill, GONE_WAIT) is True
 
