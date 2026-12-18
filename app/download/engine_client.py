@@ -523,7 +523,9 @@ class EngineClient:
         while True:
             line = transport.receive()
             if line is None:
-                self._transport_ended(transport)
+                # 같은 프로세스 전송은 끝이 없다 — 지금까지처럼 조용히 끝난다(전송 · 시도 그대로)
+                if _heartbeats(transport):
+                    self._transport_ended(transport)
                 return
             with self._lock:
                 if self._transport is transport:
