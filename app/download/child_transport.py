@@ -113,6 +113,9 @@ class ChildProcessTransport:
         # 엔진이 자기 프로세스 그룹의 맨 앞이다(그룹 id = pid) — 강제로 끝낼 때 그룹에 신호를 보낸다.
         # ``launch``가 macOS · Linux에서 세운다 (#832)
         self.own_group = False
+        # 끝내기(close · kill)를 한 번에 하나만 — ■과 앱 닫기가 같은 엔진을 함께 끝내도 엔진 회수와
+        # 그룹 신호의 차례가 섞이지 않게 (#832)
+        self._end_lock = threading.Lock()
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
@@ -248,22 +251,40 @@ class ChildProcessTransport:
         self._outbox.put(None)
         if self.process is None:
             return True
-        return self._end_process(0.0)
+        return self._end_process(0.0, forced=True)
 
-    def _end_process(self, grace: float) -> bool:
+    def _end_process(self, grace: float, *, forced: bool = False) -> bool:
         """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.
 
         끝내기 신호를 보낸 뒤에 로그를 쓴다 — 로그 핸들러 잠금이 신호를 늦추지 않게.
 
+        그룹에 남은 프로세스는 이 호출이 엔진을 회수한 바로 뒤에만 kill한다(``_end_group_rest``).
+        이미 회수된 엔진이면 신호를 보내지 않는다 — 그룹이 비었으면 그 번호가 다른 프로세스 그룹에
+        다시 쓰였을 수 있다(``Popen.send_signal``이 회수한 pid에 보내지 않는 것과 같다) (#832).
+
+        Args:
+            forced: ■의 ``kill``이다 — 엔진이 ``grace`` 안에(이미) 끝났어도 그룹에 남은 프로세스를
+                kill한다. 정상 끝내기(``close``)는 엔진이 한도 안에 끝나면 신호를 보내지 않는다
+
         Returns:
             엔진 프로세스가 끝난 것을 확인했는지
         """
+        with self._end_lock:
+            process = self.process
+            if process.returncode is not None:
+                return True
+            try:
+                process.wait(grace)
+                if forced:
+                    self._end_group_rest()
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+            return self._force_end(grace)
+
+    def _force_end(self, grace: float) -> bool:
+        """``grace`` 안에 끝나지 않은 엔진을 terminate하고, 또 안 끝나면 kill한다. 끝내기 잠금 안에서 부른다."""
         process = self.process
-        try:
-            process.wait(grace)
-            return True
-        except subprocess.TimeoutExpired:
-            pass
         self._signal(kill=False)
         logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate했다: pid %d", grace, process.pid)
         try:
@@ -282,19 +303,15 @@ class ChildProcessTransport:
             return False
 
     def _end_group_rest(self) -> None:
-        """terminate로 엔진이 끝난 뒤 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832).
+        """엔진을 회수한 바로 뒤 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832).
 
         ``wait``는 엔진 프로세스 하나의 끝만 확인한다. 엔진이 띄운 프로세스가 SIGTERM을 무시하면
         엔진만 끝나고 그 프로세스는 남는다. 일시정지로 SIGSTOP된 ffmpeg도 SIGTERM을 처리하지 못해 남는다
         (SIGKILL은 멈춘 프로세스에도 듣는다). 끝난 엔진의 일을 이어 받을 쪽이 없으니 바로 SIGKILL한다.
         기다리지 않는다(끝내기 한도는 그대로). 남은 것이 없으면 넘어간다.
         """
-        if not self.own_group:
-            return
-        try:
-            os.killpg(self.process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass  # 그룹에 남은 프로세스가 없다
+        if self.own_group:
+            _signal_group(self.process.pid, signal.SIGKILL)
 
     def _signal(self, *, kill: bool) -> None:
         """엔진에 terminate(False) · kill(True)을 보낸다 — 자기 그룹이면 그룹 전체에 (#832).
@@ -313,10 +330,7 @@ class ChildProcessTransport:
             else:
                 process.terminate()
             return
-        try:
-            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
-        except ProcessLookupError:
-            pass  # 그룹에 남은 프로세스가 없다 — 이미 다 끝났다
+        _signal_group(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
 
     def _write_loop(self) -> None:
         """쓰기 큐의 명령 줄을 차례로 쓴다. 끝 표시(None)나 쓰기 실패면 파이프를 닫고 끝난다."""
@@ -359,6 +373,19 @@ class ChildProcessTransport:
         self.ready = notice
         logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)
         return True
+
+
+def _signal_group(group: int, sig: int) -> None:
+    """프로세스 그룹에 신호를 보낸다. 보낼 프로세스가 없으면 넘어간다 (#832).
+
+    그룹이 비었으면 ``ProcessLookupError``다. macOS는 좀비만 남은 그룹에 ``PermissionError``를 낼 수
+    있다(확인하지 않음 — 리뷰 지적). 우리가 띄운 그룹이라 그 밖의 까닭으로 권한이 없을 일이 없으므로
+    둘 다 「보낼 프로세스 없음」으로 본다.
+    """
+    try:
+        os.killpg(group, sig)
+    except (ProcessLookupError, PermissionError) as e:
+        logger.debug("엔진 그룹 %d에 신호 %d를 보내지 않았다: %s", group, sig, e)
 
 
 ENGINE_CHECK_FLAG = (

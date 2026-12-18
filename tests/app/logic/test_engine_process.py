@@ -585,10 +585,11 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
 # ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
-# "ignores-term"(SIGTERM 무시). 자식은 신호 처리를 세운 뒤 자기 pid를 「파일.child」에 적는다
+# "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남). 자식은 신호
+# 처리를 세운 뒤 자기 pid를 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
-pid_file, state = sys.argv[1], sys.argv[2]
+pid_file, state, engine = sys.argv[1], sys.argv[2], sys.argv[3]
 grandchild_code = (
     "import os, signal, sys, time\n"
     "if sys.argv[2] == 'ignores-term':\n"
@@ -605,17 +606,20 @@ while not os.path.exists(pid_file + ".child"):
 if state == "stopped":
     os.kill(grandchild.pid, signal.SIGSTOP)
 os.replace(pid_file + ".child", pid_file)
+if engine == "exits":
+    os._exit(0)
 time.sleep(120)
 """
 
 
 def _launch_spawning_engine(
-    tmp_path: Path, state: str = "running"
+    tmp_path: Path, state: str = "running", engine: str = "stays"
 ) -> tuple[ChildProcessTransport, int]:
     """자식 하나를 띄운 엔진 대역을 launch하고 전송과 그 자식의 pid를 돌려준다."""
     pid_file = tmp_path / "grandchild.pid"
     transport = ChildProcessTransport.launch(
-        str(tmp_path), command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state]
+        str(tmp_path),
+        command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state, engine],
     )
     deadline = time.monotonic() + WAIT
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -699,6 +703,96 @@ def test_kill_ends_a_child_that_ignores_sigterm(tmp_path: Path) -> None:
     finally:
         _force_end(grandchild)
         _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+def _wait_zombie(pid: int) -> None:
+    """회수하지 않은 자식이 끝나 좀비(Z)가 되기를 기다린다 — 회수하지 않고 ps로 본다."""
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.strip()
+        if state.startswith("Z"):
+            return
+        time.sleep(0.05)
+    pytest.fail(f"엔진 대역 {pid}가 끝나지 않았다")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_kill_ends_the_child_of_an_engine_that_already_ended(tmp_path: Path) -> None:
+    """macOS · Linux에서 엔진이 kill 전에 스스로 끝나 있어도 kill 뒤 엔진이 띄운 자식이 끝나야 한다(#832).
+
+    자식 하나(120초 잠)를 띄우고 스스로 끝나는 엔진 대역을 launch → 엔진이 좀비가 됨(회수 안 함)
+    → kill()
+    -> kill이 True · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits")
+    try:
+        _wait_zombie(transport.process.pid)
+        assert _alive(grandchild)  # 대조군: 엔진이 끝난 뒤에도 자식이 돈다
+
+        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_kill_sends_no_group_signal_once_the_engine_was_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kill 전에 엔진 프로세스가 이미 회수됐으면 kill은 그룹에 신호를 보내지 않아야 한다(#832).
+
+    자식 하나를 띄우고 스스로 끝나는 엔진 대역을 launch → 엔진을 회수(wait) → os.killpg 기록 대역
+    → kill()
+    -> kill이 True · os.killpg 호출 0번
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits")
+    signals: list[tuple[int, int]] = []
+    try:
+        transport.process.wait(WAIT)
+        monkeypatch.setattr(
+            child_transport.os, "killpg", lambda group, sig: signals.append((group, sig))
+        )
+
+        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert signals == []
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_kill_returns_when_the_group_signal_is_not_permitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """그룹 신호가 PermissionError로 끝나도 kill은 예외 없이 엔진의 끝을 돌려줘야 한다(#832).
+
+    자식 하나를 띄우고 스스로 끝나는 엔진 대역을 launch → 엔진이 좀비가 됨 → os.killpg가
+    PermissionError를 내는 대역 → kill()
+    -> kill이 True(예외 없음) · os.killpg가 불림
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits")
+    calls: list[int] = []
+
+    def refuse(group: int, sig: int) -> None:
+        calls.append(sig)
+        raise PermissionError(1, "Operation not permitted")
+
+    try:
+        _wait_zombie(transport.process.pid)
+        monkeypatch.setattr(child_transport.os, "killpg", refuse)
+
+        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert calls  # 대조군: 그룹 신호를 실제로 보내려 했다
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
         transport.process.wait()
 
 
