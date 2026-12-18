@@ -473,7 +473,8 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
     """CVDv2.py --engine-check --end=kill은 ■과 같은 kill 뒤 남은 엔진 쪽 프로세스가 없어야 한다(#825).
 
     CVDv2.py --engine-check --end=kill 실행(표준 입력 비움)
-    -> 종료 코드 0 · ok 참 · end "kill" · kill_returned 참 · left_after_wait 빔
+    -> 종료 코드 0 · ok 참 · end "kill" · kill_returned 참 · left_after_wait 빔 · macOS · Linux에서
+    groups의 값이 모두 engine_pid
     """
     result = subprocess.run(
         [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check", "--end=kill"],
@@ -488,6 +489,9 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
     assert report["end"] == "kill"
     assert report["kill_returned"] is True
     assert report["left_after_wait"] == []
+    if sys.platform != "win32":
+        assert report["groups"]
+        assert set(report["groups"].values()) == {report["engine_pid"]}
     assert report["ok"] is True
     assert result.returncode == 0, result.stderr
 
@@ -580,10 +584,12 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 
 
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
-# ffmpeg의 자리. 인자: pid를 적을 파일
+# ffmpeg의 자리. 인자: pid를 적을 파일 · "running" | "stopped"(자식을 SIGSTOP — 일시정지한 ffmpeg)
 _SPAWNING_ENGINE = r"""
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
 grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+if sys.argv[2] == "stopped":
+    os.kill(grandchild.pid, signal.SIGSTOP)
 with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as f:
     f.write(str(grandchild.pid))
 os.replace(sys.argv[1] + ".tmp", sys.argv[1])
@@ -591,11 +597,13 @@ time.sleep(120)
 """
 
 
-def _launch_spawning_engine(tmp_path: Path) -> tuple[ChildProcessTransport, int]:
+def _launch_spawning_engine(
+    tmp_path: Path, state: str = "running"
+) -> tuple[ChildProcessTransport, int]:
     """자식 하나를 띄운 엔진 대역을 launch하고 전송과 그 자식의 pid를 돌려준다."""
     pid_file = tmp_path / "grandchild.pid"
     transport = ChildProcessTransport.launch(
-        str(tmp_path), command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file)]
+        str(tmp_path), command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state]
     )
     deadline = time.monotonic() + WAIT
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -625,6 +633,30 @@ def test_forced_end_leaves_no_child_the_engine_spawned(tmp_path: Path, end: str)
         else:
             _call_with_timeout(lambda: transport.close(timeout=0.5), GONE_WAIT)
             assert transport.process.poll() is not None
+
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGSTOP은 POSIX에만 있다")
+def test_kill_ends_a_stopped_child_the_engine_spawned(tmp_path: Path) -> None:
+    """macOS · Linux에서 엔진이 띄운 자식이 SIGSTOP으로 멈춰 있어도 kill 뒤 한도 안에 끝나야 한다(#832).
+
+    자식 하나(120초 잠)를 띄워 SIGSTOP하고 명령 파이프를 읽지 않는 엔진 대역을 launch → kill()
+    -> kill이 엔진의 끝을 확인 · 멈춰 있던 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, "stopped")
+    try:
+        # 대조군: 자식이 멈춘 상태(T)다
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(grandchild)], capture_output=True, text=True
+        ).stdout.strip()
+        assert state.startswith("T")
+
+        assert _call_with_timeout(transport.kill, GONE_WAIT) is True
 
         assert _gone_within(grandchild, GONE_WAIT)
     finally:

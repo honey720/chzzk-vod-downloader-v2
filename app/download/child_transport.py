@@ -11,6 +11,10 @@
   파이프가 차서 엔진이 멈춘다(설계 11.1 #16)
 - 엔진은 앱과 함께 끝난다: Windows는 앱의 잡 객체에 넣고(``end_with_parent`` — ffmpeg와 같은 잡),
   어느 OS든 앱이 끝나면 명령 파이프가 닫혀 엔진이 EOF를 받고 끝난다
+- macOS · Linux는 엔진을 새 세션 · 프로세스 그룹으로 띄우고(``start_new_session``), 강제로 끝낼
+  때(terminate · kill) 그 그룹 전체에 신호를 보낸다(``os.killpg``) — 엔진이 띄운 ffmpeg와 Linux
+  onefile 부트스트랩 아래의 실제 엔진도 함께 끝난다 (#832). 새 세션이라 터미널의 Ctrl+C(SIGINT)는
+  엔진에 닿지 않는다 — 엔진은 앱이 끝날 때 명령 파이프 EOF로 끝난다
 - JSON으로 보낼 수 없는 옆 넘기기(``handover``)는 없다
 - 명령은 쓰기 스레드가 쓴다(``send``는 큐에 넣고 바로 돌아온다). 엔진이 명령을 읽지 않아 파이프가
   차도 부른 스레드(메인)가 막히지 않는다 (#825)
@@ -23,6 +27,7 @@ import io
 import logging
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -105,6 +110,9 @@ class ChildProcessTransport:
             process: 띄운 엔진 프로세스. 테스트의 파이프면 None
         """
         self.process = process
+        # 엔진이 자기 프로세스 그룹의 맨 앞이다(그룹 id = pid) — 강제로 끝낼 때 그룹에 신호를 보낸다.
+        # ``launch``가 macOS · Linux에서 세운다 (#832)
+        self.own_group = False
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
@@ -147,7 +155,8 @@ class ChildProcessTransport:
         logs_dir = os.path.join(data_dir, "logs")
         os.makedirs(logs_dir, exist_ok=True)
         argv = list(command) if command is not None else engine_command(data_dir)
-        flags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        windows = sys.platform == "win32"
+        flags = _CREATE_NO_WINDOW if windows else 0
         with open(os.path.join(logs_dir, ENGINE_STDERR_NAME), "wb") as stderr_file:
             process = subprocess.Popen(
                 argv,
@@ -155,6 +164,9 @@ class ChildProcessTransport:
                 stdout=subprocess.PIPE,
                 stderr=stderr_file,
                 creationflags=flags,
+                # macOS · Linux: 새 세션 = 엔진 pid를 id로 하는 새 프로세스 그룹. 엔진이 띄운 ffmpeg도
+                # 이 그룹에 든다 — 강제로 끝낼 때 그룹째 끝낸다 (#832)
+                start_new_session=not windows,
             )
         joined = end_with_parent(process)
         logger.info(
@@ -162,7 +174,9 @@ class ChildProcessTransport:
             process.pid,
             "걸림" if joined else "안 걸림(명령 파이프 EOF로 끝남)",
         )
-        return cls(process.stdin, process.stdout, process)
+        transport = cls(process.stdin, process.stdout, process)
+        transport.own_group = not windows
+        return transport
 
     def send(self, line: str) -> None:
         """명령 줄 하나를 쓰기 큐에 넣는다 — 기다리지 않는다 (#825).
@@ -250,14 +264,14 @@ class ChildProcessTransport:
             return True
         except subprocess.TimeoutExpired:
             pass
-        process.terminate()
+        self._signal(kill=False)
         logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate했다: pid %d", grace, process.pid)
         try:
             process.wait(KILL_WAIT_SECONDS)
             return True
         except subprocess.TimeoutExpired:
             pass
-        process.kill()
+        self._signal(kill=True)
         logger.warning("엔진이 terminate 뒤에도 끝나지 않아 kill했다: pid %d", process.pid)
         try:
             process.wait(KILL_WAIT_SECONDS)
@@ -265,6 +279,31 @@ class ChildProcessTransport:
         except subprocess.TimeoutExpired:
             logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
             return False
+
+    def _signal(self, *, kill: bool) -> None:
+        """엔진에 terminate(False) · kill(True)을 보낸다 — 자기 그룹이면 그룹 전체에 (#832).
+
+        macOS · Linux에서 엔진 프로세스 하나에만 보내면 엔진이 띄운 ffmpeg(Linux onefile이면 부트스트랩
+        아래의 실제 엔진까지)가 신호를 받지 않고 남는다. 그래서 ``launch``가 띄운 엔진은 그룹에
+        SIGTERM · SIGKILL을 보낸다. SIGTERM 뒤에는 SIGCONT도 보낸다 — 일시정지로 SIGSTOP된 ffmpeg는
+        다시 돌아야 SIGTERM을 받고 끝난다. 그룹이 이미 비었으면 넘어간다. Windows와 그룹이 없는
+        엔진(테스트가 넘긴 프로세스)은 지금처럼 ``Popen.terminate`` · ``Popen.kill``이다.
+        """
+        process = self.process
+        if not self.own_group:
+            if kill:
+                process.kill()
+            else:
+                process.terminate()
+            return
+        try:
+            if kill:
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass  # 그룹에 남은 프로세스가 없다 — 이미 다 끝났다
 
     def _write_loop(self) -> None:
         """쓰기 큐의 명령 줄을 차례로 쓴다. 끝 표시(None)나 쓰기 실패면 파이프를 닫고 끝난다."""
@@ -341,7 +380,8 @@ def run_engine_check(argv: Sequence[str] = ()) -> int:
 
     Returns:
         종료 코드 — 정상 끝내기는 ``ready``를 받고 엔진이 0으로 끝났으면 0. kill은 ``ready``를 받고
-        kill이 끝을 확인했고 남은 엔진 쪽 프로세스가 없으면 0. 아니면 1
+        kill이 끝을 확인했고 남은 엔진 쪽 프로세스가 없고 macOS · Linux에서 엔진 쪽 프로세스가 모두
+        띄운 프로세스의 그룹에 들었으면 0(그룹은 결과 ``groups``). 아니면 1
     """
     import json
     import shutil
@@ -400,12 +440,18 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     끝난 것이고, 기다린 뒤에도 남은 것이 「kill 뒤 남은 프로세스」다. 남은 것은 적은 뒤 끝낸다.
 
     Returns:
-        ready를 받았고 kill이 끝을 확인했고 기다린 뒤 남은 엔진 쪽 프로세스가 없는지
+        ready를 받았고 kill이 끝을 확인했고 기다린 뒤 남은 엔진 쪽 프로세스가 없고, macOS · Linux에서는
+        엔진 쪽 프로세스가 모두 띄운 프로세스의 그룹에 들었는지
     """
     ready = transport.ready
     pids = [transport.process.pid]
     if ready is not None and ready.pid not in pids:
         pids.append(ready.pid)
+    # 끝내기 전 엔진 쪽 프로세스의 그룹 id — macOS · Linux에서는 모두 띄운 프로세스의 pid여야 그룹째
+    # 끝내기가 실제 엔진(Linux onefile 부트스트랩의 자식)까지 닿는다 (#832)
+    groups = _process_groups(pids)
+    result["groups"] = groups
+    in_group = all(group == transport.process.pid for group in groups.values())
     started = time.monotonic()
     ended = transport.kill()
     result["kill_returned"] = ended
@@ -425,7 +471,20 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     result["left_after_wait"] = left
     for row in left:
         _end_left(int(row["pid"]))
-    return ready is not None and ended and not left
+    return ready is not None and ended and not left and in_group
+
+
+def _process_groups(pids: Sequence[int]) -> dict[str, int | None]:
+    """pid마다 프로세스 그룹 id — 읽지 못하면 None. Windows는 그룹이 없어 빈 사전이다."""
+    if sys.platform == "win32":
+        return {}
+    groups: dict[str, int | None] = {}
+    for pid in pids:
+        try:
+            groups[str(pid)] = os.getpgid(pid)
+        except OSError:
+            groups[str(pid)] = None
+    return groups
 
 
 def _engine_processes(pids: Sequence[int], data_dir: str) -> list[dict[str, object]]:
