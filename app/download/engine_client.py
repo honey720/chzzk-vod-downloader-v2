@@ -359,6 +359,10 @@ class EngineClient:
         if data.content is not content:
             raise ValueError("data.content가 제출한 content와 같은 객체여야 한다")
         transport = self._ensure_started()
+        # moov 파일은 등록 전에 쓴다 — 등록 직후 엔진이 죽으면 끝 처리가 이 파일을 지울 수 있게 (#825)
+        moov_file = None
+        if transport is not None:
+            moov_file = write_moov_file(content.mp4_head or content.mp4_pending)
         with self._lock:
             self._attempt += 1
             key = (content.id, self._attempt)
@@ -374,6 +378,7 @@ class EngineClient:
                 on_accepted=on_accepted,
             )
             job.transport = transport
+            job.moov_file = moov_file
             # 띄운 직후 엔진이 죽어 끝 처리가 이 등록보다 먼저 끝났다 — 그 전송에 등록하면 이 시도를
             # 끝낼 곳이 없다. 끝 처리와 같은 잠금 안에서 본다 (#825)
             stopped = transport is not None and _held(self._gone, transport)
@@ -384,11 +389,11 @@ class EngineClient:
             return job
         if stopped:
             logger.warning("제출하기 전에 엔진이 끝났다 — 이 시도를 실패로 끝낸다: %s", key)
+            discard_moov_file(moov_file)
             self._fail_unlaunched(job, ENGINE_STOPPED_KEY)
             return job
         if transport.handover is not None:
             transport.handover.hand(key)
-        job.moov_file = write_moov_file(content.mp4_head or content.mp4_pending)
         transport.send(
             encode(
                 SubmitCommand(
@@ -434,8 +439,7 @@ class EngineClient:
             if transport.kill() is False:
                 logger.error("끝낸 엔진이 끝나지 않았다 — 그 시도를 끝나지 않은 것으로 둔다")
                 return
-            with self._lock:
-                self._retired = [t for t in self._retired if t is not transport]
+            self._forget_retired(transport)
             self._transport_ended(transport)
 
         threading.Thread(target=end, name="EngineClient-kill", daemon=True).start()
@@ -453,14 +457,25 @@ class EngineClient:
                 transport = None
             if transport is not None:
                 self._transport = None
-            retired, self._retired = self._retired, []
+            retired = list(self._retired)
             self._watch_generation += 1  # 감시 스레드를 끝낸다 — 다음 제출이 새로 띄운다
             self._watching = False
         if transport is not None:
             transport.send(encode(ShutdownCommand()))
             transport.close()
         for old in retired:
-            old.kill()
+            if old.kill() is False:
+                logger.error(
+                    "앱을 닫는데 끝낸 엔진이 끝나지 않았다 — 그 시도를 끝나지 않은 것으로 둔다"
+                )
+                continue
+            self._forget_retired(old)
+            self._transport_ended(old)
+
+    def _forget_retired(self, transport: EngineTransport) -> None:
+        """끝난 것을 확인한 엔진을 앱이 끝내는 중인 목록에서 뺀다 — 그 뒤 끝 처리가 그 시도를 끝낸다."""
+        with self._lock:
+            self._retired = [held for held in self._retired if held is not transport]
 
     # ============ 전송 ============
 
@@ -621,12 +636,18 @@ class EngineClient:
     def _transport_ended(self, transport: EngineTransport) -> None:
         """전송이 끝났다(EOF · 프로세스 끝) — 그 전송의 남은 시도를 끝낸다. 한 번만 처리한다.
 
-        앱이 끝낸 전송(``closing``)이면 시도들의 ended만 세운다. 아니면 엔진의 죽음이다: 죽음을
+        ``abandon``으로 끝내는 중인 전송(``_retired``)이면 아무것도 하지 않는다 — 엔진이 끝난 것을
+        확인한 쪽이 목록에서 뺀 뒤 다시 부른다. 앱이 끝낸 전송(``closing``)이면 시도들의 ended만
+        세운다. 아니면 엔진의 죽음이다: 죽음을
         세고 알린 뒤, 시도들을 ``Engine stopped`` 실패로 끝낸다. 지금 전송이면 버린다 — 다음
         제출이 새로 띄운다. 몇 번째 죽음이든 같다(#825, 오너 12-18).
         """
         with self._lock:
             if _held(self._gone, transport):
+                return
+            if any(retired is transport for retired in self._retired):
+                # 앱이 끝내는 중인 엔진의 EOF — 엔진이 끝난 것을 확인한 쪽(끝내기 스레드 · shutdown)이
+                # 목록에서 뺀 뒤 다시 부른다. 그 전에는 시도를 끝내지도 파일을 지우지도 않는다 (#825)
                 return
             self._gone = [ref for ref in self._gone if ref() is not None]
             self._gone.append(weakref.ref(transport))
