@@ -617,3 +617,64 @@ def test_engine_ends_while_a_worker_holds_the_log_handler_lock(tmp_path: Path, m
     finally:
         _force_end(transport.process.pid)
         transport.process.wait()
+
+
+def _live_submit(client: EngineClient, tmp_path: Path) -> object:
+    """지원하지 않는 live 컨텐츠를 제출한다 — 엔진이 떠서 바로 실패로 끝낸다."""
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path=str(tmp_path / "out.mp4"),
+        download_path=str(tmp_path),
+    )
+    data = DownloadData.from_content(content)
+    data.model.start()
+    return client.submit(content, data=data, log_info={"app_version": "engine-death-test"})
+
+
+def test_killed_engine_process_is_relaunched_once_then_disabled(tmp_path: Path) -> None:
+    """실제 엔진 프로세스가 죽으면 다음 제출이 새 엔진을 띄우고 두 번째로 죽으면 더 띄우지 않아야 한다.
+
+    엔진 대리 + 실제 엔진 프로세스 → 제출(바로 실패) → 엔진 kill → 제출 → 새 엔진 kill
+    -> 죽음 콜백 [False, True] · 두 엔진의 pid가 다름 · available() 거짓
+    """
+    data_dir = tmp_path / "engine-data"
+    client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir)))
+    died: list[bool] = []
+    told = threading.Event()
+
+    def on_died(disabled: bool) -> None:
+        died.append(disabled)
+        told.set()
+
+    client.watch(on_died, lambda responsive: None)
+    pids: list[int] = []
+    for _ in range(2):
+        job = _live_submit(client, tmp_path)
+        assert job.wait(WAIT), "ended가 오지 않았다"
+        process = client._transport.process
+        pids.append(process.pid)
+        told.clear()
+        process.kill()
+        process.wait(WAIT)
+        assert told.wait(WAIT), "죽음 콜백이 오지 않았다"
+
+    assert died == [False, True]
+    assert pids[0] != pids[1]
+    assert not client.available()
+
+
+def test_shutdown_ends_the_engine_process(tmp_path: Path) -> None:
+    """앱을 닫을 때 shutdown을 부르면 실제 엔진 프로세스가 0으로 끝나야 한다.
+
+    엔진 대리 + 실제 엔진 프로세스 → 제출(바로 실패) → shutdown
+    -> shutdown이 돌아온 뒤 엔진 종료 코드 0
+    """
+    client = EngineClient(partial(ChildProcessTransport.launch, str(tmp_path / "engine-data")))
+    job = _live_submit(client, tmp_path)
+    assert job.wait(WAIT), "ended가 오지 않았다"
+    process = client._transport.process
+
+    _call_with_timeout(client.shutdown, WAIT)
+
+    assert process.wait(WAIT) == 0
