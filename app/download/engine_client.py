@@ -180,6 +180,8 @@ class EngineJob:
         self.kept_moov: str | None = None  # 실패 기록이 가리켜 카드가 드는 moov 파일의 경로
         # 완료 · 실패를 넘겼다 — 그 뒤 엔진이 끝나도 실패를 다시 넘기지 않는다 (#825)
         self.concluded = False
+        # 대리가 엔진의 끝으로 이 시도를 끝냈다 — 그 뒤 읽기 스레드에 남은 완료 · 실패 통지는 버린다
+        self.closed_out = False
         self.on_progress = on_progress
         self.on_merge_start = on_merge_start
         self.on_finished_counters = on_finished_counters
@@ -237,6 +239,27 @@ class EngineJob:
                 return False
             self._last_seq = seq
             return True
+
+    def _conclude(self, kept_moov: str | None = None) -> bool:
+        """완료 · 실패 통지를 넘기기 전에 부른다 — 넘길지 돌려준다 (#825).
+
+        대리의 끝 처리(``_close_out``)와 같은 잠금 안에서 결과를 적는다. 끝 처리가 먼저 끝났으면
+        False — 그 통지는 버린다(실패는 끝 처리가 넘겼다). 아니면 끝 처리가 이 결과를 보고 실패를
+        다시 넘기지 않고, 실패 기록이 가리키는 moov 파일을 지우지 않는다.
+        """
+        with self._lock:
+            if self.closed_out:
+                return False
+            self.concluded = True
+            if kept_moov is not None:
+                self.kept_moov = kept_moov
+            return True
+
+    def _close_out(self) -> bool:
+        """엔진의 끝으로 이 시도를 끝낸다고 적는다 — 이미 결과를 넘겼는지 돌려준다 (#825)."""
+        with self._lock:
+            self.closed_out = True
+            return self.concluded
 
     def _take_state(self, state: DownloadState) -> None:
         """``state`` 통지 — 보낸 명령의 답이 모두 왔으면 거울에 옮긴다. 명령 등록과 같은 잠금 안에서."""
@@ -617,6 +640,7 @@ class EngineClient:
             died = not _closing(transport)
             if died:
                 self._deaths += 1
+        concluded = {job.key: job._close_out() for job in jobs}
         for job in jobs:
             _discard_unkept_moov(job)
         if not died:
@@ -626,7 +650,7 @@ class EngineClient:
             return
         self._notify_died()
         for job in jobs:
-            if job.concluded:
+            if concluded[job.key]:
                 # 완료 · 실패를 이미 넘겼다 — ended만 오지 않았다. 그 결과를 그대로 둔다
                 job._ended.set()
                 continue
@@ -662,15 +686,17 @@ class EngineClient:
             if job.on_merge_start is not None:
                 job.on_merge_start()
         elif isinstance(notice, FinishedNotice):
+            if not job._conclude():
+                return
             job._elapsed = notice.elapsed
-            job.concluded = True
             if job.on_finished_counters is not None:
                 job.on_finished_counters(notice.counters)
         elif isinstance(notice, FailedNotice):
-            job.concluded = True
-            if notice.record is not None and notice.record.moov_file is not None:
-                job.kept_moov = notice.record.moov_file.path
-            _deliver_failure(job, notice.key, notice.counters, notice.record)
+            record = notice.record
+            kept = record.moov_file.path if record is not None and record.moov_file else None
+            if not job._conclude(kept):
+                return
+            _deliver_failure(job, notice.key, notice.counters, record)
         elif isinstance(notice, EndedNotice):
             with self._lock:
                 self._jobs.pop(key, None)
