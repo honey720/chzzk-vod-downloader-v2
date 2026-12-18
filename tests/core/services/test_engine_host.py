@@ -35,6 +35,9 @@ from core.services.engine_host import EngineHost, InProcessHandover
 
 JOB = "job-1"
 WAIT = 5.0  # 통지를 기다리는 한도(초)
+STUCK_SECONDS = (
+    30.0  # 멈춘 로그 핸들러가 스스로 풀리는 한도(초) — WAIT보다 길어야 기다림 안에 안 풀린다
+)
 
 
 class _Handle:
@@ -521,7 +524,7 @@ class _StuckHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         self.entered.set()
-        self.release.wait(WAIT)
+        self.release.wait(STUCK_SECONDS)
 
 
 def test_host_enters_ending_on_eof_while_command_logging_is_stuck() -> None:
