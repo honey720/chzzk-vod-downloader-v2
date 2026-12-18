@@ -750,3 +750,130 @@ def test_engine_death_right_after_registration_removes_the_moov_file(
     assert job.wait(WAIT)
     assert events.wait_for(2) == [("died",), ("failed", ENGINE_STOPPED_KEY)]
     assert not Path(written[0].path).exists()
+
+
+class _HeldKill(_ChildTransport):
+    """kill이 ``release``가 세워질 때까지 돌아오지 않는 대역 — 끝내기가 오래 걸리는 엔진."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()  # 세우면 kill이 엔진의 끝을 확인하고 돌아온다
+
+    def kill(self) -> bool:
+        self.closing = True
+        self.killed.set()
+        self.release.wait()
+        self.lines.put(None)
+        return True
+
+
+def _submit_within(client: EngineClient, events: _Events, seconds: float) -> EngineJob | None:
+    """다른 스레드에서 제출하고 ``seconds``까지 기다린다 — 그 안에 돌아오지 않으면 None."""
+    submitted: list[EngineJob] = []
+    thread = threading.Thread(target=lambda: submitted.append(_submit(client, events)), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return submitted[0] if submitted else None
+
+
+def test_submit_launches_the_new_engine_after_the_abandoned_engine_end_is_confirmed() -> None:
+    """■로 끝내는 중인 엔진이 있으면 다음 제출은 그 끝 확인 뒤에 새 엔진을 띄워야 한다.
+
+    kill이 0.3초 뒤 돌아오는 전송 → 제출 → abandon → 다시 제출
+    -> 두 번째 전송을 만들 때 첫 시도 wait() 참 · 전송 2개
+    """
+    made: list[_HeldKill] = []
+    jobs: list[EngineJob] = []
+    first_ended_at_launch: list[bool] = []
+
+    def factory() -> _HeldKill:
+        if jobs:
+            first_ended_at_launch.append(jobs[0].wait(0))
+        made.append(_HeldKill())
+        return made[-1]
+
+    events = _Events()
+    client = EngineClient(factory)
+    try:
+        jobs.append(_submit(client, events))
+        client.abandon(jobs[0])
+        assert made[0].killed.wait(WAIT)
+        threading.Timer(0.3, made[0].release.set).start()
+
+        _submit(client, events)
+
+        assert first_ended_at_launch == [True]
+        assert len(made) == 2
+    finally:
+        for transport in made:
+            transport.release.set()
+            transport.eof()
+
+
+def test_submit_launches_the_new_engine_once_the_wait_bound_passes(monkeypatch) -> None:
+    """■로 끝내는 엔진의 끝을 한도 안에 확인하지 못하면 다음 제출은 기다림을 멈추고 새 엔진을 띄워야 한다.
+
+    한도 0.3초 · kill이 돌아오지 않는 전송 → 제출 → abandon → 다시 제출
+    -> 다시 제출이 5초 안에 돌아옴 · 전송 2개 · 첫 시도 wait() 거짓 · 다시 끝낼 목록에 첫 전송
+    """
+    monkeypatch.setattr(client_module, "RETIRED_END_WAIT_SECONDS", 0.3)
+    client, made, events = _client_of(_HeldKill)
+    try:
+        job = _submit(client, events)
+        client.abandon(job)
+        assert made[0].killed.wait(WAIT)
+
+        second = _submit_within(client, events, WAIT)
+
+        assert second is not None
+        assert len(made) == 2
+        assert not job.wait(0)
+        assert client._retired == [made[0]]
+    finally:
+        for transport in made:
+            transport.release.set()
+            transport.eof()
+
+
+def test_submit_does_not_wait_when_no_engine_is_being_ended(watched, monkeypatch) -> None:
+    """■로 끝내는 중인 엔진이 없으면 제출은 기다리지 않고 바로 돌아와야 한다.
+
+    한도 60초 → 제출 → 그 엔진 죽음(EOF) → 다시 제출
+    -> 두 제출 모두 5초 안에 돌아옴 · 전송 2개
+    """
+    monkeypatch.setattr(client_module, "RETIRED_END_WAIT_SECONDS", 60.0)
+    client, factory, events = watched
+
+    assert _submit_within(client, events, WAIT) is not None
+    factory.made[0].eof()
+    events.wait_for(2)  # died · failed — 죽은 엔진의 끝 처리가 끝났다
+    assert _submit_within(client, events, WAIT) is not None
+    assert len(factory.made) == 2
+
+
+def test_submit_does_not_wait_after_the_kill_has_returned_without_confirming(
+    monkeypatch,
+) -> None:
+    """■로 끝낸 엔진의 kill이 끝을 확인하지 못하고 이미 돌아왔으면 다음 제출은 기다리지 않아야 한다.
+
+    한도 60초 · kill이 바로 False를 돌려주는 전송 → 제출 → abandon → kill이 돌아옴 → 다시 제출
+    -> 다시 제출이 5초 안에 돌아옴 · 전송 2개 · 다시 끝낼 목록에 첫 전송
+    """
+    monkeypatch.setattr(client_module, "RETIRED_END_WAIT_SECONDS", 60.0)
+    client, made, events = _client_of(_Unkillable)
+    try:
+        job = _submit(client, events)
+        client.abandon(job)
+        assert made[0].killed.wait(WAIT)
+        for _ in range(250):  # 끝내기 스레드가 돌아와 기다릴 목록을 비울 틈
+            if not client._ending:
+                break
+            threading.Event().wait(0.02)
+        assert client._ending == []
+
+        assert _submit_within(client, events, WAIT) is not None
+        assert len(made) == 2
+        assert client._retired == [made[0]]
+    finally:
+        for transport in made:
+            transport.eof()
