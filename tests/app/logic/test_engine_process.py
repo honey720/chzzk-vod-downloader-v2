@@ -782,7 +782,7 @@ def test_engine_with_another_protocol_fails_the_attempt_as_engine_stopped() -> N
     """엔진이 다른 프로토콜 번호로 답하면 그 시도는 엔진 멈춤 실패로 끝나야 한다.
 
     파이프에 이은 전송 → 제출 → 엔진 쪽이 protocol=PROTOCOL+1인 ready를 씀
-    -> 죽음 콜백 1번 · 실패 키 "Engine stopped" · 전송의 closing은 거짓
+    -> 죽음 콜백 1번 · 실패 키 "Engine stopped" · 전송이 끝내기(closing)에 들어감
     """
     transport, _read, write_notice = _pipe_transport()
     client = EngineClient(lambda: transport)
@@ -802,4 +802,4 @@ def test_engine_with_another_protocol_fails_the_attempt_as_engine_stopped() -> N
 
     assert job.wait(WAIT)
     assert (died, keys) == ([1], [ENGINE_STOPPED_KEY])
-    assert not transport.closing
+    assert transport.closing

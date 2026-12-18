@@ -120,7 +120,7 @@ class EngineTransport(Protocol):
 
 
 # 자식 전송은 이 밖에 ``heartbeats``(True) · ``closing`` · ``exited()`` · ``close()`` · ``kill()`` ·
-# ``ready``(받기 전 None)를 갖는다(``ChildProcessTransport``). 같은 프로세스 전송과 테스트의 전송
+# ``ready``(받기 전 None) · ``unusable``을 갖는다(``ChildProcessTransport``). 같은 프로세스 전송과 테스트의 전송
 # 대역에는 없다 — 대리는 없으면 죽지도 멈추지도 않는 전송으로 본다(``_heartbeats`` · ``_closing`` ·
 # ``_exited`` · ``_awaits_ready``)
 
@@ -200,6 +200,8 @@ class EngineJob:
         self.on_failed_key = on_failed_key
         self.on_failed_record = on_failed_record
         self.on_accepted = on_accepted  # 엔진이 예약한 구간 파일 경로를 받는다 (#818)
+        # 통지 하나를 넘기는 동안 쥔다 — 실패로 끝낸 뒤에 앞서 확인을 지난 통지가 닿지 않게 한다
+        self.delivery = threading.Lock()
         self._lock = threading.Lock()
         self._pending = 0  # 보냈지만 답(state 통지)이 아직 오지 않은 상태 명령 수
         self._last_seq = 0  # 마지막으로 받은 seq
@@ -398,7 +400,10 @@ class EngineClient:
             job.moov_file = moov_file
             # 띄운 직후 엔진이 죽어 끝 처리가 이 등록보다 먼저 끝났다 — 그 전송에 등록하면 이 시도를
             # 끝낼 곳이 없다. 끝 처리와 같은 잠금 안에서 본다 (#825)
-            stopped = transport is not None and _held(self._gone, transport)
+            # ready가 없어 끝내는 중인 전송도 같다 — 그 시도들의 실패를 이미 넘겼을 수 있다
+            stopped = transport is not None and (
+                _held(self._gone, transport) or any(held is transport for held in self._retired)
+            )
             if transport is not None and not stopped:
                 self._jobs[key] = job
         if transport is None:
@@ -630,6 +635,9 @@ class EngineClient:
         while True:
             line = transport.receive()
             if line is None:
+                if getattr(transport, "unusable", False):
+                    self._end_unready(transport, "프로토콜 번호가 다르다")
+                    return
                 # 같은 프로세스 전송은 끝이 없다 — 지금까지처럼 조용히 끝난다(전송 · 시도 그대로)
                 if _heartbeats(transport):
                     self._transport_ended(transport)
@@ -676,7 +684,7 @@ class EngineClient:
                     self._unresponsive = True
                 overdue = _awaits_ready(transport) and now - self._launched_at > READY_SECONDS
             if overdue:
-                self._end_unready(transport)
+                self._end_unready(transport, f"{READY_SECONDS:.0f}초 안에 ready를 보내지 않았다")
                 exited = None
                 continue
             if stalled:
@@ -691,8 +699,10 @@ class EngineClient:
                 self._transport_ended(transport)
                 exited = None
 
-    def _end_unready(self, transport: EngineTransport) -> None:
-        """``ready``를 보내지 않는 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다 — 감시 스레드.
+    def _end_unready(self, transport: EngineTransport, why: str) -> None:
+        """쓸 수 있게 되지 못한 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
+
+        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르면 읽기 스레드가 부른다.
 
         끝내기가 돌아온 뒤 실패를 넘긴다. 실패를 받은 쪽이 곧바로 다음 카드를 제출하므로, 먼저 넘기면
         두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다(``_fail_unended``) — 넘기지 않으면
@@ -707,11 +717,11 @@ class EngineClient:
             self._resident = None
             self._retired.append(transport)
             self._ending.append(returned)
-        logger.error("엔진이 %.0f초 안에 ready를 보내지 않았다 — 엔진을 끝낸다", READY_SECONDS)
+        logger.error("엔진을 쓸 수 없어 끝낸다 — %s", why)
         try:
             confirmed = transport.kill() is not False
         except Exception:
-            logger.exception("ready를 보내지 않은 엔진을 끝내지 못했다")
+            logger.exception("쓸 수 없는 엔진을 끝내지 못했다")
             confirmed = False
         with self._lock:
             self._ending.remove(returned)
@@ -728,18 +738,20 @@ class EngineClient:
         지우지 않고 둔다 — 앱을 닫을 때(``shutdown``) 다시 끝내 확인되면 그때 정리한다. 엔진이 늦게
         보낸 통지는 ``ended``만 받는다(``_deliver``).
         """
-        logger.error("ready를 보내지 않은 엔진이 끝나지 않았다 — 앱을 닫을 때 다시 끝낸다")
+        logger.error("쓸 수 없는 엔진이 끝나지 않았다 — 앱을 닫을 때 다시 끝낸다")
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.transport is transport]
             self._deaths += 1
         self._notify_died()
         for job in jobs:
-            if job._close_out():
+            with job.delivery:
+                concluded = job._close_out()
+            if concluded:
                 continue
             try:
                 _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
             except Exception:
-                logger.exception("ready를 보내지 않은 엔진의 실패를 넘기지 못했다: %s", job.key)
+                logger.exception("쓸 수 없는 엔진의 실패를 넘기지 못했다: %s", job.key)
 
     def _transport_ended(self, transport: EngineTransport, *, died: bool | None = None) -> None:
         """전송이 끝났다(EOF · 프로세스 끝) — 그 전송의 남은 시도를 끝낸다. 한 번만 처리한다.
@@ -811,11 +823,19 @@ class EngineClient:
         if job is None:
             logger.debug("지금 시도가 아닌 엔진 통지는 버린다: %s %s", type(notice).__name__, key)
             return
+        with job.delivery:
+            self._deliver_to(job, notice)
+
+    def _deliver_to(self, job: EngineJob, notice) -> None:
+        """통지 하나를 그 시도에 넘긴다 — ``job.delivery``를 쥐고 부른다."""
+        key = job.key
         seq = getattr(notice, "seq", None)
         if seq is not None and not job._fresh(seq):
             return
         if job.closed_out and not isinstance(notice, EndedNotice):
             # 대리가 이미 끝낸 시도 — 끝나지 않은 엔진의 늦은 통지가 실패한 카드를 바꾸지 않게 한다
+            if isinstance(notice, FailedNotice):
+                _discard_late_moov(job, notice.record)
             return
         if isinstance(notice, StateNotice):
             job._take_state(notice.state)
@@ -911,6 +931,16 @@ def _discard_unkept_moov(job: EngineJob) -> None:
     if moov_file is None or moov_file.path == job.kept_moov:
         return
     discard_moov_file(moov_file)
+
+
+def _discard_late_moov(job: EngineJob, record: ResumeRecord | None) -> None:
+    """버리는 실패 기록이 제출 moov 파일을 가리키면 지운다 — 호스트는 기록이 가리키는 파일을 남긴다.
+
+    다른 파일이면 카드가 든 앞 기록의 것이라 지우지 않는다.
+    """
+    kept = record.moov_file if record is not None else None
+    if kept is not None and job.moov_file is not None and kept.path == job.moov_file.path:
+        discard_moov_file(kept)
 
 
 def _deliver_failure(

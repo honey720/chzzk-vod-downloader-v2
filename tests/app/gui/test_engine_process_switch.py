@@ -107,13 +107,14 @@ def test_log_names_the_engine_transport(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
     made_services: list[dict],
+    launches: list[str],
     caplog: pytest.LogCaptureFixture,
     value: str | None,
     line: str,
 ) -> None:
-    """뷰모델을 만들면 어느 전송으로 받는지 로그에 한 줄 남아야 한다.
+    """첫 제출의 전송을 만들면 어느 전송으로 받는지 로그에 한 줄 남아야 한다.
 
-    환경 변수 없음 · "0" → DownloadViewModel(content)
+    환경 변수 없음 · "0" → DownloadViewModel(content) → 대리의 전송 공장을 부름
     -> 「엔진: 」으로 시작하는 로그가 그 전송의 한 줄
     """
     if value is None:
@@ -122,27 +123,37 @@ def test_log_names_the_engine_transport(
         monkeypatch.setenv(ENGINE_PROCESS_ENV, value)
 
     with caplog.at_level(logging.INFO, logger=download_viewmodel.__name__):
-        download_viewmodel.DownloadViewModel(_Content())
+        viewmodel = download_viewmodel.DownloadViewModel(_Content())
+        _transport_factory(viewmodel)()
 
     lines = [r.getMessage() for r in caplog.records if r.name == download_viewmodel.__name__]
     assert [text for text in lines if text.startswith("엔진: ")] == [line]
 
 
 def test_settings_in_memory_use_the_in_process_engine(
-    qapp, monkeypatch: pytest.MonkeyPatch, made_services: list[dict], launches: list[str]
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    made_services: list[dict],
+    launches: list[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """기본 전송이어도 설정이 메모리 모드면 첫 제출의 전송은 같은 프로세스여야 한다.
+    """기본 전송이어도 설정이 메모리 모드면 첫 제출의 전송은 같은 프로세스고 로그도 그렇게 남아야 한다.
 
     환경 변수 없음 · settings.in_memory_mode() 참 → DownloadViewModel(content) → 대리의 전송 공장을 부름
-    -> 띄우기 0번 · 앱에서 만든 서비스 1개(공장을 부를 때)
+    -> 띄우기 0번 · 앱에서 만든 서비스 1개(공장을 부를 때) · 「엔진: 」 로그는 메모리 모드 한 줄
     """
     monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
     monkeypatch.setattr(settings, "in_memory_mode", lambda: True)
 
-    viewmodel = download_viewmodel.DownloadViewModel(_Content())
-    made_before_factory = len(made_services)
-    _transport_factory(viewmodel)()
+    with caplog.at_level(logging.INFO, logger=download_viewmodel.__name__):
+        viewmodel = download_viewmodel.DownloadViewModel(_Content())
+        made_before_factory = len(made_services)
+        _transport_factory(viewmodel)()
 
+    lines = [r.getMessage() for r in caplog.records if r.name == download_viewmodel.__name__]
+    assert [text for text in lines if text.startswith("엔진: ")] == [
+        "엔진: 설정이 메모리 모드라 자식 프로세스 대신 같은 프로세스로 받는다"
+    ]
     assert made_before_factory == 0
     assert launches == []
     assert len(made_services) == 1

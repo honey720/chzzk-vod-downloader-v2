@@ -8,6 +8,7 @@ import dataclasses
 import gc
 import queue
 import threading
+import time
 import weakref
 from collections.abc import Iterator
 from pathlib import Path
@@ -1022,3 +1023,108 @@ def test_late_notices_of_an_engine_without_ready_do_not_reach_the_failed_attempt
     assert merges == []
     made[0].ends = True
     client.shutdown()
+
+
+@pytest.fixture
+def unended(monkeypatch) -> Iterator[tuple[EngineClient, list, _Events, _Clock]]:
+    """kill해도 끝을 확인하지 못하는 ready 없는 엔진의 대리. 끝에 엔진이 끝난 것으로 바꿔 닫는다."""
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.02)
+
+    class Unended(_NeverReady):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ends = False
+            self.release.set()
+
+    client, made, events = _client_of(Unended)
+    yield client, made, events, clock
+    for transport in made:
+        transport.ends = True
+    client.shutdown()
+
+
+def test_attempt_registered_while_the_unready_engine_is_ended_fails(
+    unended, monkeypatch, tmp_path: Path
+) -> None:
+    """moov 파일을 쓰는 사이 ready 한도가 지나면 늦게 등록하려던 시도도 엔진 멈춤 실패로 끝나야 한다.
+
+    제출의 moov 쓰기 안에서 시계 30.1초 · 엔진 끝내기 실패까지 기다림 → 등록
+    -> 실패 키 "Engine stopped" · wait() 참 · 보낸 명령 없음 · moov 파일 없음
+    """
+    client, made, events, clock = unended
+    moov = _moov(tmp_path)
+
+    def slow_write(_head: object) -> FileRef:
+        clock.now += 30.1
+        events.wait_for(1)  # died — 그 전송의 시도들에 실패를 넘기는 처리가 시작됐다
+        return moov
+
+    monkeypatch.setattr(client_module, "write_moov_file", slow_write)
+
+    job = _submit(client, events)
+
+    assert job.wait(WAIT)
+    assert events.wait_for(2)[-1] == ("failed", ENGINE_STOPPED_KEY)
+    assert made[0].sent == []
+    assert not Path(moov.path).exists()
+
+
+def test_failure_waits_for_the_notice_being_delivered(unended) -> None:
+    """통지를 넘기는 중에 ready 한도가 지나면 그 콜백이 끝난 뒤에 실패를 넘겨야 한다.
+
+    병합 콜백이 멈춰 있음 → 시계 30.1초 → died → 콜백을 풂
+    -> 콜백 차례 [died, merge, failed]
+    """
+    client, made, events, clock = unended
+    data = _data()
+    entered, go = threading.Event(), threading.Event()
+
+    def on_merge_start() -> None:
+        entered.set()
+        go.wait(WAIT)
+        events.add("merge")
+
+    job = client.submit(
+        data.content,
+        data=data,
+        on_merge_start=on_merge_start,
+        on_failed_key=lambda key, counters: events.add("failed"),
+    )
+    made[0].lines.put(encode(MergeStartNotice(job=job.key[0], attempt=job.key[1], seq=1)))
+    assert entered.wait(WAIT)
+
+    clock.now += 30.1
+    events.wait_for(1)
+    time.sleep(0.2)  # 순서를 지키지 않으면 이 사이에 실패가 먼저 온다
+    go.set()
+
+    assert events.wait_for(3) == [("died",), ("merge",), ("failed",)]
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["submitted-moov", "card-record-moov"])
+def test_late_failure_record_discards_only_the_submitted_moov(
+    unended, tmp_path: Path, own: bool
+) -> None:
+    """실패로 끝낸 시도의 늦은 실패 기록은 제출 moov 파일이면 지우고 카드가 든 다른 파일이면 남겨야 한다.
+
+    실패 뒤 늦은 failed(record.moov_file = 제출 파일 · 다른 파일) → ended
+    -> 제출 파일이면 없음 · 다른 파일이면 있음
+    """
+    client, made, events, clock = unended
+    job = _submit(client, events)
+    pointed = _moov(tmp_path)
+    job.moov_file = pointed if own else FileRef(path=str(tmp_path / "other.bin"), size=4)
+    clock.now += 30.1
+    assert events.wait_for(2)[-1] == ("failed", ENGINE_STOPPED_KEY)
+
+    record = dataclasses.replace(RECORD, moov_file=pointed)
+    made[0].lines.put(_failed(job, "late", record))
+    made[0].lines.put(encode(EndedNotice(job=job.key[0], attempt=job.key[1], seq=99, how="failed")))
+
+    assert job.wait(WAIT)
+    assert Path(pointed.path).exists() is not own
+    assert [call for call in events.calls if call[0] == "failed"] == [
+        ("failed", ENGINE_STOPPED_KEY)
+    ]
