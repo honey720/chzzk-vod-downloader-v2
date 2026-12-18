@@ -103,6 +103,10 @@
         <translation>Sections {0}</translation>
     </message>
     <message>
+        <source>Not responding</source>
+        <translation>Not responding</translation>
+    </message>
+    <message>
         <source>Preparing</source>
         <translation>Preparing</translation>
     </message>
@@ -254,6 +258,18 @@ The file could not be saved. Check the download path and free disk space.</trans
 Sections that start after the end of this resolution were skipped. Edit the sections or pick another resolution.</source>
         <translation>Section is outside the video · edit the sections
 Sections that start after the end of this resolution were skipped. Edit the sections or pick another resolution.</translation>
+    </message>
+    <message>
+        <source>Download engine stopped · press retry
+The download engine stopped unexpectedly. It starts again when you retry.</source>
+        <translation>Download engine stopped · press retry
+The download engine stopped unexpectedly. It starts again when you retry.</translation>
+    </message>
+    <message>
+        <source>Download engine stopped again · restart the app
+The download engine stopped again. Restart the app to download.</source>
+        <translation>Download engine stopped again · restart the app
+The download engine stopped again. Restart the app to download.</translation>
     </message>
     <message>
         <source>ffmpeg not found · check the installation
@@ -1133,6 +1149,10 @@ The language changes the next time you open the app.</translation>
     <message>
         <source>Pause all</source>
         <translation>Pause all</translation>
+    </message>
+    <message>
+        <source>The download engine stopped again. Restart the app to download.</source>
+        <translation>The download engine stopped again. Restart the app to download.</translation>
     </message>
     <message>
         <source>Download failed</source>

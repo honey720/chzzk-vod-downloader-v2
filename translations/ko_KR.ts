@@ -103,6 +103,10 @@
         <translation>구간 {0}개</translation>
     </message>
     <message>
+        <source>Not responding</source>
+        <translation>응답 없음</translation>
+    </message>
+    <message>
         <source>Preparing</source>
         <translation>준비 중</translation>
     </message>
@@ -253,6 +257,18 @@ The file could not be saved. Check the download path and free disk space.</sourc
 Sections that start after the end of this resolution were skipped. Edit the sections or pick another resolution.</source>
         <translation>구간이 영상 길이를 벗어났습니다 · 구간을 고쳐 주세요
 이 해상도의 영상이 끝난 뒤에서 시작하는 구간은 받지 않았습니다. 구간을 고치거나 다른 해상도를 골라 주세요.</translation>
+    </message>
+    <message>
+        <source>Download engine stopped · press retry
+The download engine stopped unexpectedly. It starts again when you retry.</source>
+        <translation>다운로드 엔진이 멈췄습니다 · 다시 시도해 주세요
+다운로드 엔진이 예기치 않게 멈췄습니다. 다시 시도하면 엔진을 새로 띄웁니다.</translation>
+    </message>
+    <message>
+        <source>Download engine stopped again · restart the app
+The download engine stopped again. Restart the app to download.</source>
+        <translation>다운로드 엔진이 또 멈췄습니다 · 앱을 다시 실행해 주세요
+다운로드 엔진이 다시 멈췄습니다. 앱을 다시 실행해야 받을 수 있습니다.</translation>
     </message>
     <message>
         <source>ffmpeg not found · check the installation
@@ -1128,6 +1144,10 @@ The language changes the next time you open the app.</source>
     <message>
         <source>Pause all</source>
         <translation>모두 일시정지</translation>
+    </message>
+    <message>
+        <source>The download engine stopped again. Restart the app to download.</source>
+        <translation>다운로드 엔진이 또 멈췄습니다. 앱을 다시 실행해야 받을 수 있습니다.</translation>
     </message>
     <message>
         <source>Download failed</source>
