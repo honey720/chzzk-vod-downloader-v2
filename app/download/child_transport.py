@@ -1,12 +1,13 @@
 """자식 프로세스 전송 — 엔진을 같은 실행 파일의 ``--engine`` 자식으로 띄워 표준 입출력으로 줄을 주고받는다 (#825).
 
-기본은 꺼져 있다. 환경 변수 ``CVDV2_ENGINE_PROCESS=1``일 때만 뷰모델이 이 전송을 쓴다(설계
-11.4-1) — 없으면 지금처럼 같은 프로세스 전송(``InProcessTransport``)이다.
+앱은 늘 이 전송으로 받는다. 엔진을 띄우지 못해도 같은 프로세스 전송(``InProcessTransport``)으로 바꾸지
+않는다 — 그 카드를 엔진이 죽었을 때와 같은 실패로 끝내고 다음 제출이 다시 띄운다. 환경 변수
+``CVDV2_ENGINE_PROCESS=0``은 테스트 · 개발에서 같은 프로세스 전송을 쓰는 스위치다.
 
 - 명령은 UTF-8, 줄 바꿈 문자 LF(``\\n``)로 쓴다. 텍스트 쓰기의 줄 바꿈 문자 변환을 끈다(``newline="\\n"``) — 켜
   두면 Windows에서 ``\\r\\n``이 된다(설계 11.2-1)
 - 띄우자마자 ``hello``를 보내고, 첫 통지로 ``ready``를 기다린다. 프로토콜 번호(``protocol``)가 다르면 엔진을
-  끝내고 그 엔진은 쓰지 않는다 — 읽기는 끝(``None``)을 돌려준다
+  끝내고 그 엔진은 쓰지 않는다 — 읽기는 끝(``None``)을 돌려주고 대리가 엔진의 죽음으로 처리한다
 - 엔진의 표준 오류는 데이터 폴더 ``logs/engine-stderr.log``로 받는다. 파이프로 받고 읽지 않으면
   파이프가 차서 엔진이 멈춘다(설계 11.1 #16)
 - 엔진은 앱과 함께 끝난다: Windows는 앱의 잡 객체에 넣고(``end_with_parent`` — ffmpeg와 같은 잡),
@@ -45,7 +46,7 @@ from core.utils.ffmpeg import end_with_parent
 
 logger = logging.getLogger(__name__)
 
-ENGINE_PROCESS_ENV = "CVDV2_ENGINE_PROCESS"  # "1"이면 엔진을 자식 프로세스로 띄운다
+ENGINE_PROCESS_ENV = "CVDV2_ENGINE_PROCESS"  # "0"이면 같은 프로세스 전송 — 테스트 · 개발용
 ENGINE_STDERR_NAME = "engine-stderr.log"  # 엔진 표준 오류를 받는 파일 — 데이터 폴더 logs/ 안
 # Windows CreateProcess 플래그 — 콘솔 프로그램(소스 실행의 python.exe)이어도 콘솔 창을 띄우지 않는다
 _CREATE_NO_WINDOW = 0x08000000
@@ -65,8 +66,8 @@ _ENTRY_SCRIPT = os.path.join(
 
 
 def engine_process_enabled() -> bool:
-    """환경 변수가 엔진을 자식 프로세스로 띄우라고 하는지 돌려준다."""
-    return os.environ.get(ENGINE_PROCESS_ENV) == "1"
+    """엔진을 자식 프로세스로 띄울지 돌려준다 — 환경 변수가 ``0``일 때만 False."""
+    return os.environ.get(ENGINE_PROCESS_ENV) != "0"
 
 
 def engine_command(data_dir: str) -> list[str]:
@@ -236,6 +237,16 @@ class ChildProcessTransport:
             return True
         return self._end_process(0.0)
 
+    def _end_unusable(self) -> None:
+        """프로토콜 번호가 다른 엔진을 끝낸다 — ``close``와 같지만 ``closing``을 세우지 않는다.
+
+        ``closing``을 세우면 대리가 앱이 끝낸 엔진으로 보아, 그 엔진에 제출한 카드가 실패 통지 없이
+        끝난다.
+        """
+        self._outbox.put(None)
+        if self.process is not None:
+            self._end_process(CLOSE_WAIT_SECONDS)
+
     def _end_process(self, grace: float) -> bool:
         """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.
 
@@ -302,7 +313,9 @@ class ChildProcessTransport:
                 PROTOCOL,
                 notice.protocol,
             )
-            threading.Thread(target=self.close, name="EngineChild-close", daemon=True).start()
+            threading.Thread(
+                target=self._end_unusable, name="EngineChild-close", daemon=True
+            ).start()
             return False
         self.ready = notice
         logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)

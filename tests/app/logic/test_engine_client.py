@@ -7,7 +7,7 @@
 import queue
 import threading
 
-from app.download.engine_client import EngineClient
+from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient
 from app.download.task import DownloadTask
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
@@ -271,7 +271,7 @@ def test_launch_failure_reports_the_attempt_failed_from_another_thread() -> None
     """전송 공장이 OSError를 내면 그 시도는 다른 스레드에서 실패 · ended로 끝나야 한다.
 
     전송 공장이 FileNotFoundError → 제출 1번 → 정지 명령
-    -> 키 콜백 1번(키 None), 콜백을 부른 스레드 != 제출한 스레드, wait() 참
+    -> 키 콜백 1번(키 "Engine stopped"), 콜백을 부른 스레드 != 제출한 스레드, wait() 참
     """
     client = EngineClient(_unlaunchable)
     data = _data()
@@ -287,7 +287,7 @@ def test_launch_failure_reports_the_attempt_failed_from_another_thread() -> None
 
     assert job.wait(WAIT)
     assert failed.wait(WAIT)
-    assert [key for key, _thread in failures] == [None]
+    assert [key for key, _thread in failures] == [ENGINE_STOPPED_KEY]
     assert failures[0][1] != threading.get_ident()
 
 
@@ -308,4 +308,4 @@ def test_launch_failure_ends_the_attempt_even_if_the_failure_callback_raises() -
     job = client.submit(data.content, data=data, on_failed_key=on_failed_key)
 
     assert job.wait(WAIT)
-    assert calls == [None]
+    assert calls == [ENGINE_STOPPED_KEY]

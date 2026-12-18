@@ -19,7 +19,7 @@ import pytest
 
 from app.download import child_transport, engine_process
 from app.download.child_transport import ChildProcessTransport
-from app.download.engine_client import EngineClient
+from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient
 from app.system import platform_adapter, settings
 from core.models.content import Content, ContentType
 from core.models.download_data import DownloadData
@@ -776,3 +776,30 @@ def _end_all(processes: list) -> None:
         if process.poll() is None:
             _force_end(process.pid)
         process.wait(GONE_WAIT)
+
+
+def test_engine_with_another_protocol_fails_the_attempt_as_engine_stopped() -> None:
+    """엔진이 다른 프로토콜 번호로 답하면 그 시도는 엔진 멈춤 실패로 끝나야 한다.
+
+    파이프에 이은 전송 → 제출 → 엔진 쪽이 protocol=PROTOCOL+1인 ready를 씀
+    -> 죽음 콜백 1번 · 실패 키 "Engine stopped" · 전송의 closing은 거짓
+    """
+    transport, _read, write_notice = _pipe_transport()
+    client = EngineClient(lambda: transport)
+    died: list[int] = []
+    keys: list[str | None] = []
+    client.watch(lambda: died.append(1), lambda responsive: None)
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    data = DownloadData.from_content(content)
+    job = client.submit(content, data=data, on_failed_key=lambda key, counters: keys.append(key))
+
+    write_notice(b'{"t":"ready","protocol":%d,"pid":1}\n' % (PROTOCOL + 1))
+
+    assert job.wait(WAIT)
+    assert (died, keys) == ([1], [ENGINE_STOPPED_KEY])
+    assert not transport.closing

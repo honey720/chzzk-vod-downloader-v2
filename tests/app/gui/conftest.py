@@ -32,10 +32,10 @@ def _engine_transport_round(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """자식 전송 회차면 제품 뷰모델의 같은 프로세스 전송을 자식 전송의 줄 통로로 바꾼다 (#825).
 
     경계 테스트를 두 전송으로 각각 돈다(``tests/support/engine_transports.py``). 제품 스위치
-    ``CVDV2_ENGINE_PROCESS``는 끈다 — 켜져 있으면 뷰모델이 실제 엔진 프로세스를 띄워 서비스 대역을
-    지나친다. 스위치를 재는 테스트는 스스로 다시 켠다. 끝나면 회차가 만든 파이프를 닫는다.
+    ``CVDV2_ENGINE_PROCESS``는 ``0``으로 둔다 — 기본이면 뷰모델이 실제 엔진 프로세스를 띄워 서비스
+    대역을 지나친다. 스위치를 재는 테스트는 스스로 다시 정한다. 끝나면 회차가 만든 파이프를 닫는다.
     """
-    monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
+    monkeypatch.setenv(ENGINE_PROCESS_ENV, "0")
     if child_round():
         monkeypatch.setattr(download_viewmodel, "InProcessTransport", PipeEngineTransport)
     yield

@@ -877,3 +877,47 @@ def test_submit_does_not_wait_after_the_kill_has_returned_without_confirming(
     finally:
         for transport in made:
             transport.eof()
+
+
+class _NeverReady(_ChildTransport):
+    """띄웠지만 ready를 보내지 않는 엔진의 전송 대역 — kill이 돌아올 때를 테스트가 정한다."""
+
+    ready = None
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+
+    def kill(self) -> bool:
+        super().kill()
+        return self.release.wait(WAIT)
+
+
+def test_engine_without_ready_fails_the_attempt_as_engine_stopped(monkeypatch) -> None:
+    """ready가 한도 안에 오지 않으면 엔진을 끝낸 뒤 그 시도를 죽음과 같은 실패로 끝내고 다음 제출은 새 엔진에 가야 한다.
+
+    ready 없는 전송 · 살피는 간격 0.02초 → 제출 → 시계 30.0초 → 시계 30.1초 → kill이 돌아옴 → 제출
+    -> 30.0초에는 kill 안 불림 · kill이 돌아오기 전 실패 없음 · 그 뒤 died · failed("Engine stopped") ·
+       전송 공장 2번
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.02)
+    client, made, events = _client_of(_NeverReady)
+    job = _submit(client, events)
+    clock.now += 30.0
+    assert events.wait_for(1) == [("responsive", False)]
+    assert clock.wait_reads(2)  # 30.0초를 본 바퀴가 끝났다
+    assert not made[0].killed.is_set()
+
+    clock.now += 0.1
+    assert made[0].killed.wait(WAIT)
+    assert not job.wait(0.1)
+    made[0].release.set()
+
+    assert job.wait(WAIT)
+    assert events.wait_for(3)[1:] == [("died",), ("failed", ENGINE_STOPPED_KEY)]
+    _submit(client, events)
+    assert len(made) == 2
+    made[1].release.set()
+    client.shutdown()
