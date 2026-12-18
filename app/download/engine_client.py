@@ -695,8 +695,8 @@ class EngineClient:
         """``ready``를 보내지 않는 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다 — 감시 스레드.
 
         끝내기가 돌아온 뒤 실패를 넘긴다. 실패를 받은 쪽이 곧바로 다음 카드를 제출하므로, 먼저 넘기면
-        두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다 — 넘기지 않으면 카드가 계속 받는 중으로
-        남는다.
+        두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다(``_fail_unended``) — 넘기지 않으면
+        카드가 계속 받는 중으로 남는다.
         """
         returned = threading.Event()
         with self._lock:
@@ -709,15 +709,37 @@ class EngineClient:
             self._ending.append(returned)
         logger.error("엔진이 %.0f초 안에 ready를 보내지 않았다 — 엔진을 끝낸다", READY_SECONDS)
         try:
-            if transport.kill() is False:
-                logger.error("ready를 보내지 않은 엔진이 끝나지 않았다")
+            confirmed = transport.kill() is not False
         except Exception:
             logger.exception("ready를 보내지 않은 엔진을 끝내지 못했다")
-        self._forget_retired(transport)
+            confirmed = False
         with self._lock:
             self._ending.remove(returned)
         returned.set()
-        self._transport_ended(transport, died=True)
+        if confirmed:
+            self._transport_ended(transport, died=True)
+        else:
+            self._fail_unended(transport)
+
+    def _fail_unended(self, transport: EngineTransport) -> None:
+        """끝난 것을 확인하지 못한 엔진의 시도들을 실패로 넘긴다 — ended는 세우지 않는다.
+
+        엔진이 아직 돌 수 있다. 전송은 앱이 끝내는 중인 목록에, 시도는 등록된 채로, 제출 moov 파일은
+        지우지 않고 둔다 — 앱을 닫을 때(``shutdown``) 다시 끝내 확인되면 그때 정리한다. 엔진이 늦게
+        보낸 완료 · 실패 통지는 버린다.
+        """
+        logger.error("ready를 보내지 않은 엔진이 끝나지 않았다 — 앱을 닫을 때 다시 끝낸다")
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.transport is transport]
+            self._deaths += 1
+        self._notify_died()
+        for job in jobs:
+            if job._close_out():
+                continue
+            try:
+                _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
+            except Exception:
+                logger.exception("ready를 보내지 않은 엔진의 실패를 넘기지 못했다: %s", job.key)
 
     def _transport_ended(self, transport: EngineTransport, *, died: bool | None = None) -> None:
         """전송이 끝났다(EOF · 프로세스 끝) — 그 전송의 남은 시도를 끝낸다. 한 번만 처리한다.
@@ -729,12 +751,16 @@ class EngineClient:
         제출이 새로 띄운다. 몇 번째 죽음이든 같다(#825, 오너 12-18).
 
         Args:
-            died: 죽음으로 셀지. None이면 전송의 ``closing``으로 정한다
+            died: 죽음으로 셀지. None이면 전송의 ``closing``으로 정한다. 값을 넘기는 쪽은 엔진이
+                끝난 것을 확인했다 — 끝내는 중인 목록에서 빼는 일과 끝 처리를 한 잠금 안에서 해,
+                그 사이에 읽기 스레드의 EOF가 실패 없이 시도를 끝내지 못하게 한다
         """
         with self._lock:
             if _held(self._gone, transport):
                 return
-            if any(retired is transport for retired in self._retired):
+            if died is not None:
+                self._retired = [held for held in self._retired if held is not transport]
+            elif any(retired is transport for retired in self._retired):
                 # 앱이 끝내는 중인 엔진의 EOF — 엔진이 끝난 것을 확인한 쪽(끝내기 스레드 · shutdown)이
                 # 목록에서 뺀 뒤 다시 부른다. 그 전에는 시도를 끝내지도 파일을 지우지도 않는다 (#825)
                 return

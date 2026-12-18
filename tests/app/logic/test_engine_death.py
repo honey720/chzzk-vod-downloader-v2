@@ -887,10 +887,12 @@ class _NeverReady(_ChildTransport):
     def __init__(self) -> None:
         super().__init__()
         self.release = threading.Event()
+        self.ends = True  # kill이 돌려줄 값 — 엔진이 끝난 것을 확인했는지
 
     def kill(self) -> bool:
         super().kill()
-        return self.release.wait(WAIT)
+        self.release.wait(WAIT)
+        return self.ends
 
 
 def test_engine_without_ready_fails_the_attempt_as_engine_stopped(monkeypatch) -> None:
@@ -921,3 +923,63 @@ def test_engine_without_ready_fails_the_attempt_as_engine_stopped(monkeypatch) -
     assert len(made) == 2
     made[1].release.set()
     client.shutdown()
+
+
+def test_eof_racing_the_end_of_an_engine_without_ready_still_fails_the_attempt(monkeypatch) -> None:
+    """ready 없는 엔진을 끝낸 뒤 EOF가 끝 처리와 겹쳐도 그 시도는 엔진 멈춤 실패로 끝나야 한다.
+
+    ready 없는 전송 → 제출 → 시계 30.1초 → kill이 돌아옴 → 끝내는 중인 목록에서 빠지는 순간마다 EOF 처리
+    -> 실패 키 ["Engine stopped"] · wait() 참
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.02)
+    client, made, events = _client_of(_NeverReady)
+    forget = client._forget_retired
+
+    def forget_then_eof(transport: _NeverReady) -> None:
+        forget(transport)
+        client._transport_ended(transport)  # 읽기 스레드의 EOF 처리가 바로 뒤에 낀다
+
+    monkeypatch.setattr(client, "_forget_retired", forget_then_eof)
+    job = _submit(client, events)
+    clock.now += 30.1
+    assert made[0].killed.wait(WAIT)
+    made[0].release.set()
+
+    assert job.wait(WAIT)
+    assert [call for call in events.wait_for(2) if call[0] == "failed"] == [
+        ("failed", ENGINE_STOPPED_KEY)
+    ]
+    client.shutdown()
+
+
+def test_engine_without_ready_that_does_not_end_is_kept_until_shutdown(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """ready 없는 엔진의 끝을 확인하지 못하면 카드는 실패하고 엔진 · moov 파일은 앱을 닫을 때까지 남아야 한다.
+
+    kill이 False인 ready 없는 전송 · moov 파일 → 제출 → 시계 30.1초 → kill이 참을 돌려주게 바꿈 → shutdown
+    -> 실패 키 "Engine stopped" 한 번 · shutdown 전 wait() 거짓 · 파일 있음 · 뒤 wait() 참 · 파일 없음
+    """
+    clock = _Clock()
+    monkeypatch.setattr(client_module, "_clock", clock)
+    monkeypatch.setattr(client_module, "WATCH_SECONDS", 0.02)
+    client, made, events = _client_of(_NeverReady)
+    job = _submit(client, events)
+    job.moov_file = _moov(tmp_path)
+    moov_path = Path(job.moov_file.path)
+    made[0].ends = False
+    made[0].release.set()
+
+    clock.now += 30.1
+
+    assert events.wait_for(2)[-1] == ("failed", ENGINE_STOPPED_KEY)
+    assert client._retired == [made[0]]
+    assert not job.wait(0)
+    assert moov_path.exists()
+    made[0].ends = True
+    client.shutdown()
+    assert job.wait(WAIT)
+    assert not moov_path.exists()
+    assert [call[0] for call in events.calls].count("failed") == 1
