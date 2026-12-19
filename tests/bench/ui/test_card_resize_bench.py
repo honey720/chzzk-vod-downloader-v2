@@ -28,7 +28,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QEvent, QObject, QRect
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QApplication, QBoxLayout, QStyleFactory
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QStyleFactory
 
 import CVDv2 as main_module
 import app.theme as theme
@@ -151,7 +151,7 @@ class _PlacementCounter:
 
 
 class _ResizeEvents(QObject):
-    """카드 · 말줄임 라벨이 받은 크기 변경 이벤트 수를 센다."""
+    """카드 · 말줄임 라벨이 받은 크기 변경 이벤트와 모든 위젯이 받은 레이아웃 요청 이벤트 수를 센다."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -163,6 +163,8 @@ class _ResizeEvents(QObject):
                 self.counts["card_resize"] += 1
             elif isinstance(watched, eliding_module.ElidingLabel):
                 self.counts["label_resize"] += 1
+        elif event.type() == QEvent.Type.LayoutRequest:
+            self.counts["layout_request"] += 1
         return False
 
 
@@ -384,9 +386,7 @@ def test_bench_resize(
         calls = _CallCounts(monkeypatch)
         calls.wrap(QFontMetrics, "elidedText", "elidedText")
         calls.wrap(QFontMetrics, "horizontalAdvance", "horizontalAdvance")
-        calls.wrap(eliding_module.ElidingLabel, "_applyElide", "applyElide_base")
-        calls.wrap(eliding_module.PathLabel, "_applyElide", "applyElide_path")
-        calls.wrap(eliding_module.TwoLineLabel, "_applyElide", "applyElide_twoline")
+        calls.wrap(QLabel, "setText", "label_set_text")
         calls.wrap(view_module._CardColumn, "_fitInPlace", "fitInPlace")
         calls.wrap(ContentItemWidget, "followWidth", "followWidth")
         calls.wrap(QBoxLayout, "itemAt", "itemAt")
