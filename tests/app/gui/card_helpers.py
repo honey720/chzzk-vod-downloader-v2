@@ -22,6 +22,8 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
+
+from app.widgets.eliding_label import ElidingLabel
 from tests.app.gui.window_resize import resize_synced
 
 
@@ -100,14 +102,13 @@ def unfold(card: QWidget) -> int:
 def shown(widget: QWidget) -> str:
     """`widget`이 **보이는지 단언한 뒤** 실제 표시 문자열을 돌려준다.
 
-    QLabel 계열은 `QLabel.text()`(ElidingLabel의 `text()`는 원문을 돌려주므로
-    우회), 버튼 등은 자신의 `text()`. 숨은 위젯의 낡은 값을 읽는 경로를 없앤다.
+    말줄임 라벨은 `shownText()`(`text()`는 전체 글이다), 나머지는 자신의 `text()`. 숨은 위젯의 낡은 값을 읽는 경로를 없앤다.
     """
     assert widget.isVisible(), (
         f"{widget.objectName() or type(widget).__name__}이(가) 보이지 않는다 — "
         "숨은 위젯의 표시 문자열·기하는 낡은 값이라 단언 대상이 아니다"
     )
-    return QLabel.text(widget) if isinstance(widget, QLabel) else widget.text()
+    return widget.shownText() if isinstance(widget, ElidingLabel) else widget.text()
 
 
 #: hold_style()이 보관하는 스타일 객체들 — 프로세스가 끝날 때까지 절대 비우지 않는다.

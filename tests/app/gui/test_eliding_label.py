@@ -6,11 +6,15 @@
 고정한다.
 """
 
-import pytest
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from collections.abc import Callable
 
-from app.widgets.eliding_label import ElidingLabel
+import pytest
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QAccessible, QEnterEvent, QFontMetrics, QHelpEvent
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolTip, QWidget
+
+from app.widgets.eliding_label import ElidingLabel, PathLabel, TwoLineLabel
+from app.widgets.tip_bubble import hide_tip, install_tips
 from tests.app.gui.window_resize import resize_synced
 
 
@@ -70,7 +74,7 @@ class TestElision:
         label.resize(30, 20)
         full = "This is a very long value that will not fit in 30 pixels at all"
         label.setText(full)
-        rendered = ElidingLabel.__mro__[1].text(label)  # QLabel.text() — 실제 표시 문자열
+        rendered = label.shownText()
         assert rendered != full
         assert "…" in rendered
 
@@ -79,7 +83,7 @@ class TestElision:
         label.resize(2000, 20)
         full = "short"
         label.setText(full)
-        rendered = ElidingLabel.__mro__[1].text(label)
+        rendered = label.shownText()
         assert rendered == full
 
     def test_resize_recomputes_elision(self, host) -> None:
@@ -97,10 +101,10 @@ class TestElision:
         label.setText(full)
 
         resize_synced(label, 2000, 20)
-        wide_rendered = ElidingLabel.__mro__[1].text(label)
+        wide_rendered = label.shownText()
 
         resize_synced(label, 40, 20)
-        narrow_rendered = ElidingLabel.__mro__[1].text(label)
+        narrow_rendered = label.shownText()
 
         assert wide_rendered == full
         assert narrow_rendered != full
@@ -111,7 +115,7 @@ class TestElision:
         label = ElidingLabel(elide_mode=Qt.TextElideMode.ElideRight)
         label.resize(60, 20)
         label.setText("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZZZZZZZZ")
-        rendered = ElidingLabel.__mro__[1].text(label)
+        rendered = label.shownText()
         assert rendered.startswith("A")
         assert not rendered.endswith("Z")
 
@@ -124,7 +128,7 @@ class TestElision:
         label = ElidingLabel(elide_mode=Qt.TextElideMode.ElideMiddle)
         label.resize(150, 20)
         label.setText("C:/StartOfPathThatMatters/Middle/Junk/Here/EndFileName.mp4")
-        rendered = ElidingLabel.__mro__[1].text(label)
+        rendered = label.shownText()
         assert rendered.startswith("C:")
         assert rendered.endswith(".mp4")
 
@@ -136,10 +140,10 @@ class TestElision:
         label = ElidingLabel(elide_mode=Qt.TextElideMode.ElideRight)
         label.resize(150, 20)
         label.setText("StartMiddlePartThatIsLong-EndFileName.mp4")
-        right = ElidingLabel.__mro__[1].text(label)
+        right = label.shownText()
 
         label.setElideMode(Qt.TextElideMode.ElideMiddle)
-        middle = ElidingLabel.__mro__[1].text(label)
+        middle = label.shownText()
 
         assert right != middle
         assert middle.endswith(".mp4")
@@ -266,7 +270,7 @@ class TestMaxLines:
         resize_synced(label, width, 20)
         label.show()
         QApplication.processEvents()
-        return QLabel.text(label).split("\n")
+        return label.shownText().split("\n")
 
     @staticmethod
     def _wrap_values(label: ElidingLabel, width: int) -> str:
@@ -285,7 +289,7 @@ class TestMaxLines:
         """
         metrics = label.fontMetrics()
         flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-        need = metrics.boundingRect(QRect(0, 0, 100000, 100000), flags, QLabel.text(label)).height()
+        need = metrics.boundingRect(QRect(0, 0, 100000, 100000), flags, label.shownText()).height()
         assert need <= height < need + metrics.lineSpacing(), (height, need)
 
     def test_short_text_stays_on_one_line(self, host) -> None:
@@ -379,7 +383,7 @@ class TestMaxLines:
         assert label.isElided(), "전제 — 잘림"
         label.setText("W" * 3)
         QApplication.processEvents()
-        assert QLabel.text(label) == "W" * 3
+        assert label.shownText() == "W" * 3
         assert not label.isElided() and label.toolTip() == ""
         self._assert_fits(label, label.sizeHint().height())
 
@@ -394,7 +398,7 @@ class TestMaxLines:
         font.setPixelSize(2 * label.fontMetrics().height())
         label.setFont(font)
         QApplication.processEvents()
-        lines = QLabel.text(label).split("\n")
+        lines = label.shownText().split("\n")
         assert len(lines) >= 2
         self._assert_fits(label, label.sizeHint().height())
 
@@ -420,3 +424,306 @@ class TestMaxLines:
         lines = self._show(label, self._width(label))
         assert len(lines) == 1 and "…" in lines[0]
         assert not label.hasHeightForWidth()
+
+
+LONG = "This is a value that is long enough to need eliding at a narrow width"
+HEBREW = "\u05d0\u05d1\u05d2 " * 20  # 오른쪽에서 왼쪽으로 쓰는 글
+
+
+def _same_picture(label: ElidingLabel, expected: str) -> bool:
+    """라벨이 그린 이미지가 `expected`를 넣은 같은 크기 · 정렬의 `QLabel`이 그린 이미지와 같은지 돌려준다."""
+    plain = QLabel(label.parentWidget())
+    plain.setTextFormat(Qt.TextFormat.PlainText)
+    plain.setAlignment(label.alignment())
+    plain.setMargin(label.margin())
+    plain.setIndent(label.indent())
+    plain.setFrameStyle(label.frameStyle())
+    plain.setEnabled(label.isEnabled())
+    plain.setText(expected)
+    plain.resize(label.size())
+    return label.grab().toImage() == plain.grab().toImage()
+
+
+class TestPaintsForTheCurrentWidth:
+    """그린 글은 현재 폭으로 줄인 글이고 `text()`는 전체 글이다 (#232)."""
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    @pytest.mark.parametrize(
+        "align",
+        [
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        ],
+    )
+    @pytest.mark.parametrize("text", [LONG, HEBREW], ids=["latin", "hebrew"])
+    def test_each_width_paints_the_text_elided_for_that_width(
+        self, host: QWidget, text: str, align: Qt.AlignmentFlag, enabled: bool
+    ) -> None:
+        """폭을 잇달아 바꾸면 그때마다 그 폭으로 줄인 글이 그려져야 한다.
+
+        영어 · 히브리어(오른쪽에서 왼쪽) 글, 왼쪽 · 오른쪽 정렬, 켬 · 끔, 폭 = 글 폭 + 40 → ÷ 2 → ÷ 3 → 글 폭 + 40
+        -> 이미지 == 그 폭으로 줄인 글을 넣은 QLabel의 이미지, text() == 전체 글
+        """
+        label = ElidingLabel(host)
+        label.setAlignment(align)
+        label.setEnabled(enabled)
+        label.setText(text)
+        label.show()
+        full = label.fontMetrics().horizontalAdvance(text)
+        for width in (full + 40, full // 2, full // 3, full + 40):
+            resize_synced(label, width, 30)
+            expected = QFontMetrics(label.font()).elidedText(
+                text, Qt.TextElideMode.ElideRight, width
+            )
+            assert (expected == text) == (width > full), "전제 — 넓은 폭에서만 다 들어감"
+            assert _same_picture(label, expected), width
+            assert label.text() == text
+
+    @pytest.mark.parametrize(
+        "align",
+        [
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+        ],
+    )
+    @pytest.mark.parametrize("text", [LONG, HEBREW], ids=["latin", "hebrew"])
+    @pytest.mark.parametrize(
+        ("margin", "indent", "frame"),
+        [
+            (5, 8, QFrame.Shape.NoFrame),
+            (0, -1, QFrame.Shape.Box),
+            (1, -1, QFrame.Shape.Box),
+        ],
+        ids=["indent", "frame", "frame-margin"],
+    )
+    def test_margin_and_indent_are_kept_when_elided(
+        self,
+        host: QWidget,
+        align: Qt.AlignmentFlag,
+        text: str,
+        margin: int,
+        indent: int,
+        frame: QFrame.Shape,
+    ) -> None:
+        """여백 · 들여쓰기 · 프레임을 준 라벨이 잘리면 글이 `QLabel`과 같은 자리에 그려져야 한다.
+
+        영어 · 히브리어 글, 여백 5 · 들여쓰기 8 / 프레임 · 들여쓰기 기본값(-1), 폭 = 글 폭 ÷ 2
+        -> 이미지 == 같은 설정의 QLabel 이미지
+        """
+        label = ElidingLabel(host)
+        label.setAlignment(align)
+        label.setMargin(margin)
+        label.setIndent(indent)
+        label.setFrameShape(frame)
+        label.setText(text)
+        label.show()
+        width = label.fontMetrics().horizontalAdvance(text) // 2
+        resize_synced(label, width, 60)
+        expected = label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width)
+        assert expected != text, "전제 — 잘림"
+        assert _same_picture(label, expected)
+
+    def test_markup_like_text_is_painted_as_is(self, host: QWidget) -> None:
+        """서식처럼 생긴 글이면 글자 그대로 그려져야 한다.
+
+        "<b>bold</b>", 넓은 폭 -> 이미지 == 서식 해석을 끈 QLabel의 이미지
+        """
+        label = ElidingLabel(host)
+        label.setText("<b>bold</b>")
+        resize_synced(label, 300, 30)
+        label.show()
+        assert _same_picture(label, "<b>bold</b>")
+
+    def test_elide_mode_change_repaints_without_a_text_change(self, host: QWidget) -> None:
+        """글은 그대로 두고 말줄임 방식만 바꾸면 새 방식으로 그려져야 한다.
+
+        폭 = 글 폭 ÷ 2, ElideRight -> ElideMiddle -> 이미지 == 가운데를 줄인 글을 넣은 QLabel의 이미지
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        label.ensurePolished()
+        width = label.fontMetrics().horizontalAdvance(LONG) // 2
+        resize_synced(label, width, 30)
+        label.show()
+        label.setElideMode(Qt.TextElideMode.ElideMiddle)
+        middle = label.fontMetrics().elidedText(LONG, Qt.TextElideMode.ElideMiddle, width)
+        assert _same_picture(label, middle)
+
+    def test_font_change_paints_the_text_elided_for_the_new_font(self, host: QWidget) -> None:
+        """폭은 그대로 글꼴만 커지면 새 글꼴로 줄인 글이 그려져야 한다.
+
+        폭 = 글 폭 + 40(다 들어감) -> 글꼴 크기 × 2 -> 잘림, 그리는 글 == 새 글꼴로 줄인 글
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        label.ensurePolished()
+        width = label.fontMetrics().horizontalAdvance(LONG) + 40
+        resize_synced(label, width, 60)
+        label.show()
+        assert not label.isElided(), "전제 — 다 들어감"
+        font = label.font()
+        font.setPixelSize(2 * label.fontMetrics().height())
+        label.setFont(font)
+        expected = QFontMetrics(font).elidedText(LONG, Qt.TextElideMode.ElideRight, width)
+        assert label.isElided() and label.shownText() == expected
+
+    def test_repaint_at_the_same_width_does_not_elide_again(
+        self, host: QWidget, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """글 · 폭 · 글꼴이 그대로면 다시 그려도 말줄임 계산을 하지 않아야 한다 (#232).
+
+        폭 = 글 폭 ÷ 2, 세 번 그림 -> 계산 0번, 폭을 바꾸고 그림 -> 계산 1번
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        label.ensurePolished()
+        width = label.fontMetrics().horizontalAdvance(LONG) // 2
+        resize_synced(label, width, 30)
+        label.show()
+        label.grab()
+        widths: list[int] = []
+        original = ElidingLabel._fit
+
+        def counted(self: ElidingLabel, width: int) -> tuple[str, bool]:
+            widths.append(width)
+            return original(self, width)
+
+        monkeypatch.setattr(ElidingLabel, "_fit", counted)
+        for _ in range(3):
+            label.grab()
+        assert widths == []
+        resize_synced(label, width - 20, 30)
+        label.grab()
+        assert widths == [width - 20]
+
+    def test_accessible_name_is_the_full_text_when_elided(self, host: QWidget) -> None:
+        """잘린 라벨이면 접근성 이름이 전체 글이어야 한다.
+
+        폭 60 -> 잘림, QAccessible 이름 == 전체 글
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        resize_synced(label, 60, 30)
+        label.show()
+        assert label.isElided(), "전제 — 잘림"
+        interface = QAccessible.queryAccessibleInterface(label)
+        assert interface.text(QAccessible.Text.Name) == LONG
+
+
+class _LayoutRequests(QObject):
+    """위젯이 받은 레이아웃 요청 이벤트 수를 센다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt의 이름
+        self.count += event.type() == QEvent.Type.LayoutRequest
+        return False
+
+
+def _eliding() -> ElidingLabel:
+    label = ElidingLabel(tip_when_elided=True)
+    label.setText(LONG)
+    return label
+
+
+def _path() -> PathLabel:
+    label = PathLabel()
+    label.setPathParts("D:/first/second/third/last folder name", "D:/…/", "last folder name")
+    return label
+
+
+def _two_line() -> TwoLineLabel:
+    label = TwoLineLabel(tip_when_elided=True)
+    label.setLines("The first sentence of the notice", "The second sentence is longer than it")
+    return label
+
+
+@pytest.mark.parametrize("make", [_eliding, _path, _two_line])
+def test_width_change_does_not_ask_for_a_new_layout(
+    host: QWidget, monkeypatch: pytest.MonkeyPatch, make: Callable[[], ElidingLabel]
+) -> None:
+    """레이아웃에 든 라벨의 폭만 바뀌면 `QLabel.setText`도 레이아웃 요청도 없어야 한다 (#232).
+
+    폭 = 전체 글 폭 + 40 → ÷ 2 → ÷ 4 → 전체 글 폭 + 40, 보이는 글은 폭마다 달라짐
+    -> setText 호출 0, 부모의 LayoutRequest 0. 글을 바꾸면 LayoutRequest 1 이상(세기가 살아 있음)
+    """
+    box = QWidget(host)
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    label = make()
+    row.addWidget(label)
+    label.ensurePolished()
+    wide = label.fontMetrics().horizontalAdvance(label.text()) + 40
+    box.show()
+    resize_synced(box, wide, 60)
+    QApplication.processEvents()
+
+    calls: list[str] = []
+    original = QLabel.setText
+
+    def counted(self: QLabel, text: str) -> None:
+        calls.append(text)
+        original(self, text)
+
+    monkeypatch.setattr(QLabel, "setText", counted)
+    requests = _LayoutRequests()
+    box.installEventFilter(requests)
+    seen = []
+    for width in (wide // 2, wide // 4, wide):
+        resize_synced(box, width, 60)
+        QApplication.processEvents()
+        assert label.width() == width, "전제 — 라벨 폭이 부모 폭을 따름"
+        seen.append(label.shownText())
+    assert len(set(seen)) == 3, "전제 — 폭마다 보이는 글이 다름"
+    assert (calls, requests.count) == ([], 0)
+
+    label.setText("another text")
+    QApplication.processEvents()
+    assert calls == ["another text"] and requests.count >= 1
+
+
+def test_pointer_entering_an_elided_label_sets_the_tooltip_property(host: QWidget) -> None:
+    """폭이 바뀐 뒤 포인터가 들어오면 Qt가 읽는 툴팁 속성이 현재 폭에 맞아야 한다.
+
+    폭 60으로 줄이고 들어감 -> 속성 == 전체 글, 글 폭 + 40으로 넓히고 들어감 -> 속성 ""
+    """
+    label = ElidingLabel(host, tip_when_elided=True)
+    label.setText(LONG)
+    label.show()
+    wide = label.fontMetrics().horizontalAdvance(LONG) + 40
+    for width, tip in ((wide, ""), (60, LONG), (wide, "")):
+        resize_synced(label, width, 20)
+        point = QPointF(2, 2)
+        QApplication.sendEvent(label, QEnterEvent(point, point, point))
+        assert (QWidget.toolTip(label), label.toolTip()) == (tip, tip), width
+
+
+def test_widening_under_the_pointer_shows_no_stale_tooltip(host: QWidget) -> None:
+    """포인터가 있는 동안 라벨이 넓어져 글이 다 보이면 Qt 툴팁 이벤트에 옛 툴팁이 뜨지 않아야 한다.
+
+    말풍선 필터를 건 라벨, 폭 60에서 포인터가 들어옴 -> 글 폭 + 40으로 넓힘 -> Qt가 읽는 툴팁 속성 "",
+    툴팁 이벤트 뒤 QToolTip의 글 != 전체 글
+    """
+    label = ElidingLabel(host, tip_when_elided=True)
+    label.setText(LONG)
+    install_tips(label)
+    label.show()
+    label.ensurePolished()
+    resize_synced(label, 60, 20)
+    point = QPointF(2, 2)
+    label.setAttribute(Qt.WidgetAttribute.WA_UnderMouse)  # 실제 들어감에서 Qt가 세우는 값
+    QApplication.sendEvent(label, QEnterEvent(point, point, point))
+    assert QWidget.toolTip(label) == LONG, "전제 — 잘린 폭에서 툴팁이 달림"
+
+    resize_synced(label, label.fontMetrics().horizontalAdvance(LONG) + 40, 20)
+    QApplication.sendEvent(
+        label, QHelpEvent(QEvent.Type.ToolTip, QPoint(2, 2), label.mapToGlobal(QPoint(2, 2)))
+    )
+    try:
+        assert QWidget.toolTip(label) == ""
+        assert QToolTip.text() != LONG
+    finally:
+        QToolTip.hideText()
+        hide_tip(label)

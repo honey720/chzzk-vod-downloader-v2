@@ -362,8 +362,6 @@ class TestSlotColumn:
     def test_long_failure_reason_is_elided_but_the_tooltip_keeps_the_whole_text(self, qapp) -> None:
         """긴 사유는 3행에서 ElideRight로 잘릴 수 있다 — 전문은 툴팁이 준다.
         (ko 실측: 640px에서 9종 중 2종이 잘린다 — 후처리 손상·시청 권한 안내)"""
-        from PySide6.QtWidgets import QLabel
-
         widget = _make_widget(qapp, DownloadState.FAILED)
         reason = (
             "Postprocessing failed because the received segments look corrupted, please download again "
@@ -372,7 +370,7 @@ class TestSlotColumn:
         widget.item.stateMessage = reason
         widget.setData(widget.item, 0)
         resize_synced(widget, 640, widget.sizeHint().height())
-        assert QLabel.text(widget.statusLabel) != widget.statusLabel.text(), (
+        assert widget.statusLabel.shownText() != widget.statusLabel.text(), (
             "이 폭에서 안 잘렸다 — 전제 확인"
         )
         assert reason in widget.statusLabel.toolTip(), "잘린 사유의 전문이 툴팁에 없다"

@@ -15,12 +15,12 @@ progress·fileSize·delete)에 `Ignored` 정책 라벨이 둘 이상 + `Expandin
 설계했다(호출부가 "지금 제목이 뭐야"를 물을 때 잘린 값을 받으면 안 되므로).
 그 결과 **`.text()`를 쓰는 검증은 라벨이 화면에서 완전히 안 보여도 항상
 통과한다** — 라벨 종류를 바꾼 게 검증 대상 자체를 무력화한 셈이다. 이
-파일은 `QLabel.text(widget)`(부모 클래스 접근자, 실제 렌더링 문자열)로
+파일은 `ElidingLabel.shownText()`(현재 폭에서 그리는 글)로
 검증해 이 사각지대를 없앤다.
 """
 
 import pytest
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
@@ -88,13 +88,13 @@ def _make_item(content_type="video", title="제목", channel="채널") -> Conten
 
 
 def _rendered(label) -> str:
-    """실제 화면에 그려지는 문자열 — `ElidingLabel`이면 부모 접근자를 쓴다.
+    """실제 화면에 그려지는 문자열 — `ElidingLabel`이면 `shownText()`를 쓴다.
 
     `label.text()`를 쓰면 `ElidingLabel`의 경우 원문 전체가 돌아와 이
     테스트의 목적(렌더 회귀 검출) 자체가 무력화된다 — 절대 쓰지 않는다.
     """
     if type(label).__name__ == "ElidingLabel":
-        return QLabel.text(label)
+        return label.shownText()
     return label.text()
 
 
