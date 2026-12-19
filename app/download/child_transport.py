@@ -16,6 +16,9 @@
   때(terminate · kill) 그 그룹 전체에 신호를 보낸다(``os.killpg``) — 엔진이 띄운 ffmpeg와 Linux
   onefile 부트스트랩 아래의 실제 엔진도 함께 끝난다 (#832). 새 세션이라 터미널의 Ctrl+C(SIGINT)는
   엔진에 닿지 않는다 — 엔진은 앱이 끝날 때 명령 파이프 EOF로 끝난다
+- 그룹이 있는 엔진은 끝난 것을 회수하지 않고 본다(``os.waitid``의 ``WNOWAIT``). 엔진이 스스로
+  끝났으면 그룹에 남은 ffmpeg를 kill한 뒤 회수한다 — 회수하기 전에는 그룹 id(= 엔진 pid)가 다시
+  쓰이지 않아 다른 그룹에 신호가 가지 않는다. 회수는 끝내기 잠금 안에서만 한다 (#836)
 - JSON으로 보낼 수 없는 옆 넘기기(``handover``)는 없다
 - 명령은 쓰기 스레드가 쓴다(``send``는 큐에 넣고 바로 돌아온다). 엔진이 명령을 읽지 않아 파이프가
   차도 부른 스레드(메인)가 막히지 않는다 (#825)
@@ -59,6 +62,9 @@ _CREATE_NO_WINDOW = 0x08000000
 CLOSE_WAIT_SECONDS = 2.0
 # terminate 뒤 끝나기를 기다리는 한도(초). 넘으면 kill한다(설계 3.3 — 오너 12-16 J694-3)
 KILL_WAIT_SECONDS = 2.0
+# 회수하지 않고 엔진의 끝을 되풀이해 볼 때 쉬는 시간의 처음 값 · 상한(초) — Popen.wait와 같다
+_PEEK_FIRST_SECONDS = 0.0005
+_PEEK_MAX_SECONDS = 0.05
 # Nuitka로 컴파일한 실행 파일인지 — Nuitka는 컴파일한 모듈에 __compiled__를 둔다
 _COMPILED = "__compiled__" in globals()
 # 이 실행을 띄운 실행 파일 — 불러올 때 절대 경로로 굳힌다. 컴파일한 실행 파일의 sys.executable은
@@ -120,6 +126,9 @@ class ChildProcessTransport:
         # ■의 kill이 불렸다 — 잠금을 기다리기 전에 세운다. 먼저 잠금을 쥔 close가 엔진을 회수하면 이
         # 표시를 보고 그룹에 남은 프로세스를 kill한다 (#832)
         self._kill_requested = False
+        # 엔진이 스스로 끝났다(앱이 끝내기 전의 통지 EOF · 프로세스 끝) — 누가 회수하든 그 전에
+        # 그룹에 남은 프로세스를 kill한다 (#836)
+        self._died = False
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
         self.unusable = False  # 프로토콜 번호가 달라 쓰지 않는 엔진이다 — 대리가 끝낸다
@@ -201,11 +210,17 @@ class ChildProcessTransport:
 
         첫 통지는 ``ready``여야 한다 — 그 전에 온 줄은 버린다. ``ready``는 돌려주지 않고
         ``self.ready``에 둔다.
+
+        앱이 끝내지 않은 엔진의 EOF면 엔진이 띄운 프로세스를 끝낸 뒤 돌려준다(``_end_dead_engine``) —
+        대리가 실패를 알려 다음 제출이 같은 파일을 쓰기 전에 남은 ffmpeg를 끝낸다 (#836).
         """
         while True:
             raw = self._notices.readline()
             if not raw:
+                died = not self.closing
                 self._release()
+                if died:
+                    self._end_dead_engine()
                 return None
             line = raw.rstrip("\n")
             if self.ready is not None:
@@ -226,8 +241,86 @@ class ChildProcessTransport:
             pass
 
     def exited(self) -> bool:
-        """엔진 프로세스가 끝났는지. 테스트의 파이프(프로세스 없음)는 늘 False."""
-        return self.process is not None and self.process.poll() is not None
+        """엔진 프로세스가 끝났는지. 테스트의 파이프(프로세스 없음)는 늘 False.
+
+        엔진이 스스로 끝났으면 그룹에 남은 프로세스를 kill하고 회수한다. 앱이 끝내는 중
+        (``closing``)이면 회수하지 않는다 — ``close`` · ``kill``이 회수한다. 다른 스레드가 끝내기
+        잠금을 쥐고 있으면 기다리지 않는다 — 그쪽이 ``_died``를 보고 정리한다 (#836).
+        """
+        if self.process is None or not self._ended():
+            return False
+        # 끝난 것을 본 뒤에 closing을 읽는다 — 앱이 끝낸 엔진을 스스로 끝난 것으로 보지 않게
+        if self.own_group and not self.closing:
+            self._died = True
+            if self._end_lock.acquire(blocking=False):
+                try:
+                    self._reap()
+                finally:
+                    self._end_lock.release()
+        return True
+
+    def _end_dead_engine(self) -> None:
+        """스스로 끝난 엔진의 그룹에 남은 프로세스를 kill하고 엔진을 회수한다. 읽기 스레드가 EOF에서 부른다.
+
+        EOF는 프로세스의 끝보다 조금 먼저 올 수 있어 ``KILL_WAIT_SECONDS``까지 끝을 기다린다. 그
+        안에 끝나지 않으면 신호를 보내지 않고 둔다. 그룹이 없는 엔진(Windows · 테스트의 파이프)은
+        할 일이 없다 (#836).
+        """
+        if self.process is None or not self.own_group:
+            return
+        self._died = True
+        if not self._wait_ended(KILL_WAIT_SECONDS):
+            logger.warning("통지 EOF 뒤에도 엔진이 끝나지 않았다: pid %d", self.process.pid)
+            return
+        with self._end_lock:
+            self._reap()
+
+    def _ended(self) -> bool:
+        """엔진이 끝났는지 본다 — 그룹이 있는 엔진은 회수하지 않는다(``WNOWAIT``) (#836)."""
+        process = self.process
+        if process.returncode is not None:
+            return True
+        if not self.own_group:
+            return process.poll() is not None
+        try:
+            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            return os.waitid(os.P_PID, process.pid, flags) is not None
+        except ChildProcessError:
+            return process.poll() is not None  # 이미 회수됐다 — poll이 returncode를 채운다
+
+    def _wait_ended(self, timeout: float) -> bool:
+        """``timeout``초 안에 엔진이 끝나는지 기다린다 — 그룹이 있는 엔진은 회수하지 않는다 (#836)."""
+        if not self.own_group:
+            try:
+                self.process.wait(timeout)
+                return True
+            except subprocess.TimeoutExpired:
+                return False
+        deadline = time.monotonic() + timeout
+        delay = _PEEK_FIRST_SECONDS
+        while not self._ended():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(delay, left))
+            delay = min(delay * 2, _PEEK_MAX_SECONDS)
+        return True
+
+    def _reap(self, *, forced: bool = False) -> None:
+        """끝난 엔진을 회수한다. 정상 종료가 아니면 회수하기 전에 그룹에 남은 프로세스를 kill한다.
+
+        끝난 것을 확인한 뒤(``_ended`` · ``_wait_ended``) 끝내기 잠금 안에서 부른다. 이미 회수된
+        엔진이면 신호를 보내지 않는다 — 그룹 id가 다른 그룹에 다시 쓰였을 수 있다 (#836).
+
+        Args:
+            forced: 앱이 terminate로 끝냈다. ■의 ``kill``이 불렸거나 엔진이 스스로 끝났으면 이
+                값과 상관없이 남은 프로세스를 kill한다
+        """
+        if self.process.returncode is not None:
+            return
+        if forced or self._kill_requested or self._died:
+            self._end_group_rest()
+        self.process.wait()
 
     def close(self, timeout: float = CLOSE_WAIT_SECONDS) -> None:
         """명령 파이프를 닫아 엔진을 끝낸다. 한도 안에 끝나지 않으면 terminate · kill한다.
@@ -264,28 +357,24 @@ class ChildProcessTransport:
 
         끝내기 신호를 보낸 뒤에 로그를 쓴다 — 로그 핸들러 잠금이 신호를 늦추지 않게.
 
-        그룹에 남은 프로세스는 이 호출이 엔진을 회수한 바로 뒤에만 kill한다(``_end_group_rest``).
-        이미 회수된 엔진이면 신호를 보내지 않는다 — 그룹이 비었으면 그 번호가 다른 프로세스 그룹에
-        다시 쓰였을 수 있다(``Popen.send_signal``이 회수한 pid에 보내지 않는 것과 같다) (#832).
+        그룹에 남은 프로세스는 이 호출이 엔진을 회수하기 바로 전에 kill한다(``_reap``). 이미 회수된
+        엔진이면 신호를 보내지 않는다 — 그룹이 비었으면 그 번호가 다른 프로세스 그룹에 다시 쓰였을
+        수 있다(``Popen.send_signal``이 회수한 pid에 보내지 않는 것과 같다) (#832, #836).
 
-        ■의 ``kill``이 불렸으면(``_kill_requested``) 엔진이 ``grace`` 안에(이미) 끝났어도 그룹에
-        남은 프로세스를 kill한다 — 그 ``kill``이 잠금을 기다리는 동안 ``close``가 엔진을 회수해도
-        같다. ``kill`` 없는 정상 끝내기(``close``)는 엔진이 한도 안에 끝나면 신호를 보내지 않는다.
+        ■의 ``kill``이 불렸거나(``_kill_requested``) 엔진이 스스로 끝났으면(``_died``) 엔진이
+        ``grace`` 안에(이미) 끝났어도 그룹에 남은 프로세스를 kill한다 — 그 ``kill``이 잠금을 기다리는
+        동안 ``close``가 엔진을 회수해도 같다. 정상 끝내기(``close``)는 엔진이 한도 안에 끝나면
+        신호를 보내지 않는다.
 
         Returns:
             엔진 프로세스가 끝난 것을 확인했는지
         """
         with self._end_lock:
-            process = self.process
-            if process.returncode is not None:
+            if self.process.returncode is not None:
                 return True
-            try:
-                process.wait(grace)
-                if self._kill_requested:
-                    self._end_group_rest()
+            if self._wait_ended(grace):
+                self._reap()
                 return True
-            except subprocess.TimeoutExpired:
-                pass
             return self._force_end(grace)
 
     def _force_end(self, grace: float) -> bool:
@@ -293,25 +382,21 @@ class ChildProcessTransport:
         process = self.process
         self._signal(kill=False)
         logger.warning("엔진이 %.1f초 안에 끝나지 않아 terminate했다: pid %d", grace, process.pid)
-        try:
-            process.wait(KILL_WAIT_SECONDS)
-            self._end_group_rest()
+        if self._wait_ended(KILL_WAIT_SECONDS):
+            self._reap(forced=True)
             return True
-        except subprocess.TimeoutExpired:
-            pass
         self._signal(kill=True)
         logger.warning("엔진이 terminate 뒤에도 끝나지 않아 kill했다: pid %d", process.pid)
-        try:
-            process.wait(KILL_WAIT_SECONDS)
+        if self._wait_ended(KILL_WAIT_SECONDS):
+            self._reap(forced=True)
             return True
-        except subprocess.TimeoutExpired:
-            logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
-            return False
+        logger.error("엔진이 kill 뒤에도 끝나지 않았다: pid %d", process.pid)
+        return False
 
     def _end_group_rest(self) -> None:
-        """엔진을 회수한 바로 뒤 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832).
+        """끝난 엔진을 회수하기 전에 그룹에 남은 프로세스를 kill한다 — 자기 그룹일 때만 (#832, #836).
 
-        ``wait``는 엔진 프로세스 하나의 끝만 확인한다. 엔진이 띄운 프로세스가 SIGTERM을 무시하면
+        ``_wait_ended``는 엔진 프로세스 하나의 끝만 확인한다. 엔진이 띄운 프로세스가 SIGTERM을 무시하면
         엔진만 끝나고 그 프로세스는 남는다. 일시정지로 SIGSTOP된 ffmpeg도 SIGTERM을 처리하지 못해 남는다
         (SIGKILL은 멈춘 프로세스에도 듣는다). 끝난 엔진의 일을 이어 받을 쪽이 없으니 바로 SIGKILL한다.
         기다리지 않는다(끝내기 한도는 그대로). 남은 것이 없으면 넘어간다.
