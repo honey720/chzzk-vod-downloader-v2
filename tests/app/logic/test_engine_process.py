@@ -586,11 +586,13 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
 # ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
 # "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남) | "exits-on-go"
-# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남) | "ready-N"(프로토콜 번호 N인 ready를 쓰고 잠). 자식은 신호 처리를 세운 뒤 자기 pid를
-# 「파일.child」에 적는다
+# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남) | "exits-on-eof"(명령 파이프의 EOF를 읽으면 0으로
+# 끝남) | "ready-N"(프로토콜 번호 N인 ready를 쓰고 잠) · 자식의 표준 출력 "holds"(엔진의 통지 파이프를
+# 물려받음 — 엔진이 끝나도 EOF가 오지 않음) | "devnull"(엔진이 끝나면 EOF가 옴). 자식은 신호 처리를 세운 뒤
+# 자기 pid를 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
-pid_file, state, engine = sys.argv[1], sys.argv[2], sys.argv[3]
+pid_file, state, engine, output = sys.argv[1:5]
 grandchild_code = (
     "import os, signal, sys, time\n"
     "if sys.argv[2] == 'ignores-term':\n"
@@ -600,7 +602,8 @@ grandchild_code = (
     "time.sleep(120)\n"
 )
 grandchild = subprocess.Popen(
-    [sys.executable, "-c", grandchild_code, pid_file + ".child", state]
+    [sys.executable, "-c", grandchild_code, pid_file + ".child", state],
+    stdout=subprocess.DEVNULL if output == "devnull" else None,
 )
 while not os.path.exists(pid_file + ".child"):
     time.sleep(0.01)
@@ -610,7 +613,9 @@ os.replace(pid_file + ".child", pid_file)
 if engine == "exits-on-go":
     while not os.path.exists(pid_file + ".go"):
         time.sleep(0.01)
-if engine in ("exits", "exits-on-go"):
+if engine == "exits-on-eof":
+    sys.stdin.buffer.read()
+if engine in ("exits", "exits-on-go", "exits-on-eof"):
     os._exit(0)
 if engine.startswith("ready-"):
     print('{"t":"ready","protocol":%s,"pid":%d}' % (engine[6:], os.getpid()), flush=True)
@@ -619,13 +624,13 @@ time.sleep(120)
 
 
 def _launch_spawning_engine(
-    tmp_path: Path, state: str = "running", engine: str = "stays"
+    tmp_path: Path, state: str = "running", engine: str = "stays", output: str = "holds"
 ) -> tuple[ChildProcessTransport, int]:
     """자식 하나를 띄운 엔진 대역을 launch하고 전송과 그 자식의 pid를 돌려준다."""
     pid_file = tmp_path / "grandchild.pid"
     transport = ChildProcessTransport.launch(
         str(tmp_path),
-        command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state, engine],
+        command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state, engine, output],
     )
     deadline = time.monotonic() + WAIT
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -837,6 +842,44 @@ def test_kill_returns_when_the_group_signal_is_not_permitted(
     finally:
         monkeypatch.undo()
         _force_end(grandchild)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows는 잡 객체로 함께 끝낸다")
+@pytest.mark.parametrize("output", ["devnull", "holds"])
+def test_engine_that_dies_by_itself_leaves_no_child(tmp_path: Path, output: str) -> None:
+    """macOS · Linux에서 받는 중 엔진이 스스로 끝나면 엔진이 띄운 자식도 한도 안에 끝나야 한다(#836).
+
+    자식 하나(120초 잠)를 띄우고 표지 파일이 생기면 스스로 끝나는 엔진 대역을 launch → 제출
+    → 표지 파일을 만들어 엔진을 끝냄
+    (devnull: 통지 EOF가 옴 · holds: 자식이 통지 파이프를 쥐어 엔진이 끝나도 EOF가 오지 않음)
+    -> 실패 키 "Engine stopped" 1번 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-on-go", output=output)
+    client = EngineClient(lambda: transport)
+    keys: list[str | None] = []
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        job = client.submit(
+            content,
+            data=DownloadData.from_content(content),
+            on_failed_key=lambda key, counters: keys.append(key),
+        )
+        assert _alive(grandchild)  # 대조군: 엔진이 끝나기 전에는 자식이 돈다
+
+        (tmp_path / "grandchild.pid.go").write_text("", encoding="utf-8")
+
+        assert job.wait(WAIT)
+        assert keys == [ENGINE_STOPPED_KEY]
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
         transport.process.wait()
 
 
