@@ -643,6 +643,9 @@ class EngineClient:
                 if getattr(transport, "unusable", False):
                     self._end_unready(transport, "프로토콜 번호가 다르다")
                     return
+                if getattr(transport, "unended", False):
+                    self._end_unready(transport, "통지 EOF 뒤에도 끝나지 않는다")
+                    return
                 # 같은 프로세스 전송은 끝이 없다 — 지금까지처럼 조용히 끝난다(전송 · 시도 그대로)
                 if _heartbeats(transport):
                     self._transport_ended(transport)
@@ -705,9 +708,10 @@ class EngineClient:
                 exited = None
 
     def _end_unready(self, transport: EngineTransport, why: str) -> None:
-        """쓸 수 있게 되지 못한 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
+        """쓸 수 없는 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
 
-        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르면 읽기 스레드가 부른다.
+        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르거나 통지 EOF 뒤 엔진의 끝을
+        확인하지 못하면(``unended``, #836) 읽기 스레드가 부른다.
 
         끝내기가 돌아온 뒤 실패를 넘긴다. 실패를 받은 쪽이 곧바로 다음 카드를 제출하므로, 먼저 넘기면
         두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다(``_fail_unended``) — 넘기지 않으면

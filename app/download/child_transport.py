@@ -131,6 +131,8 @@ class ChildProcessTransport:
         self._died = False
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
+        # 통지 EOF 뒤 강제로 끝내도 엔진의 끝을 확인하지 못했다 — 대리가 다시 끝낸다 (#836)
+        self.unended = False
         self.unusable = False  # 프로토콜 번호가 달라 쓰지 않는 엔진이다 — 대리가 끝낸다
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
         self._commands = io.TextIOWrapper(
@@ -267,11 +269,12 @@ class ChildProcessTransport:
 
         EOF는 프로세스의 끝보다 조금 먼저 올 수 있어 ``KILL_WAIT_SECONDS``까지 끝을 기다린다. 그 안에
         끝나지 않으면 terminate · kill한다 — 대리는 EOF가 온 엔진을 죽은 것으로 보고 다음 제출에서 새
-        엔진을 띄우므로, 남겨 두면 두 엔진이 같은 파일을 쓸 수 있다. 그룹이 없는 엔진(Windows ·
+        엔진을 띄우므로, 남겨 두면 두 엔진이 같은 파일을 쓸 수 있다. kill 뒤에도 끝을 확인하지 못하면
+        ``unended``를 세운다 — 대리가 그 엔진을 놓치지 않고 앱을 닫을 때까지 다시 끝낸다. 그룹이 없는 엔진(Windows ·
         테스트의 파이프)은 할 일이 없다 (#836).
         """
         if self.process is not None and self.own_group:
-            self._end_process(KILL_WAIT_SECONDS)
+            self.unended = not self._end_process(KILL_WAIT_SECONDS)
 
     def _ended(self) -> bool:
         """엔진이 끝났는지 본다 — 그룹이 있는 엔진은 회수하지 않는다(``WNOWAIT``) (#836)."""
@@ -551,7 +554,8 @@ def run_engine_check(argv: Sequence[str] = ()) -> int:
                 ok = _check_kill(transport, data_dir, result)
             else:
                 transport.close(timeout=ENGINE_CHECK_SECONDS)
-                result["engine_exit"] = transport.process.poll()
+                # close가 회수한 값만 읽는다 — 여기서 poll로 회수하면 끝내기 잠금 밖의 회수가 된다 (#836)
+                result["engine_exit"] = transport.process.returncode
                 ok = bool(result.get("ready")) and result.get("engine_exit") == 0
             result["files"] = _check_files(os.path.join(data_dir, "logs"))
     shutil.rmtree(data_dir, ignore_errors=True)
@@ -585,7 +589,7 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     ended = transport.kill()
     result["kill_returned"] = ended
     result["kill_seconds"] = round(time.monotonic() - started, 3)
-    result["engine_exit"] = transport.process.poll()
+    result["engine_exit"] = transport.process.returncode
     try:
         left = _engine_processes(pids, data_dir)
         result["left_after_kill"] = left

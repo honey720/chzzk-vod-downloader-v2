@@ -511,9 +511,7 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
 
     class Process:
         pid = 101
-
-        def poll(self) -> int:
-            return -15
+        returncode = -15
 
     class Transport:
         process = Process()
@@ -954,6 +952,57 @@ def test_engine_that_outlives_its_notice_eof_is_ended(tmp_path: Path) -> None:
         assert transport.process.returncode is not None
         assert _gone_within(grandchild, GONE_WAIT)
     finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_engine_left_after_its_notice_eof_is_ended_again_at_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통지 EOF 뒤 강제로 끝내도 끝을 확인하지 못한 엔진은 실패만 알리고 앱을 닫을 때 다시 끝내야 한다(#836).
+
+    통지 파이프만 닫은 채 자는 엔진 대역을 launch → 강제 끝내기가 확인 실패(False)를 돌려주는 대역
+    → 제출 → 실패를 받은 뒤 대역을 풀고 shutdown
+    -> shutdown 전: 실패 키 "Engine stopped" 1번 · 시도의 ended 없음 · 엔진이 아직 돎
+    -> shutdown 뒤: ended가 옴 · 엔진이 회수됨 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, engine="closes-output", output="devnull"
+    )
+    client = EngineClient(lambda: transport)
+    keys: list[str | None] = []
+    failed = threading.Event()
+
+    def on_failed(key: str | None, counters: object) -> None:
+        keys.append(key)
+        failed.set()
+
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        monkeypatch.setattr(transport, "_force_end", lambda grace: False)
+        job = client.submit(
+            content, data=DownloadData.from_content(content), on_failed_key=on_failed
+        )
+        assert failed.wait(WAIT)
+        assert keys == [ENGINE_STOPPED_KEY]
+        assert not job.wait(0.5)
+        assert transport.process.returncode is None
+
+        monkeypatch.undo()
+        _call_with_timeout(lambda: (client.shutdown(),), WAIT)
+
+        assert job.wait(WAIT)
+        assert transport.process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        monkeypatch.undo()
         _force_end(grandchild)
         _force_end(transport.process.pid)
         transport.process.wait()
