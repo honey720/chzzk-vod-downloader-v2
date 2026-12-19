@@ -28,7 +28,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import QEvent, QObject, QRect
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QStyleFactory
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QStyleFactory, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
@@ -387,6 +387,7 @@ def test_bench_resize(
         calls.wrap(QFontMetrics, "elidedText", "elidedText")
         calls.wrap(QFontMetrics, "horizontalAdvance", "horizontalAdvance")
         calls.wrap(QLabel, "setText", "label_set_text")
+        calls.wrap(QWidget, "setVisible", "set_visible")
         calls.wrap(view_module._CardColumn, "_fitInPlace", "fitInPlace")
         calls.wrap(ContentItemWidget, "followWidth", "followWidth")
         calls.wrap(QBoxLayout, "itemAt", "itemAt")
