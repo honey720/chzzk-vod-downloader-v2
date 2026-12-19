@@ -1,5 +1,6 @@
 """엔진 프로세스 스위치 — 환경 변수 ``CVDV2_ENGINE_PROCESS``가 뷰모델의 엔진 전송을 고른다 (#825)."""
 
+import logging
 from collections.abc import Callable
 
 import pytest
@@ -53,15 +54,23 @@ def _transport_factory(viewmodel: download_viewmodel.DownloadViewModel) -> Calla
     return service._transport_factory
 
 
-def test_switch_on_launches_the_engine_process_with_the_app_data_dir(
-    qapp, monkeypatch: pytest.MonkeyPatch, made_services: list[dict], launches: list[str]
+@pytest.mark.parametrize("value", [None, "", "1"])
+def test_default_launches_the_engine_process_with_the_app_data_dir(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    made_services: list[dict],
+    launches: list[str],
+    value: str | None,
 ) -> None:
-    """CVDV2_ENGINE_PROCESS=1이면 뷰모델은 앱에서 서비스를 만들지 않고, 엔진을 앱 데이터 폴더로 띄워야 한다.
+    """CVDV2_ENGINE_PROCESS가 없거나 "0"이 아니면 뷰모델은 앱에서 서비스를 만들지 않고, 엔진을 앱 데이터 폴더로 띄워야 한다.
 
-    환경 변수 "1" → DownloadViewModel(content) → 대리의 전송 공장을 부름
+    환경 변수 없음 · "" · "1" → DownloadViewModel(content) → 대리의 전송 공장을 부름
     -> 만든 서비스 0개 · 띄우기가 받은 폴더 == settings.data_dir()
     """
-    monkeypatch.setenv(ENGINE_PROCESS_ENV, "1")
+    if value is None:
+        monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(ENGINE_PROCESS_ENV, value)
 
     viewmodel = download_viewmodel.DownloadViewModel(_Content())
     _transport_factory(viewmodel)()
@@ -70,45 +79,81 @@ def test_switch_on_launches_the_engine_process_with_the_app_data_dir(
     assert launches == [settings.data_dir()]
 
 
-@pytest.mark.parametrize("value", [None, "0", ""])
-def test_switch_off_keeps_the_in_process_engine(
+def test_switch_zero_uses_the_in_process_engine(
+    qapp, monkeypatch: pytest.MonkeyPatch, made_services: list[dict], launches: list[str]
+) -> None:
+    """CVDV2_ENGINE_PROCESS=0이면 뷰모델은 앱에서 서비스를 만들고 첫 제출의 전송은 같은 프로세스여야 한다.
+
+    환경 변수 "0" → DownloadViewModel(content) → 대리의 전송 공장을 부름
+    -> 만든 서비스 1개 · 띄우기 0번
+    """
+    monkeypatch.setenv(ENGINE_PROCESS_ENV, "0")
+
+    viewmodel = download_viewmodel.DownloadViewModel(_Content())
+    _transport_factory(viewmodel)()
+
+    assert len(made_services) == 1
+    assert launches == []
+
+
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [
+        (None, "엔진: 자식 프로세스 전송"),
+        ("0", "엔진: 같은 프로세스 전송 (CVDV2_ENGINE_PROCESS=0)"),
+    ],
+)
+def test_log_names_the_engine_transport(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
     made_services: list[dict],
     launches: list[str],
+    caplog: pytest.LogCaptureFixture,
     value: str | None,
+    line: str,
 ) -> None:
-    """CVDV2_ENGINE_PROCESS가 없거나 "1"이 아니면 뷰모델은 지금처럼 앱에서 서비스를 만들고 엔진을 띄우지 않아야 한다.
+    """첫 제출의 전송을 만들면 어느 전송으로 받는지 로그에 한 줄 남아야 한다.
 
-    환경 변수 없음 · "0" · "" → DownloadViewModel(content)
-    -> 만든 서비스 1개 · 띄우기 0번
+    환경 변수 없음 · "0" → DownloadViewModel(content) → 대리의 전송 공장을 부름
+    -> 「엔진: 」으로 시작하는 로그가 그 전송의 한 줄
     """
     if value is None:
         monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
     else:
         monkeypatch.setenv(ENGINE_PROCESS_ENV, value)
 
-    download_viewmodel.DownloadViewModel(_Content())
+    with caplog.at_level(logging.INFO, logger=download_viewmodel.__name__):
+        viewmodel = download_viewmodel.DownloadViewModel(_Content())
+        _transport_factory(viewmodel)()
 
-    assert len(made_services) == 1
-    assert launches == []
+    lines = [r.getMessage() for r in caplog.records if r.name == download_viewmodel.__name__]
+    assert [text for text in lines if text.startswith("엔진: ")] == [line]
 
 
-def test_switch_on_falls_back_to_in_process_when_settings_are_in_memory(
-    qapp, monkeypatch: pytest.MonkeyPatch, made_services: list[dict], launches: list[str]
+def test_settings_in_memory_use_the_in_process_engine(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    made_services: list[dict],
+    launches: list[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """CVDV2_ENGINE_PROCESS=1이어도 설정이 메모리 모드면 첫 제출의 전송은 같은 프로세스여야 한다.
+    """기본 전송이어도 설정이 메모리 모드면 첫 제출의 전송은 같은 프로세스고 로그도 그렇게 남아야 한다.
 
-    환경 변수 "1" · settings.in_memory_mode() 참 → DownloadViewModel(content) → 대리의 전송 공장을 부름
-    -> 띄우기 0번 · 앱에서 만든 서비스 1개(공장을 부를 때)
+    환경 변수 없음 · settings.in_memory_mode() 참 → DownloadViewModel(content) → 대리의 전송 공장을 부름
+    -> 띄우기 0번 · 앱에서 만든 서비스 1개(공장을 부를 때) · 「엔진: 」 로그는 메모리 모드 한 줄
     """
-    monkeypatch.setenv(ENGINE_PROCESS_ENV, "1")
+    monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
     monkeypatch.setattr(settings, "in_memory_mode", lambda: True)
 
-    viewmodel = download_viewmodel.DownloadViewModel(_Content())
-    made_before_factory = len(made_services)
-    _transport_factory(viewmodel)()
+    with caplog.at_level(logging.INFO, logger=download_viewmodel.__name__):
+        viewmodel = download_viewmodel.DownloadViewModel(_Content())
+        made_before_factory = len(made_services)
+        _transport_factory(viewmodel)()
 
+    lines = [r.getMessage() for r in caplog.records if r.name == download_viewmodel.__name__]
+    assert [text for text in lines if text.startswith("엔진: ")] == [
+        "엔진: 설정이 메모리 모드라 자식 프로세스 대신 같은 프로세스로 받는다"
+    ]
     assert made_before_factory == 0
     assert launches == []
     assert len(made_services) == 1

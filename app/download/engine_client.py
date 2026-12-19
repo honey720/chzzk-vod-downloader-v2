@@ -25,6 +25,8 @@
     그 전송의 남은 시도를 ``Engine stopped`` 실패로 끝내고 전송을 버린다 — 다음 제출이 새로
     띄운다. 몇 번 죽어도 같다 — 알리기만 하고 시작을 막지 않는다(오너 12-18). 앱이 끝낸
     엔진(``closing``)의 EOF는 죽음으로 세지 않는다
+  - 띄우지 못함 — 실행 실패(``OSError``) · 프로토콜 번호가 다름 · ``READY_SECONDS`` 안에 ``ready``가
+    없음. 죽음과 같이 처리한다. 같은 프로세스 전송으로 바꾸지 않는다
   - 멈춤 — 통지(``heartbeat`` 포함)가 ``UNRESPONSIVE_SECONDS`` 동안 없음. 다시 오면 풀린다
 
   둘 다 ``watch``로 받은 콜백으로 알린다 — 읽기 · 감시 스레드에서 불린다
@@ -96,7 +98,11 @@ EXIT_EOF_GRACE_SECONDS = 1.0
 # 새 엔진을 띄우기 전에 ■로 끝내는 중인 엔진의 끝 확인을 기다리는 한도(초) — 끝내기의 terminate 뒤
 # 기다림과 kill 뒤 기다림을 합친 시간. 넘으면 기다리지 않고 새 엔진을 띄운다(오너 12-18)
 RETIRED_END_WAIT_SECONDS = 2 * KILL_WAIT_SECONDS
-ENGINE_STOPPED_KEY = "Engine stopped"  # 엔진이 죽어 끝난 시도의 안내 키 — 다음 제출이 다시 띄운다
+# 띄운 엔진의 ready를 기다리는 한도(초) — 넘으면 띄우지 못한 것으로 보고 끝낸다. onefile 실행 파일의
+# 풀기와 백신 검사 시간을 넉넉히 둔 값으로, 실행 파일 점검(ENGINE_CHECK_SECONDS)과 같다
+READY_SECONDS = 30.0
+# 엔진이 죽었거나 띄우지 못해 끝난 시도의 안내 키 — 다음 제출이 다시 띄운다
+ENGINE_STOPPED_KEY = "Engine stopped"
 
 _clock = time.monotonic  # 멈춤을 재는 시계 — 테스트가 바꿔 끼운다
 
@@ -113,9 +119,10 @@ class EngineTransport(Protocol):
         """통지 줄 하나를 기다려 받는다. 끝이면 None."""
 
 
-# 자식 전송은 이 밖에 ``heartbeats``(True) · ``closing`` · ``exited()`` · ``close()`` · ``kill()``을
-# 갖는다(``ChildProcessTransport``). 같은 프로세스 전송과 테스트의 전송 대역에는 없다 — 대리는
-# 없으면 죽지도 멈추지도 않는 전송으로 본다(``_heartbeats`` · ``_closing`` · ``_exited``)
+# 자식 전송은 이 밖에 ``heartbeats``(True) · ``closing`` · ``exited()`` · ``close()`` · ``kill()`` ·
+# ``ready``(받기 전 None) · ``unusable``을 갖는다(``ChildProcessTransport``). 같은 프로세스 전송과 테스트의 전송
+# 대역에는 없다 — 대리는 없으면 죽지도 멈추지도 않는 전송으로 본다(``_heartbeats`` · ``_closing`` ·
+# ``_exited`` · ``_awaits_ready``)
 
 
 class InProcessTransport:
@@ -193,6 +200,10 @@ class EngineJob:
         self.on_failed_key = on_failed_key
         self.on_failed_record = on_failed_record
         self.on_accepted = on_accepted  # 엔진이 예약한 구간 파일 경로를 받는다 (#818)
+        # 통지 하나를 넘기는 동안과 끝 처리(``_close_out``)에서 쥔다 — 실패로 끝낸 뒤에 앞서 확인을
+        # 지난 통지가 닿지 않게 한다. 통지를 넘기는 스레드가 끝 처리를 부를 수 있어 재진입을 허용한다.
+        # ``_lock``보다 먼저 잡는다
+        self.delivery = threading.RLock()
         self._lock = threading.Lock()
         self._pending = 0  # 보냈지만 답(state 통지)이 아직 오지 않은 상태 명령 수
         self._last_seq = 0  # 마지막으로 받은 seq
@@ -261,8 +272,11 @@ class EngineJob:
             return True
 
     def _close_out(self) -> bool:
-        """엔진의 끝으로 이 시도를 끝낸다고 적는다 — 이미 결과를 넘겼는지 돌려준다 (#825)."""
-        with self._lock:
+        """엔진의 끝으로 이 시도를 끝낸다고 적는다 — 이미 결과를 넘겼는지 돌려준다 (#825).
+
+        넘기는 중인 통지가 있으면 그 콜백이 끝나기를 기다린다.
+        """
+        with self.delivery, self._lock:
             self.closed_out = True
             return self.concluded
 
@@ -302,6 +316,7 @@ class EngineClient:
         # 끝내기 스레드가 아직 돌아오지 않은 끝내기 — 끝을 확인했거나 확인하지 못하고 끝나면 세운다.
         # 새 엔진을 띄우기 전에 기다린다(``_await_retired_ends``)
         self._ending: list[threading.Event] = []
+        self._launched_at = 0.0  # 지금 전송을 만든 때(_clock) — ready가 늦는지 잰다
         self._last_notice = 0.0  # 지금 전송의 마지막 통지를 받은 때(_clock)
         self._unresponsive = False  # 지금 전송이 멈춘 것으로 보인다
         self._resident: int | None = None  # 지금 엔진 프로세스의 상주 메모리(바이트) — heartbeat 값
@@ -353,7 +368,8 @@ class EngineClient:
         이어받기 모델(``content.section_resume``)은 기록으로 바꿔 싣는다. 구간을 정할 때 받은
         moov는 파일로 써 싣는다(#818) — 이 대리가 부르는 스레드(메인)에서 쓴다.
 
-        엔진을 띄우지 못했으면 그 시도를 실패로 끝낸다 — 실패 콜백은 다른 스레드에서 불린다.
+        엔진을 띄우지 못했으면 그 시도를 엔진 죽음과 같은 실패(``ENGINE_STOPPED_KEY``)로 끝낸다 —
+        실패 콜백은 다른 스레드에서 불린다.
 
         Args:
             log_info: 다운로드 로그 시작 정보 블록 — 이름 → 글, 적을 차례대로 (#825). 엔진이
@@ -389,7 +405,10 @@ class EngineClient:
             job.moov_file = moov_file
             # 띄운 직후 엔진이 죽어 끝 처리가 이 등록보다 먼저 끝났다 — 그 전송에 등록하면 이 시도를
             # 끝낼 곳이 없다. 끝 처리와 같은 잠금 안에서 본다 (#825)
-            stopped = transport is not None and _held(self._gone, transport)
+            # ready가 없어 끝내는 중인 전송도 같다 — 그 시도들의 실패를 이미 넘겼을 수 있다
+            stopped = transport is not None and (
+                _held(self._gone, transport) or any(held is transport for held in self._retired)
+            )
             if transport is not None and not stopped:
                 self._jobs[key] = job
         if transport is None:
@@ -398,7 +417,7 @@ class EngineClient:
         if stopped:
             logger.warning("제출하기 전에 엔진이 끝났다 — 이 시도를 실패로 끝낸다: %s", key)
             discard_moov_file(moov_file)
-            self._fail_unlaunched(job, ENGINE_STOPPED_KEY)
+            self._fail_unlaunched(job)
             return job
         if transport.handover is not None:
             transport.handover.hand(key)
@@ -520,7 +539,8 @@ class EngineClient:
                 transport = None
             if transport is not None:
                 self._transport = transport
-                self._last_notice = _clock()
+                self._launched_at = _clock()
+                self._last_notice = self._launched_at
                 self._unresponsive = False
                 self._resident = None
                 threading.Thread(
@@ -583,11 +603,11 @@ class EngineClient:
         except Exception:
             logger.exception("엔진 응답 상태를 넘기지 못했다")
 
-    def _fail_unlaunched(self, job: EngineJob, key: str | None = None) -> None:
+    def _fail_unlaunched(self, job: EngineJob) -> None:
         """엔진에 닿지 못한 시도를 실패로 끝낸다 — 실패 · ended 통지를 받은 것처럼 넘긴다 (#825).
 
-        띄우지 못했으면 안내 키 없이 끝낸다(#827) — 엔진이 멈춘 것이 아니다. 띄운 엔진이 제출 전에
-        죽었으면 ``ENGINE_STOPPED_KEY``로 끝낸다.
+        띄우지 못했을 때와 띄운 엔진이 제출 전에 죽었을 때 모두 ``ENGINE_STOPPED_KEY``로 끝낸다 —
+        어느 쪽이든 다음 제출이 다시 띄운다.
 
         다른 스레드에서 넘긴다. 콜백은 읽기 스레드에서 불린다는 계약이라, 뷰모델은 콜백을 받으면
         시그널을 emit하고 메인 스레드 슬롯에서 실패를 처리한다. ``submit``을 부른 스레드(메인)에서
@@ -597,7 +617,7 @@ class EngineClient:
 
         def fail() -> None:
             try:
-                _deliver_failure(job, key, DownloadCounters(), None)
+                _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
             except Exception:
                 logger.exception("엔진에 닿지 못한 실패를 넘기지 못했다: %s", job.key)
             finally:
@@ -620,6 +640,9 @@ class EngineClient:
         while True:
             line = transport.receive()
             if line is None:
+                if getattr(transport, "unusable", False):
+                    self._end_unready(transport, "프로토콜 번호가 다르다")
+                    return
                 # 같은 프로세스 전송은 끝이 없다 — 지금까지처럼 조용히 끝난다(전송 · 시도 그대로)
                 if _heartbeats(transport):
                     self._transport_ended(transport)
@@ -648,7 +671,7 @@ class EngineClient:
 
         통지가 ``UNRESPONSIVE_SECONDS`` 넘게 없으면 멈춤을 알린다(풀림은 읽기 스레드가 알린다).
         프로세스가 끝났는데 ``EXIT_EOF_GRACE_SECONDS`` 안에 EOF가 없으면 그 전송을 끝낸다.
-        ``shutdown``이 세대를 올리면 끝난다.
+        ``READY_SECONDS`` 안에 ``ready``가 없으면 엔진을 끝내고 죽음으로 처리한다. ``shutdown``이 세대를 올리면 끝난다.
         """
         exited: tuple[EngineTransport, float] | None = None  # 끝난 것을 본 전송과 그때
         while True:
@@ -664,6 +687,11 @@ class EngineClient:
                 stalled = not self._unresponsive and now - self._last_notice > UNRESPONSIVE_SECONDS
                 if stalled:
                     self._unresponsive = True
+                overdue = _awaits_ready(transport) and now - self._launched_at > READY_SECONDS
+            if overdue:
+                self._end_unready(transport, f"{READY_SECONDS:.0f}초 안에 ready를 보내지 않았다")
+                exited = None
+                continue
             if stalled:
                 self._notify_responsive(False)
             if not _exited(transport):
@@ -676,7 +704,59 @@ class EngineClient:
                 self._transport_ended(transport)
                 exited = None
 
-    def _transport_ended(self, transport: EngineTransport) -> None:
+    def _end_unready(self, transport: EngineTransport, why: str) -> None:
+        """쓸 수 있게 되지 못한 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
+
+        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르면 읽기 스레드가 부른다.
+
+        끝내기가 돌아온 뒤 실패를 넘긴다. 실패를 받은 쪽이 곧바로 다음 카드를 제출하므로, 먼저 넘기면
+        두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다(``_fail_unended``) — 넘기지 않으면
+        카드가 계속 받는 중으로 남는다.
+        """
+        returned = threading.Event()
+        with self._lock:
+            if self._transport is not transport:
+                return  # 그 사이 죽었거나 앱이 끝냈다 — 그쪽이 시도를 끝낸다
+            self._transport = None
+            self._unresponsive = False
+            self._resident = None
+            self._retired.append(transport)
+            self._ending.append(returned)
+        logger.error("엔진을 쓸 수 없어 끝낸다 — %s", why)
+        try:
+            confirmed = transport.kill() is not False
+        except Exception:
+            logger.exception("쓸 수 없는 엔진을 끝내지 못했다")
+            confirmed = False
+        with self._lock:
+            self._ending.remove(returned)
+        returned.set()
+        if confirmed:
+            self._transport_ended(transport, died=True)
+        else:
+            self._fail_unended(transport)
+
+    def _fail_unended(self, transport: EngineTransport) -> None:
+        """끝난 것을 확인하지 못한 엔진의 시도들을 실패로 넘긴다 — ended는 세우지 않는다.
+
+        엔진이 아직 돌 수 있다. 전송은 앱이 끝내는 중인 목록에, 시도는 등록된 채로, 제출 moov 파일은
+        지우지 않고 둔다 — 앱을 닫을 때(``shutdown``) 다시 끝내 확인되면 그때 정리한다. 엔진이 늦게
+        보낸 통지는 ``ended``만 받는다(``_deliver``).
+        """
+        logger.error("쓸 수 없는 엔진이 끝나지 않았다 — 앱을 닫을 때 다시 끝낸다")
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.transport is transport]
+            self._deaths += 1
+        self._notify_died()
+        for job in jobs:
+            if job._close_out():
+                continue
+            try:
+                _deliver_failure(job, ENGINE_STOPPED_KEY, DownloadCounters(), None)
+            except Exception:
+                logger.exception("쓸 수 없는 엔진의 실패를 넘기지 못했다: %s", job.key)
+
+    def _transport_ended(self, transport: EngineTransport, *, died: bool | None = None) -> None:
         """전송이 끝났다(EOF · 프로세스 끝) — 그 전송의 남은 시도를 끝낸다. 한 번만 처리한다.
 
         ``abandon``으로 끝내는 중인 전송(``_retired``)이면 아무것도 하지 않는다 — 엔진이 끝난 것을
@@ -684,11 +764,18 @@ class EngineClient:
         세운다. 아니면 엔진의 죽음이다: 죽음을
         세고 알린 뒤, 시도들을 ``Engine stopped`` 실패로 끝낸다. 지금 전송이면 버린다 — 다음
         제출이 새로 띄운다. 몇 번째 죽음이든 같다(#825, 오너 12-18).
+
+        Args:
+            died: 죽음으로 셀지. None이면 전송의 ``closing``으로 정한다. 값을 넘기는 쪽은 엔진이
+                끝난 것을 확인했다 — 끝내는 중인 목록에서 빼는 일과 끝 처리를 한 잠금 안에서 해,
+                그 사이에 읽기 스레드의 EOF가 실패 없이 시도를 끝내지 못하게 한다
         """
         with self._lock:
             if _held(self._gone, transport):
                 return
-            if any(retired is transport for retired in self._retired):
+            if died is not None:
+                self._retired = [held for held in self._retired if held is not transport]
+            elif any(retired is transport for retired in self._retired):
                 # 앱이 끝내는 중인 엔진의 EOF — 엔진이 끝난 것을 확인한 쪽(끝내기 스레드 · shutdown)이
                 # 목록에서 뺀 뒤 다시 부른다. 그 전에는 시도를 끝내지도 파일을 지우지도 않는다 (#825)
                 return
@@ -701,7 +788,8 @@ class EngineClient:
             jobs = [job for job in self._jobs.values() if job.transport is transport]
             for job in jobs:
                 self._jobs.pop(job.key, None)
-            died = not _closing(transport)
+            if died is None:
+                died = not _closing(transport)
             if died:
                 self._deaths += 1
         concluded = {job.key: job._close_out() for job in jobs}
@@ -738,8 +826,19 @@ class EngineClient:
         if job is None:
             logger.debug("지금 시도가 아닌 엔진 통지는 버린다: %s %s", type(notice).__name__, key)
             return
+        with job.delivery:
+            self._deliver_to(job, notice)
+
+    def _deliver_to(self, job: EngineJob, notice) -> None:
+        """통지 하나를 그 시도에 넘긴다 — ``job.delivery``를 쥐고 부른다."""
+        key = job.key
         seq = getattr(notice, "seq", None)
         if seq is not None and not job._fresh(seq):
+            return
+        if job.closed_out and not isinstance(notice, EndedNotice):
+            # 대리가 이미 끝낸 시도 — 끝나지 않은 엔진의 늦은 통지가 실패한 카드를 바꾸지 않게 한다
+            if isinstance(notice, FailedNotice):
+                _discard_late_moov(job, notice.record)
             return
         if isinstance(notice, StateNotice):
             job._take_state(notice.state)
@@ -814,6 +913,11 @@ def _closing(transport: EngineTransport) -> bool:
     return bool(getattr(transport, "closing", False))
 
 
+def _awaits_ready(transport: EngineTransport) -> bool:
+    """자식 전송이 아직 ``ready``를 받지 못했는지. ``ready``가 없는 전송은 False."""
+    return getattr(transport, "ready", True) is None
+
+
 def _exited(transport: EngineTransport) -> bool:
     """전송의 엔진 프로세스가 끝났는지. 프로세스가 없는 전송은 False."""
     exited = getattr(transport, "exited", None)
@@ -830,6 +934,16 @@ def _discard_unkept_moov(job: EngineJob) -> None:
     if moov_file is None or moov_file.path == job.kept_moov:
         return
     discard_moov_file(moov_file)
+
+
+def _discard_late_moov(job: EngineJob, record: ResumeRecord | None) -> None:
+    """버리는 실패 기록이 제출 moov 파일을 가리키면 지운다 — 호스트는 기록이 가리키는 파일을 남긴다.
+
+    다른 파일이면 카드가 든 앞 기록의 것이라 지우지 않는다.
+    """
+    kept = record.moov_file if record is not None else None
+    if kept is not None and job.moov_file is not None and kept.path == job.moov_file.path:
+        discard_moov_file(kept)
 
 
 def _deliver_failure(

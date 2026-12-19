@@ -11,7 +11,9 @@ from typing import Never
 
 import pytest
 
+from app.download.child_transport import ENGINE_PROCESS_ENV, ChildProcessTransport
 from app.download.engine_client import EngineClient, EngineTransport, InProcessTransport
+from app.viewmodels import download_viewmodel
 from app.viewmodels.content_viewmodel import ContentViewModel
 from app.viewmodels.data import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
@@ -85,7 +87,8 @@ class _FailingFirstLaunch:
 class _Cards:
     """카드 목록 · 다운로드 뷰모델 · 엔진 대리 · 호스트 아래 서비스 대역."""
 
-    def __init__(self, qapp: object, folder: object) -> None:
+    def __init__(self, qapp: object, folder: object, *, product: bool = False) -> None:
+        """product가 참이면 뷰모델이 제품의 엔진 대리를 스스로 만든다."""
         self.qapp = qapp
         self.folder = folder
         self.view = ContentListView()
@@ -93,7 +96,8 @@ class _Cards:
         self.view.bind(self.manager)
         self.service = _Service()
         self.factory = _FailingFirstLaunch(self.service)
-        self.viewmodel = DownloadViewModel(self.manager, service=EngineClient(self.factory))
+        service = None if product else EngineClient(self.factory)
+        self.viewmodel = DownloadViewModel(self.manager, service=service)
         self.harness = WindowHarness(self.manager, self.viewmodel)
 
     def add(self, title: str) -> ContentItem:
@@ -132,7 +136,7 @@ def test_launch_failure_fails_that_card_and_the_next_card_is_submitted(
     """엔진을 띄우지 못한 첫 제출이면 그 카드는 FAILED가 되고 다음 카드가 엔진에 제출돼야 한다.
 
     카드 둘. 전역 다운로드 → 전송 공장 첫 호출이 FileNotFoundError
-    -> 첫째 카드 downloadState == FAILED, 둘째 카드가 서비스 대역에 제출됨(제출 1건),
+    -> 첫째 카드 downloadState == FAILED · 사유 첫 줄 "Download engine stopped · press retry", 둘째 카드가 서비스 대역에 제출됨(제출 1건),
        전송 공장 호출 2번
     """
     first, second = cards.add("첫째"), cards.add("둘째")
@@ -141,5 +145,45 @@ def test_launch_failure_fails_that_card_and_the_next_card_is_submitted(
 
     qtbot.waitUntil(lambda: first.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
     qtbot.waitUntil(lambda: len(cards.service.submissions) == 1, timeout=WAIT_MS)
+    assert first.stateMessage.splitlines()[0] == "Download engine stopped · press retry"
     assert cards.factory.calls == 2
     assert second.downloadState == DownloadState.RUNNING
+
+
+def test_product_engine_launch_failure_fails_the_card_without_an_in_process_engine(
+    qtbot: object, qapp: object, tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """제품 기본에서 엔진을 띄우지 못하면 카드는 엔진 멈춤 사유로 실패하고 앱에서 서비스를 만들지 않아야 한다.
+
+    환경 변수 없음 · 띄우기가 늘 FileNotFoundError → (카드 하나 더함 → 전역 다운로드) 2번
+    -> 두 카드 FAILED · 사유 첫 줄 "Download engine stopped · press retry" · 띄우기 2번 · 만든 서비스 0개
+    """
+    launched: list[str] = []
+    services: list[dict] = []
+
+    def launch(cls: type, data_dir: str) -> Never:
+        launched.append(data_dir)
+        raise FileNotFoundError("engine executable not found")
+
+    def service(**kwargs: object) -> _Service:
+        services.append(kwargs)
+        return _Service()
+
+    monkeypatch.delenv(ENGINE_PROCESS_ENV, raising=False)
+    monkeypatch.setattr(ChildProcessTransport, "launch", classmethod(launch))
+    monkeypatch.setattr(download_viewmodel, "DownloadService", service)
+    cards = _Cards(qapp, tmp_path, product=True)
+    try:
+        for title in ("첫째", "둘째"):
+            card = cards.add(title)
+            cards.manager.downloadItem()
+            qtbot.waitUntil(
+                lambda card=card: card.downloadState == DownloadState.FAILED, timeout=WAIT_MS
+            )
+            assert card.stateMessage.splitlines()[0] == "Download engine stopped · press retry"
+            qtbot.waitUntil(lambda: not cards.viewmodel.isDownloading(), timeout=WAIT_MS)
+    finally:
+        cards.close()
+
+    assert len(launched) == 2
+    assert services == []

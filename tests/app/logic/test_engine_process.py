@@ -19,7 +19,7 @@ import pytest
 
 from app.download import child_transport, engine_process
 from app.download.child_transport import ChildProcessTransport
-from app.download.engine_client import EngineClient
+from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient
 from app.system import platform_adapter, settings
 from core.models.content import Content, ContentType
 from core.models.download_data import DownloadData
@@ -586,7 +586,7 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
 # ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
 # "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남) | "exits-on-go"
-# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남). 자식은 신호 처리를 세운 뒤 자기 pid를
+# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남) | "ready-N"(프로토콜 번호 N인 ready를 쓰고 잠). 자식은 신호 처리를 세운 뒤 자기 pid를
 # 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
@@ -612,6 +612,8 @@ if engine == "exits-on-go":
         time.sleep(0.01)
 if engine in ("exits", "exits-on-go"):
     os._exit(0)
+if engine.startswith("ready-"):
+    print('{"t":"ready","protocol":%s,"pid":%d}' % (engine[6:], os.getpid()), flush=True)
 time.sleep(120)
 """
 
@@ -1055,3 +1057,67 @@ def _end_all(processes: list) -> None:
         if process.poll() is None:
             _force_end(process.pid)
         process.wait(GONE_WAIT)
+
+
+def test_engine_with_another_protocol_fails_the_attempt_as_engine_stopped() -> None:
+    """엔진이 다른 프로토콜 번호로 답하면 그 시도는 엔진 멈춤 실패로 끝나야 한다.
+
+    파이프에 이은 전송 → 제출 → 엔진 쪽이 protocol=PROTOCOL+1인 ready를 씀
+    -> 죽음 콜백 1번 · 실패 키 "Engine stopped" · 전송이 끝내기(closing)에 들어감
+    """
+    transport, _read, write_notice = _pipe_transport()
+    client = EngineClient(lambda: transport)
+    died: list[int] = []
+    keys: list[str | None] = []
+    client.watch(lambda: died.append(1), lambda responsive: None)
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    data = DownloadData.from_content(content)
+    job = client.submit(content, data=data, on_failed_key=lambda key, counters: keys.append(key))
+
+    write_notice(b'{"t":"ready","protocol":%d,"pid":1}\n' % (PROTOCOL + 1))
+
+    assert job.wait(WAIT)
+    assert (died, keys) == ([1], [ENGINE_STOPPED_KEY])
+    assert transport.closing
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows는 잡 객체로 함께 끝낸다")
+def test_engine_with_another_protocol_is_ended_with_the_child_it_spawned(tmp_path: Path) -> None:
+    """macOS · Linux에서 프로토콜 번호가 다른 엔진을 끝내면 엔진이 띄운 자식도 끝나고 그 시도는 실패해야 한다(#832).
+
+    SIGTERM을 무시하는 자식 하나를 띄우고 protocol=PROTOCOL+1인 ready를 쓰는 엔진 대역을 launch → 제출
+    -> 실패 키 "Engine stopped" 1번 · 엔진이 회수됨 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, "ignores-term", f"ready-{PROTOCOL + 1}"
+    )
+    client = EngineClient(lambda: transport)
+    keys: list[str | None] = []
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        assert _alive(grandchild)  # 대조군: 제출 전에는 자식이 돈다
+
+        job = client.submit(
+            content,
+            data=DownloadData.from_content(content),
+            on_failed_key=lambda key, counters: keys.append(key),
+        )
+
+        assert job.wait(WAIT)
+        assert keys == [ENGINE_STOPPED_KEY]
+        assert transport.process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
