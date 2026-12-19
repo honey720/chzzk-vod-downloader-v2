@@ -56,9 +56,6 @@ from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)
 
-# Qt의 QWIDGETSIZE_MAX(PySide6가 노출하지 않음) — 최대폭 제한을 푸는 값.
-_NO_MAX_WIDTH = (1 << 24) - 1
-
 # 전역 설정의 다운로드 경로 — 카드는 자기 경로가 이 값과 **다를 때만**
 # 3행에 경로를 표시한다(#245 — 같은 값을 카드마다 반복 표시하는 것이
 # 정보 과다의 큰 몫이었다. 다르다는 것 자체가 정보다).
@@ -188,15 +185,13 @@ CARD_BUTTONS = {
     DownloadState.FAILED: ("retryButton", "deleteButton"),
 }
 
-# 툴팁이 달릴 수 있는 카드 글 위젯 — 잘린 제목(제목 전체) · 잘린 채널명 · 상태 글(실패 사유 전문) · 저장
-# 위치(글 · 아이콘). 제목은 잘렸을 때만 툴팁이 있다(오너 2026-11-15, #610). 정보 글은 툴팁이 없다 — 카드 정보는
-# 툴팁에 숨기지 않고 카드 편집 창 · 구간 창에서 본다(#599)
+# 툴팁이 달릴 수 있는 카드 글 위젯 — 잘린 제목(제목 전체) · 잘린 채널명 · 3줄(상태 글의 실패 사유 전문 · 저장
+# 위치의 글 · 아이콘 — 한 위젯이 자리마다 답한다, #232). 제목은 잘렸을 때만 툴팁이 있다(오너 2026-11-15,
+# #610). 정보 글은 툴팁이 없다 — 카드 정보는 툴팁에 숨기지 않고 카드 편집 창 · 구간 창에서 본다(#599)
 TIP_LABEL_NAMES = (
     "titleLabel",
     "channelNameLabel",
-    "statusLabel",
-    "directoryLabel",
-    "pathIcon",
+    "statusRow",
 )
 
 STOP_MOTION_MS = 300  # 중지 모션 — 막대가 왼쪽 끝까지 줄어드는 시간(ms, 설계 §12.1)
@@ -222,9 +217,6 @@ PROGRESS_SCALE = 10000  # 진행 막대 범위(0.01% 단위) — 넓은 카드�
 # 애니메이션 끔일 때 받는 중 막대가 새 값으로 바뀌는 간격(ms) — 진행 통지가 이보다 잦아도 이 간격에 한 번
 # 마지막 값으로 바꾼다(오너 2026-11-10)
 STILL_STEP_MS = 1000
-STATUS_KEEP_CHARS = (
-    3  # 상태 글을 끝까지 줄여도 남기는 앞 글자 수 — 프로토 가 「✕ 사유를…」의 「사유를」
-)
 
 # ✕를 누르면 「멈추고 지우기」를 묻는 상태 — 엔진이 그 카드를 쥐고 있다(#550)
 BUSY_STATES = (DownloadState.RUNNING, DownloadState.PAUSED)
@@ -817,7 +809,6 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.openDirectoryButton.setIconName("folder")
         self.editButton.setIconName("edit")  # 카드 편집 창 (#545)
         self.sectionButton.setIconName("scissors")  # 구간 창 (#599)
-        self.pathIcon.setIconName("folder_outline")
         self._applyHeader()
         self.applyStateStyle()  # setData 전에도 카드가 무스타일로 보이지 않게 (#227)
 
@@ -1113,7 +1104,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         texts = self._levelTexts[0]
         self.statusIcon.setState(_STATUS_BUBBLE.get(texts.icon, ""))
         self.statusIcon.setAccessibleName(status_icon_name(texts.icon))
-        self.statusLabel.setDetailTip(texts.status_tip or "")
+        self.statusLabel.setToolTip(texts.status_tip or "")
         self._appliedLevel = -1
         self._fitRow3()
 
@@ -1121,28 +1112,26 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         """단계마다 3줄이 바라는 폭(px) — 지금 보이는 모양과 무관하게 글로 센다(설계 §2 좁은 폭).
 
         줄의 차례: 상태 원 · 상태 글 ··· 폴더 아이콘 · 폴더 이름 · 정보 글. 숨은 항목과 늘어나는 빈칸은
-        간격을 받지 않는다(QBoxLayout). 라벨 하나는 글 폭 + 4(`ElidingLabel.sizeHint`)를 바란다.
+        간격을 받지 않는다. 글 하나는 글 폭 + 4(`TextPart.widthOf`)를 바란다.
         """
         if self._needs is not None:
             return self._needs
-        spacing = self.resolutionLayout.spacing()
-        status_metrics = self.statusLabel.fontMetrics()
-        info_metrics = self.fileSizeLabel.fontMetrics()
+        spacing = self.statusRow.gap
         path_shown = self._pathShown()
         folder = last_folder_name(self.item.download_path) if path_shown else ""
-        folder_width = self.directoryLabel.fontMetrics().horizontalAdvance(folder) + 4
+        folder_width = self.directoryLabel.widthOf(folder)
         needs = []
         for level, texts in enumerate(self._levelTexts):
             widths = []
             if texts.icon:
-                widths.append(self.statusIcon.width())
-            widths.append(status_metrics.horizontalAdvance(texts.status) + 4)
+                widths.append(self.statusIcon.side)
+            widths.append(self.statusLabel.widthOf(texts.status))
             if path_shown and level < card_text.LEVEL_PATH_GONE:
-                widths.append(self.pathIcon.width())
+                widths.append(self.pathIcon.side)
                 if level < card_text.LEVEL_PATH_ICON:
                     widths.append(folder_width)
             if texts.size:
-                widths.append(info_metrics.horizontalAdvance(texts.size) + 4)
+                widths.append(self.fileSizeLabel.widthOf(texts.size))
             needs.append(sum(widths) + spacing * (len(widths) - 1))
         self._needs = needs
         return needs
@@ -1152,9 +1141,10 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
 
         판정은 셸 좁은 폭과 같다(`narrow_steps.step_level` — 모자라면 올리고, 되돌아갈 때는 +8). 진행률 ·
         상태 단어 · 실패 사유 앞은 어느 단계에서도 빠지지 않는다. 마지막 단계에서도 모자라면(창 최소폭보다
-        좁은 카드 — 단독으로 띄운 테스트 카드 등) 상태 글 → 정보 글 차례로 말줄임한다 — 가로 넘침은 없다.
+        좁은 카드 — 단독으로 띄운 테스트 카드 등) 상태 글 → 정보 글 차례로 말줄임한다(`StatusRow`가 그릴 때) —
+        가로 넘침은 없다.
 
-        라벨에 최소폭을 걸지 않는다 — 최소폭은 카드 최소폭이 되어 카드가 목록보다 넓게 굳는다(줄 폭이 카드
+        3줄은 최소폭을 청하지 않는다 — 최소폭은 카드 최소폭이 되어 카드가 목록보다 넓게 굳는다(줄 폭이 카드
         폭에서 나오므로 되먹임, #550). 표시 전(줄 폭 0)이면 넓은 모양으로 두고 showEvent에서 다시 온다.
         """
         self._followKeep = None
@@ -1175,36 +1165,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             path_shown = self._pathShown()
             self.pathIcon.setVisible(path_shown and level < card_text.LEVEL_PATH_GONE)
             self.directoryLabel.setVisible(path_shown and level < card_text.LEVEL_PATH_ICON)
-        self._capRow3(row_width, texts)
-
-    def _capRow3(self, row_width: int, texts: card_text.SlotTexts) -> None:
-        """마지막 수단 — 고른 단계에서도 모자라면 상태 글 → 정보 글 차례로 줄게 최대폭을 씌운다.
-
-        고른 단계가 들어가면(대개) 최대폭을 푼다. 실패 사유 앞의 말줄임도 여기서 일어난다(마지막 단계).
-        """
-        status, info = self.statusLabel, self.fileSizeLabel
-        if row_width <= 0 or self._levelNeeds()[self._level] <= row_width:
-            status.setMaximumWidth(_NO_MAX_WIDTH)
-            info.setMaximumWidth(_NO_MAX_WIDTH)
-            return
-        spacing = self.resolutionLayout.spacing()
-        icon = self.statusIcon.width() + spacing if texts.icon else 0
-        info_width = (
-            info.fontMetrics().horizontalAdvance(texts.size) + 4 + spacing if texts.size else 0
-        )
-        floor = self._statusFloor(texts.status)
-        status.setMaximumWidth(max(row_width - icon - info_width, floor))
-        info.setMaximumWidth(max(row_width - icon - floor - spacing, 0))
-
-    def _statusFloor(self, status: str) -> int:
-        """상태 글을 말줄임할 때 남기는 폭 — 앞 `STATUS_KEEP_CHARS`글자 + 「…」(프로토 가 「✕ 사유를…」).
-
-        실패 사유 앞은 끝까지 줄여도 무엇이 실패했는지 몇 글자가 남는다. 글이 그보다 짧으면 글 전체다.
-        """
-        metrics = self.statusLabel.fontMetrics()
-        if len(status) <= STATUS_KEEP_CHARS:
-            return metrics.horizontalAdvance(status) + 4
-        return metrics.horizontalAdvance(status[:STATUS_KEEP_CHARS] + "…") + 4
+            self.statusRow.settle()
 
     def _rowWidth(self) -> int:
         """3줄의 폭 — 카드 폭에서 테두리 · 안쪽 여백(· 썸네일 · 썸네일 ↔ 글 간격)을 뺀 값.
@@ -1363,14 +1324,10 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         row3 = self._levelNeeds()[-1]
         if self.item.downloadState == DownloadState.FAILED:
             texts = self._levelTexts[-1]
-            spacing3 = self.resolutionLayout.spacing()
-            icon = self.statusIcon.width() + spacing3 if texts.icon else 0
-            info = (
-                self.fileSizeLabel.fontMetrics().horizontalAdvance(texts.size) + 4 + spacing3
-                if texts.size
-                else 0
-            )
-            row3 = icon + self._statusFloor(texts.status) + info
+            spacing3 = self.statusRow.gap
+            icon = self.statusIcon.side + spacing3 if texts.icon else 0
+            info = self.fileSizeLabel.widthOf(texts.size) + spacing3 if texts.size else 0
+            row3 = icon + self.statusRow.statusFloor(texts.status) + info
         inset = self._frameInset()
         if self.compactThumbnail:
             return max(inset + self._thumbColumn() + row1, inset + row3)
@@ -1444,9 +1401,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         if frame.property("tint") != tint:
             frame.setProperty("tint", tint)
             theme.repolish(frame)
-            # 상태 글의 「색조 위」 색은 카드 면의 속성을 보는 규칙이다 — 조상 속성이 바뀌어도 자식은 다시
+            # 3줄 상태 글의 「색조 위」 색은 카드 면의 속성을 보는 규칙이다 — 조상 속성이 바뀌어도 자식은 다시
             # 계산되지 않는다(Qt 스타일시트). 빠뜨리면 새 카드만 옛 색으로 남고 테마 전환 뒤에야 맞는다
-            theme.repolish(self.statusLabel)
+            theme.repolish(self.statusRow)
             self.hoverShade.update()
 
     def refreshTint(self) -> None:
@@ -1668,9 +1625,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         state = self._cardState()
         raw = self.item.downloadState
         previous, self._previousState = self._previousState, raw
-        if self.statusLabel.property("state") != state:
-            self.statusLabel.setProperty("state", state)
-            theme.repolish(self.statusLabel)
+        if self.statusRow.property("state") != state:
+            self.statusRow.setProperty("state", state)
+            theme.repolish(self.statusRow)
         self._applyProgress(previous)
 
         if raw == DownloadState.PAUSED:

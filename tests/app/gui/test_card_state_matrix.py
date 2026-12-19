@@ -32,9 +32,10 @@ import CVDv2 as main_module
 import app.theme as theme
 from app.widgets import icons
 from app.viewmodels.data import ContentItem
+from app.widgets.status_row import RowPart
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import hover_from_tests_only, unfold
+from tests.app.gui.card_helpers import hover_from_tests_only, map_to, unfold
 from typing import Never
 from tests.app.gui.window_resize import resize_synced
 
@@ -144,12 +145,12 @@ STATUS_ICON = {
 }
 
 
-def _left_x(widget: ContentItemWidget, child) -> int:
+def _left_x(widget: ContentItemWidget, child: QWidget | RowPart) -> int:
     """카드 좌표계에서 `child`의 왼쪽 끝 x — 서로 다른 줄의 시작 자리를 견준다."""
-    return child.mapTo(widget, QPoint(0, 0)).x()
+    return map_to(child, widget, QPoint(0, 0)).x()
 
 
-def _row_head(widget: ContentItemWidget) -> QWidget:
+def _row_head(widget: ContentItemWidget) -> RowPart:
     """3줄의 첫 항목 — 보이는 상태 원, 원이 숨었으면(대기 · 조회 중) 상태 글."""
     return widget.statusIcon if widget.statusIcon.isVisible() else widget.statusLabel
 
@@ -507,7 +508,7 @@ class TestProgressBarColumn:
             f"{state.name}: 진행바 표시 {widget.progressBar.isVisible()} — 매트릭스는 {bar_visible}"
         )
         assert widget.progressBar.property("state") == bar_state
-        assert widget.statusLabel.property("state") == bar_state
+        assert widget.statusRow.property("state") == bar_state
 
     def test_paused_bar_keeps_the_progress_value(self, qapp) -> None:
         widget = _make_widget(qapp, DownloadState.PAUSED, 54)

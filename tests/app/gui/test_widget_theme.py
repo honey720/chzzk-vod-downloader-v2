@@ -1,6 +1,6 @@
 """카드가 다운로드 상태에 맞는 색·슬롯을 실제로 입는지 검증한다 (#227→#245).
 
-전역 `.qss`의 `#statusLabel[state="..."]` 규칙이 옳은 토큰을 쓰는지는
+전역 `.qss`의 `#statusRow[state="..."]` 규칙이 옳은 토큰을 쓰는지는
 `test_theme.py`가 실제 파일 소스로 본다. 여기서는 **위젯이 그 규칙을 타는
 동적 속성·가시성을 실제로 세팅하는지**를 본다.
 
@@ -159,7 +159,7 @@ def test_slot_label_gets_the_state_colour_property(qapp, download_state, card_st
     속성을 실제로 세팅했는지(폰트 무관, 진행바와 같은 패턴)만 본다.
     """
     widget = _widget(qapp, download_state, progress=50)
-    assert widget.statusLabel.property("state") == card_state
+    assert widget.statusRow.property("state") == card_state
 
 
 @pytest.mark.parametrize("download_state,card_state", STATE_MAP)
@@ -254,19 +254,19 @@ def test_state_change_repaints_an_existing_card(qapp) -> None:
     """같은 위젯이 상태를 갈아탈 때도 따라와야 한다 — 카드는 재사용된다."""
     widget = _widget(qapp, DownloadState.WAITING)
     widget.show()
-    assert widget.statusLabel.property("state") == "waiting"
+    assert widget.statusRow.property("state") == "waiting"
 
     widget.item.downloadState = DownloadState.RUNNING
     widget.item.download_progress = 30
     widget.setData(widget.item, 0)
-    assert widget.statusLabel.property("state") == "running"
+    assert widget.statusRow.property("state") == "running"
     assert widget.statusLabel.isVisible()
     assert widget.progressBar.property("state") == "running"
     assert widget.progressBar.value() == 3000
 
     widget.item.downloadState = DownloadState.FAILED
     widget.setData(widget.item, 0)
-    assert widget.statusLabel.property("state") == "failed"
+    assert widget.statusRow.property("state") == "failed"
     assert widget.statusIcon.state() == "all_failed"
     motion = widget.motion()  # 실패 모션(#571) — 끝 시간으로 옮겨 마지막 모양을 본다
     if motion is not None:

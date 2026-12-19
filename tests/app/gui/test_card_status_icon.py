@@ -41,20 +41,20 @@ def test_status_icon_is_named_after_the_state_without_a_tip(
 def test_status_icon_name_reaches_the_accessibility_tree_when_the_status_text_is_empty(
     qapp: QApplication,
 ) -> None:
-    """상태 글이 빈 카드(소요 시간 없는 완료)에서도 상태 아이콘 이름이 Qt 접근성 인터페이스에 나와야 한다.
+    """상태 글이 빈 카드(소요 시간 없는 완료)에서도 상태 이름이 3줄의 Qt 접근성 인터페이스에 나와야 한다.
 
-    완료 · 소요 시간 "" -> 상태 글 "", QAccessible 인터페이스 있음 · 숨지 않음 · Name == "Completed"
+    완료 · 소요 시간 "" -> 상태 글 "", QAccessible 인터페이스 있음 · 숨지 않음 · Name 첫 항목 == "Completed"
     """
     widget = _make_widget(qapp, DownloadState.FINISHED)
     widget.item.download_time = ""
     widget.setData(widget.item, 0)
     QApplication.processEvents()
-    face = QAccessible.queryAccessibleInterface(widget.statusIcon)
+    face = QAccessible.queryAccessibleInterface(widget.statusRow)
 
     assert widget.statusLabel.text() == "", "전제: 상태 글이 비었다"
     assert face is not None and face.isValid()
     assert not face.state().invisible
-    assert face.text(QAccessible.Text.Name) == "Completed"
+    assert face.text(QAccessible.Text.Name).split(", ")[0] == "Completed"
 
 
 @pytest.mark.parametrize("state", [s for s in STATES if s != DownloadState.FAILED])

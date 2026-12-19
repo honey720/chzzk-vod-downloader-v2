@@ -586,7 +586,7 @@ def test_finished_card_shows_the_size_of_the_saved_files(qtbot, content_type, se
     )
     qtbot.addWidget(window)
 
-    assert widget.fileSizeLabel.isVisibleTo(window)
+    assert widget.fileSizeLabel.isVisible()
     tail = TWO_TAIL if selections else WHOLE_TAIL
     assert shown(widget.fileSizeLabel) == "1080p · 180.00 MB" + tail
 
@@ -610,7 +610,7 @@ def test_finished_card_without_a_saved_size_shows_what_it_received(
     )
     qtbot.addWidget(window)
 
-    assert widget.fileSizeLabel.isVisibleTo(window)
+    assert widget.fileSizeLabel.isVisible()
     tail = TWO_TAIL if selections else WHOLE_TAIL
     assert shown(widget.fileSizeLabel) == "1080p · 50.00 MB" + tail
 
@@ -2161,7 +2161,7 @@ def test_finished_whole_card_takes_the_saved_size_the_engine_read(qtbot, window)
     _pump()
 
     assert item.output_bytes == 5000
-    assert widget.fileSizeLabel.isVisibleTo(win)
+    assert widget.fileSizeLabel.isVisible()
     assert shown(widget.fileSizeLabel) == "1080p · 4.88 KB · 0:01"
 
 

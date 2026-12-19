@@ -629,7 +629,7 @@ class TestUndo:
         assert item.downloadState == restored
         if state in (D.RUNNING, D.PAUSED):
             assert (item.download_progress, item.download_speed) == (0, "")
-        assert _card(window, item).statusLabel.property("state") == _card(window, item)._cardState()
+        assert _card(window, item).statusRow.property("state") == _card(window, item)._cardState()
 
     def test_only_the_last_fifty_deletes_can_be_restored(self, window) -> None:
         """지우기를 51번 하면 Ctrl/⌘+Z로 되살리는 것은 마지막 50번이고 첫 카드의 위젯은 놓여야 한다.

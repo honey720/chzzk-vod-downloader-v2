@@ -27,7 +27,7 @@ from collections.abc import Iterator
 
 import pytest
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 import CVDv2 as main_module
 import app.theme as theme
@@ -243,7 +243,9 @@ class TestControlsFollowTheState:
         click_retry(widget)
         hover_card(widget)
         visible_tooltips = [
-            w.toolTip() for w in widget.findChildren(type(widget.statusLabel)) if w.isVisible()
+            label.toolTip()
+            for label in (*widget.findChildren(QLabel), *widget.statusRow.parts())
+            if label.isVisible()
         ] + [
             getattr(widget, name).toolTip()
             for name in widget.visibleCardButtons()

@@ -30,6 +30,7 @@ from tests.app.gui.card_helpers import (
     bubble_text_for,
     drop_new_top_levels,
     enter,
+    map_to,
     hover_from_tests_only,
     leave,
     qt_tooltip_shown,
@@ -302,7 +303,7 @@ class TestRows:
             card = _card(state)
             head = card.statusLabel if card.statusIcon.isHidden() else card.statusIcon
             title_x = card.titleLabel.mapTo(card, QPoint(0, 0)).x()
-            assert head.mapTo(card, QPoint(0, 0)).x() == title_x, state
+            assert map_to(head, card, QPoint(0, 0)).x() == title_x, state
 
     def test_title_label_is_as_wide_as_its_text_and_has_no_tooltip(self, qapp) -> None:
         """자리가 남는 카드의 파일 이름 라벨 폭이 글자 폭이고 툴팁이 없어야 한다.

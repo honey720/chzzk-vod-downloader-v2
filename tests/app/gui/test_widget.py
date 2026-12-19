@@ -26,6 +26,7 @@ import CVDv2 as main_module
 import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.widgets.eliding_label import ElidingLabel
+from app.widgets.status_row import TextPart
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from app.viewmodels.item_state import ItemState
@@ -93,7 +94,7 @@ def _rendered(label) -> str:
     `label.text()`를 쓰면 `ElidingLabel`의 경우 원문 전체가 돌아와 이
     테스트의 목적(렌더 회귀 검출) 자체가 무력화된다 — 절대 쓰지 않는다.
     """
-    if type(label).__name__ == "ElidingLabel":
+    if isinstance(label, ElidingLabel | TextPart):
         return label.shownText()
     return label.text()
 

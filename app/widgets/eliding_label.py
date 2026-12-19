@@ -14,7 +14,7 @@ override해 레이아웃이 내용 폭보다 좁게 줄 수 있게 하고, `size
 돈다(#232). 높이가 보이는 줄 수를 따르는 여러 줄 라벨(`max_lines` ≥ 2)만 줄인 글을 `QLabel`에 넣는다 —
 줄 수가 바뀌면 행 높이를 다시 받아야 한다.
 
-`app/widgets/contentItemWidget.py`(카드 위젯 구현, 손으로 유지)가 `titleLabel`/`directoryLabel`
+`app/widgets/contentItemWidget.py`(카드 위젯 구현, 손으로 유지)가 `titleLabel`/`channelNameLabel`
 생성 시 `QLabel` 대신 이 클래스를 쓴다 — `app/widgets/widget.py`가 아니라 이
 파일에 둔 이유는 `app/widgets/widget.py`가 `app/widgets/contentItemWidget.py`를
 import하므로, 거꾸로 `contentItemWidget.py`가 `app/widgets/widget.py`를 import하면 순환
@@ -46,6 +46,17 @@ def _reads_right_to_left(text: str) -> bool:
         if direction == "L":
             return False
     return False
+
+
+def visual_text_flags(
+    text: str, alignment: Qt.AlignmentFlag
+) -> tuple[Qt.AlignmentFlag, Qt.TextFlag]:
+    """`QLabel`이 그 글을 그릴 때 쓰는 정렬과 방향 플래그를 돌려준다 — 글 방향에 따라 좌우가 뒤집힌다."""
+    if _reads_right_to_left(text):
+        direction, force = Qt.LayoutDirection.RightToLeft, Qt.TextFlag.TextForceRightToLeft
+    else:
+        direction, force = Qt.LayoutDirection.LeftToRight, Qt.TextFlag.TextForceLeftToRight
+    return QStyle.visualAlignment(direction, alignment), force
 
 
 class ElidingLabel(QLabel):
@@ -299,11 +310,7 @@ class ElidingLabel(QLabel):
         if self._max_lines > 1 or (shown := self.shownText()) == self._full_text:
             super().paintEvent(event)
             return
-        if _reads_right_to_left(shown):
-            direction, force = Qt.LayoutDirection.RightToLeft, Qt.TextFlag.TextForceRightToLeft
-        else:
-            direction, force = Qt.LayoutDirection.LeftToRight, Qt.TextFlag.TextForceLeftToRight
-        align = QStyle.visualAlignment(direction, self.alignment())
+        align, force = visual_text_flags(shown, self.alignment())
         painter = QPainter(self)
         self.drawFrame(painter)
         self.style().drawItemText(

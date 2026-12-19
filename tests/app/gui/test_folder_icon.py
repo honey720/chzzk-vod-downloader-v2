@@ -106,7 +106,7 @@ def _card_path_mark(win: VodDownloader) -> tuple[QWidget, QWidget | None]:
     card_module.set_global_download_path(win.saveLocations.current())
     card = _card(DownloadState.WAITING, "C:/다른 곳")
     assert card.pathIcon.isVisible(), "전제: 다른 저장 위치 표시가 보인다"
-    return card.pathIcon, card
+    return card.statusRow, card  # 3줄 위젯이 폴더 아이콘을 그린다(#232)
 
 
 def _card_open_folder(win: VodDownloader) -> tuple[QWidget, QWidget | None]:
