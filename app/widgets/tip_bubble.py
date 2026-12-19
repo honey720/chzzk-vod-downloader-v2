@@ -579,14 +579,18 @@ class TipFilter(QObject):
             self._left(obj)
         return False
 
-    def respot(self, widget: QWidget) -> None:
+    def respot(self, widget: QWidget, show: bool = True) -> None:
         """위젯 안에서 포인터 밑 자리가 바뀌었다 — 옛 자리의 말풍선을 닫고 새 자리의 것을 띄운다.
 
         필터를 걸지 않은 위젯이면 아무것도 하지 않는다.
+
+        Args:
+            show: 거짓이면 옛 자리의 것만 닫는다
         """
         if widget.property("tipInstalled"):
             self._left(widget)
-            self._entered(widget)
+            if show:
+                self._entered(widget)
 
     def _entered(self, widget: QWidget) -> None:
         """포인터가 들어왔다 — 바로 띄우거나, 지연을 건 위젯이면 기다린다."""

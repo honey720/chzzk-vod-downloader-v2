@@ -359,9 +359,13 @@ class StatusRow(QLabel):
         return self._pointed
 
     def _repoint(self) -> None:
-        """자리가 바뀐 뒤 포인터 밑 항목을 다시 고른다 — 항목이 숨거나 옮겨 가면 그 툴팁을 닫는다."""
+        """자리가 바뀐 뒤 포인터 밑 항목을 다시 고른다 — 항목이 숨거나 옮겨 가면 그 툴팁을 닫는다.
+
+        새 항목의 툴팁은 활성 창에서만 띄운다 — 다른 창으로 바꾼 뒤에는 포인터가 나가지 않은 채 카드 자료만
+        바뀌므로, 띄우면 다른 창 위에 뜬다.
+        """
         if self._pointer is not None and self.pointTip(self._pointer):
-            tip_filter().respot(self)
+            tip_filter().respot(self, show=self.isActiveWindow())
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """다른 항목으로 옮겨 가면 툴팁을 그 항목 것으로 바꾼다 — 버튼을 누른 채면 뗄 때까지 둔다."""

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 from pytestqt.qtbot import QtBot
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QAccessible, QMouseEvent
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
@@ -272,6 +272,28 @@ class TestTipPerPart:
         card.setData(card.item, 0)
         assert bubble_text_for(card.statusLabel) == REASON
         assert tip_bubble.tip_filter().pending() is None
+
+    @pytest.mark.parametrize("active", [True, False])
+    def test_a_part_that_comes_under_the_pointer_waits_only_in_the_active_window(
+        self, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, active: bool
+    ) -> None:
+        """멈춘 포인터 밑에 저장 위치가 새로 놓이면 활성 창에서만 그 툴팁을 기다려야 한다.
+
+        기본 저장 위치 카드에서 정보 글 바로 왼쪽(빈 자리)에 포인터 → 저장 위치 "D:/vod/lck"로 setData
+        -> 포인터 밑 항목 = 저장 위치 글, 활성 창이면 기다리는 위젯 = 줄, 아니면 없음
+        """
+        card = _hovered_card(qtbot, DownloadState.WAITING, path="C:/dl")
+        row = card.statusRow
+        monkeypatch.setattr(type(row), "isActiveWindow", lambda _row: active)
+        spot = QPoint(
+            row.info.geometry().x() - 10, row.height() // 2
+        )  # 간격 4 왼쪽, 폴더 이름 자리
+        row.pointTip(spot)
+        assert row.pointedPart() is None, "전제: 빈 자리다"
+        card.item.download_path = OTHER_PATH
+        card.setData(card.item, 0)
+        assert row.pointedPart() is card.directoryLabel
+        assert tip_bubble.tip_filter().pending() is (row if active else None)
 
     def test_elided_status_text_shows_the_whole_text(self, qtbot: QtBot) -> None:
         """상태 글이 잘리면 툴팁이 전체 글이고, 다 보이면 툴팁이 없어야 한다.
