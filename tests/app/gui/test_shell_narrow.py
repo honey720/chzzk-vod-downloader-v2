@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication, QLayout, QWidget
 
 import app.theme as theme
@@ -313,6 +313,45 @@ def test_one_resize_changes_the_url_row_shape_once(window: VodDownloader) -> Non
     _at_width(window, _url_row_text_need(window) - 1)
     assert window.urlRowShapeChanges - before == 1
     assert window.saveLocationButton.isCompact()
+
+
+class _ShowRecorder(QObject):
+    """위젯이 보이게 될 때마다 그때의 창 폭을 남긴다 — 이벤트 처리 중에 떴다 사라진 것도 잡는다."""
+
+    def __init__(self, watched: QWidget) -> None:
+        super().__init__(watched)
+        self.widths: list[int] = []
+        watched.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 — Qt의 이름
+        if event.type() == QEvent.Type.Show and watched.isVisible():
+            self.widths.append(watched.window().width())
+        return False
+
+
+def test_shrinking_past_the_url_row_need_never_shows_the_horizontal_scrollbar(
+    window: VodDownloader,
+) -> None:
+    """창을 헤더 1줄 전환 폭 앞뒤로 1px씩 줄이는 동안 가로 스크롤바가 한 번도 보이지 않아야 한다 (#843).
+
+    T + 3 -> T - 3(T = 저장 위치 글 모양 필요 폭, 창 최소폭 바닥 걷음) -> 보인 기록 없음 · 아이콘 모양.
+    이어서 콘텐츠 최소폭보다 좁게 놓으면 보인 기록이 생긴다(기록이 살아 있음)
+    """
+    # 헤더 1줄이 글꼴과 무관하게 가장 넓은 줄이 되게 한다 — 아니면 T 근처에서 다른 줄 때문에 스크롤바가 뜬다
+    window.fetchButton.setFixedWidth(window.fetchButton.minimumWidth() + window.minimumWidth())
+    _unfloored(window)
+    need = _url_row_text_need(window)
+    _at_width(window, need + 3)
+    bar = window.windowScrollArea.horizontalScrollBar()
+    assert not window.saveLocationButton.isCompact(), "전제: 글 모양에서 시작한다"
+    assert not bar.isVisible(), "전제: 스크롤바 없이 시작한다"
+    shown = _ShowRecorder(bar)
+    for width in range(need + 2, need - 4, -1):
+        _at_width(window, width)
+    assert window.saveLocationButton.isCompact(), "전제: 아이콘 모양으로 바뀌었다"
+    assert shown.widths == []
+    _at_width(window, window.contentColumn.minimumSizeHint().width() - 20)
+    assert shown.widths, "전제: 스크롤바가 보이면 기록된다"
 
 
 def test_a_shape_change_does_not_touch_card_widgets(
