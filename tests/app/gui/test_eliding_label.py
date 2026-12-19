@@ -11,7 +11,7 @@ from collections.abc import Callable
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, Qt
 from PySide6.QtGui import QAccessible, QEnterEvent, QFontMetrics
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QWidget
 
 from app.widgets.eliding_label import ElidingLabel, PathLabel, TwoLineLabel
 from tests.app.gui.window_resize import resize_synced
@@ -426,6 +426,7 @@ class TestMaxLines:
 
 
 LONG = "This is a value that is long enough to need eliding at a narrow width"
+HEBREW = "\u05d0\u05d1\u05d2 " * 20  # 오른쪽에서 왼쪽으로 쓰는 글
 
 
 def _same_picture(label: ElidingLabel, expected: str) -> bool:
@@ -435,6 +436,7 @@ def _same_picture(label: ElidingLabel, expected: str) -> bool:
     plain.setAlignment(label.alignment())
     plain.setMargin(label.margin())
     plain.setIndent(label.indent())
+    plain.setFrameStyle(label.frameStyle())
     plain.setEnabled(label.isEnabled())
     plain.setText(expected)
     plain.resize(label.size())
@@ -452,7 +454,7 @@ class TestPaintsForTheCurrentWidth:
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         ],
     )
-    @pytest.mark.parametrize("text", [LONG, "\u05d0\u05d1\u05d2 " * 20], ids=["latin", "hebrew"])
+    @pytest.mark.parametrize("text", [LONG, HEBREW], ids=["latin", "hebrew"])
     def test_each_width_paints_the_text_elided_for_that_width(
         self, host: QWidget, text: str, align: Qt.AlignmentFlag, enabled: bool
     ) -> None:
@@ -483,23 +485,41 @@ class TestPaintsForTheCurrentWidth:
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
         ],
     )
+    @pytest.mark.parametrize("text", [LONG, HEBREW], ids=["latin", "hebrew"])
+    @pytest.mark.parametrize(
+        ("margin", "indent", "frame"),
+        [
+            (5, 8, QFrame.Shape.NoFrame),
+            (0, -1, QFrame.Shape.Box),
+            (1, -1, QFrame.Shape.Box),
+        ],
+        ids=["indent", "frame", "frame-margin"],
+    )
     def test_margin_and_indent_are_kept_when_elided(
-        self, host: QWidget, align: Qt.AlignmentFlag
+        self,
+        host: QWidget,
+        align: Qt.AlignmentFlag,
+        text: str,
+        margin: int,
+        indent: int,
+        frame: QFrame.Shape,
     ) -> None:
-        """여백과 들여쓰기를 준 라벨이 잘리면 글이 `QLabel`과 같은 자리에 그려져야 한다.
+        """여백 · 들여쓰기 · 프레임을 준 라벨이 잘리면 글이 `QLabel`과 같은 자리에 그려져야 한다.
 
-        setMargin(5) · setIndent(8), 폭 = 글 폭 ÷ 2 -> 이미지 == 같은 여백 · 들여쓰기의 QLabel 이미지
+        영어 · 히브리어 글, 여백 5 · 들여쓰기 8 / 프레임 · 들여쓰기 기본값(-1), 폭 = 글 폭 ÷ 2
+        -> 이미지 == 같은 설정의 QLabel 이미지
         """
         label = ElidingLabel(host)
         label.setAlignment(align)
-        label.setMargin(5)
-        label.setIndent(8)
-        label.setText(LONG)
+        label.setMargin(margin)
+        label.setIndent(indent)
+        label.setFrameShape(frame)
+        label.setText(text)
         label.show()
-        width = label.fontMetrics().horizontalAdvance(LONG) // 2
+        width = label.fontMetrics().horizontalAdvance(text) // 2
         resize_synced(label, width, 60)
-        expected = label.fontMetrics().elidedText(LONG, Qt.TextElideMode.ElideRight, width)
-        assert expected != LONG, "전제 — 잘림"
+        expected = label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width)
+        assert expected != text, "전제 — 잘림"
         assert _same_picture(label, expected)
 
     def test_markup_like_text_is_painted_as_is(self, host: QWidget) -> None:

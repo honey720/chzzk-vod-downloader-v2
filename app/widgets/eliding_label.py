@@ -298,12 +298,13 @@ class ElidingLabel(QLabel):
             direction, force = Qt.LayoutDirection.RightToLeft, Qt.TextFlag.TextForceRightToLeft
         else:
             direction, force = Qt.LayoutDirection.LeftToRight, Qt.TextFlag.TextForceLeftToRight
+        align = QStyle.visualAlignment(direction, self.alignment())
         painter = QPainter(self)
         self.drawFrame(painter)
         self.style().drawItemText(
             painter,
-            self._textRect(),
-            QStyle.visualAlignment(direction, self.alignment()).value | force.value,
+            self._textRect(align),
+            align.value | force.value,
             self.palette(),
             self.isEnabled(),
             shown,
@@ -311,12 +312,18 @@ class ElidingLabel(QLabel):
         )
         painter.end()
 
-    def _textRect(self) -> QRect:
-        """줄인 글을 그릴 사각형 — `QLabel`처럼 여백(margin)과 정렬 쪽 들여쓰기(indent)를 뺀다."""
-        margin, indent = self.margin(), max(self.indent(), 0)
+    def _textRect(self, align: Qt.AlignmentFlag) -> QRect:
+        """줄인 글을 그릴 사각형 — `QLabel`처럼 여백(margin)과 정렬 쪽 들여쓰기(indent)를 뺀다.
+
+        Args:
+            align: 글 방향까지 반영한 정렬(`QStyle.visualAlignment`)
+        """
+        margin, indent = self.margin(), self.indent()
         rect = self.contentsRect().adjusted(margin, margin, -margin, -margin)
-        if indent:
-            align = self.alignment()
+        if indent < 0 and self.frameWidth():
+            # 들여쓰기를 정하지 않은 라벨에 프레임이 있으면 QLabel은 "x" 폭의 절반을 들인다
+            indent = self.fontMetrics().horizontalAdvance("x") // 2 - margin
+        if indent > 0:
             left = indent if align & Qt.AlignmentFlag.AlignLeft else 0
             top = indent if align & Qt.AlignmentFlag.AlignTop else 0
             right = indent if align & Qt.AlignmentFlag.AlignRight else 0
