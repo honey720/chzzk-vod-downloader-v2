@@ -511,9 +511,7 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
 
     class Process:
         pid = 101
-
-        def poll(self) -> int:
-            return -15
+        returncode = -15
 
     class Transport:
         process = Process()
@@ -586,11 +584,13 @@ def test_close_ends_an_engine_whose_command_write_is_stuck(tmp_path: Path) -> No
 # 자식 하나를 띄우고 그 pid를 파일에 적은 뒤 명령 파이프를 읽지 않고 자는 엔진 대역 — 엔진이 띄운
 # ffmpeg의 자리. 인자: pid를 적을 파일 · 자식 상태 "running" | "stopped"(SIGSTOP — 일시정지한 ffmpeg) |
 # "ignores-term"(SIGTERM 무시) · 엔진 "stays" | "exits"(자식 pid를 적은 뒤 스스로 끝남) | "exits-on-go"
-# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남) | "ready-N"(프로토콜 번호 N인 ready를 쓰고 잠). 자식은 신호 처리를 세운 뒤 자기 pid를
-# 「파일.child」에 적는다
+# (자식 pid를 적은 뒤 「파일.go」가 생기면 스스로 끝남) | "exits-on-eof"(명령 파이프의 EOF를 읽으면 0으로
+# 끝남) | "closes-output"(통지 파이프만 닫고 잠) | "ready-N"(프로토콜 번호 N인 ready를 쓰고 잠) · 자식의 표준 출력 "holds"(엔진의 통지 파이프를
+# 물려받음 — 엔진이 끝나도 EOF가 오지 않음) | "devnull"(엔진이 끝나면 EOF가 옴). 자식은 신호 처리를 세운 뒤
+# 자기 pid를 「파일.child」에 적는다
 _SPAWNING_ENGINE = r"""
 import os, signal, subprocess, sys, time
-pid_file, state, engine = sys.argv[1], sys.argv[2], sys.argv[3]
+pid_file, state, engine, output = sys.argv[1:5]
 grandchild_code = (
     "import os, signal, sys, time\n"
     "if sys.argv[2] == 'ignores-term':\n"
@@ -600,7 +600,8 @@ grandchild_code = (
     "time.sleep(120)\n"
 )
 grandchild = subprocess.Popen(
-    [sys.executable, "-c", grandchild_code, pid_file + ".child", state]
+    [sys.executable, "-c", grandchild_code, pid_file + ".child", state],
+    stdout=subprocess.DEVNULL if output == "devnull" else None,
 )
 while not os.path.exists(pid_file + ".child"):
     time.sleep(0.01)
@@ -610,7 +611,11 @@ os.replace(pid_file + ".child", pid_file)
 if engine == "exits-on-go":
     while not os.path.exists(pid_file + ".go"):
         time.sleep(0.01)
-if engine in ("exits", "exits-on-go"):
+if engine == "closes-output":
+    os.close(1)
+if engine == "exits-on-eof":
+    sys.stdin.buffer.read()
+if engine in ("exits", "exits-on-go", "exits-on-eof"):
     os._exit(0)
 if engine.startswith("ready-"):
     print('{"t":"ready","protocol":%s,"pid":%d}' % (engine[6:], os.getpid()), flush=True)
@@ -619,13 +624,13 @@ time.sleep(120)
 
 
 def _launch_spawning_engine(
-    tmp_path: Path, state: str = "running", engine: str = "stays"
+    tmp_path: Path, state: str = "running", engine: str = "stays", output: str = "holds"
 ) -> tuple[ChildProcessTransport, int]:
     """자식 하나를 띄운 엔진 대역을 launch하고 전송과 그 자식의 pid를 돌려준다."""
     pid_file = tmp_path / "grandchild.pid"
     transport = ChildProcessTransport.launch(
         str(tmp_path),
-        command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state, engine],
+        command=[sys.executable, "-c", _SPAWNING_ENGINE, str(pid_file), state, engine, output],
     )
     deadline = time.monotonic() + WAIT
     while not pid_file.exists() and time.monotonic() < deadline:
@@ -837,6 +842,280 @@ def test_kill_returns_when_the_group_signal_is_not_permitted(
     finally:
         monkeypatch.undo()
         _force_end(grandchild)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows는 잡 객체로 함께 끝낸다")
+@pytest.mark.parametrize("output", ["devnull", "holds"])
+def test_engine_that_dies_by_itself_leaves_no_child(tmp_path: Path, output: str) -> None:
+    """macOS · Linux에서 받는 중 엔진이 스스로 끝나면 엔진이 띄운 자식도 한도 안에 끝나야 한다(#836).
+
+    자식 하나(120초 잠)를 띄우고 표지 파일이 생기면 스스로 끝나는 엔진 대역을 launch → 제출
+    → 표지 파일을 만들어 엔진을 끝냄
+    (devnull: 통지 EOF가 옴 · holds: 자식이 통지 파이프를 쥐어 엔진이 끝나도 EOF가 오지 않음)
+    -> 실패 키 "Engine stopped" 1번 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-on-go", output=output)
+    client = EngineClient(lambda: transport)
+    keys: list[str | None] = []
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        job = client.submit(
+            content,
+            data=DownloadData.from_content(content),
+            on_failed_key=lambda key, counters: keys.append(key),
+        )
+        assert _alive(grandchild)  # 대조군: 엔진이 끝나기 전에는 자식이 돈다
+
+        (tmp_path / "grandchild.pid.go").write_text("", encoding="utf-8")
+
+        assert job.wait(WAIT)
+        assert keys == [ENGINE_STOPPED_KEY]
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+@pytest.mark.parametrize("path", ["exited", "eof", "kill-ended", "kill", "close"])
+def test_group_is_signalled_before_the_engine_is_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """엔진의 그룹에 보내는 모든 신호는 엔진을 회수하기 전에 나가야 한다(#836).
+
+    자식 하나(120초 잠)를 띄운 엔진 대역을 launch → os.killpg가 그때의 엔진 상태를 적은 뒤 실제로 보냄
+    → 끝 처리(exited: 스스로 끝남 + exited() · eof: 스스로 끝남 + receive() · kill-ended: 스스로 끝남 +
+    kill() · kill: 도는 엔진에 kill() · close: 명령 파이프를 읽지 않는 엔진에 close(timeout=0.5))
+    -> 신호가 1번 이상 · 신호마다 엔진 pid가 ps에 있고 returncode가 None · 끝난 뒤 회수됨 · 자식이 10초 안에 사라짐
+    """
+    dies = path in ("exited", "eof", "kill-ended")
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path,
+        engine="exits" if dies else "stays",
+        output="devnull" if path == "eof" else "holds",
+    )
+    process = transport.process
+    unreaped: list[bool] = []
+    real_killpg = os.killpg
+
+    def record(group: int, sig: int) -> None:
+        listed = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(group)], capture_output=True, text=True
+        ).stdout.strip()
+        unreaped.append(group == process.pid and process.returncode is None and bool(listed))
+        real_killpg(group, sig)
+
+    try:
+        if dies:
+            _wait_zombie(process.pid)
+        monkeypatch.setattr(child_transport.os, "killpg", record)
+
+        if path == "exited":
+            assert transport.exited()
+        elif path == "eof":
+            assert _call_with_timeout(lambda: (transport.receive(),), GONE_WAIT) == (None,)
+        elif path == "close":
+            _call_with_timeout(lambda: (transport.close(timeout=0.5),), GONE_WAIT)
+        else:
+            assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert unreaped and all(unreaped)
+        assert process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+        _force_end(process.pid)
+        process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_engine_that_outlives_its_notice_eof_is_ended(tmp_path: Path) -> None:
+    """앱이 끝내지 않은 엔진이 통지 EOF 뒤에도 끝나지 않으면 receive가 돌아오기 전에 엔진과 자식을 끝내야 한다(#836).
+
+    자식 하나(120초 잠)를 띄우고 통지 파이프만 닫은 채 120초 자는 엔진 대역을 launch → receive
+    -> receive가 None · 엔진이 회수됨 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, engine="closes-output", output="devnull"
+    )
+    try:
+        assert _call_with_timeout(lambda: (transport.receive(),), GONE_WAIT) == (None,)
+
+        assert transport.process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_engine_left_after_its_notice_eof_is_ended_again_at_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통지 EOF 뒤 강제로 끝내도 끝을 확인하지 못한 엔진은 실패만 알리고 앱을 닫을 때 다시 끝내야 한다(#836).
+
+    통지 파이프만 닫은 채 자는 엔진 대역을 launch → 강제 끝내기가 확인 실패(False)를 돌려주는 대역
+    → 제출 → 실패를 받은 뒤 대역을 풀고 shutdown
+    -> shutdown 전: 실패 키 "Engine stopped" 1번 · 시도의 ended 없음 · 엔진이 아직 돎
+    -> shutdown 뒤: ended가 옴 · 엔진이 회수됨 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, engine="closes-output", output="devnull"
+    )
+    client = EngineClient(lambda: transport)
+    keys: list[str | None] = []
+    failed = threading.Event()
+
+    def on_failed(key: str | None, counters: object) -> None:
+        keys.append(key)
+        failed.set()
+
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        monkeypatch.setattr(transport, "_force_end", lambda grace: False)
+        job = client.submit(
+            content, data=DownloadData.from_content(content), on_failed_key=on_failed
+        )
+        assert failed.wait(WAIT)
+        assert keys == [ENGINE_STOPPED_KEY]
+        assert not job.wait(0.5)
+        assert transport.process.returncode is None
+
+        monkeypatch.undo()
+        _call_with_timeout(lambda: (client.shutdown(),), WAIT)
+
+        assert job.wait(WAIT)
+        assert transport.process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_shutdown_racing_an_unconfirmed_end_still_ends_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통지 EOF 뒤 끝을 확인하지 못한 직후 shutdown이 엔진을 끝내도 그 시도의 ended가 와야 한다(#836).
+
+    통지 파이프만 닫은 채 자는 엔진 대역을 launch → 첫 강제 끝내기만 확인 실패(False) → 제출
+    → 읽기 스레드가 확인 실패를 기록한 직후 shutdown이 끼어듦
+    -> 확인 실패가 기록됨 · shutdown이 엔진을 회수함 · ended가 옴 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, engine="closes-output", output="devnull"
+    )
+    client = EngineClient(lambda: transport)
+    force_end, end_dead = transport._force_end, transport._end_dead_engine
+    seen: list[bool] = []
+
+    def end_then_shutdown() -> None:
+        transport._force_end = lambda grace: False
+        end_dead()
+        transport._force_end = force_end
+        seen.append(transport.unended)
+        client.shutdown()
+        seen.append(transport.process.returncode is not None)
+
+    monkeypatch.setattr(transport, "_end_dead_engine", end_then_shutdown)
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        job = client.submit(content, data=DownloadData.from_content(content))
+
+        assert job.wait(WAIT)
+        assert seen == [True, True]  # 대조군: 확인 실패 뒤 shutdown이 엔진을 회수했다
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_close_right_after_the_notice_eof_still_ends_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """스스로 끝난 엔진의 EOF를 처리하는 동안 close가 먼저 회수해도 엔진이 띄운 자식이 끝나야 한다(#836).
+
+    자식 하나(120초 잠)를 띄우고 스스로 끝나는 엔진 대역을 launch → receive가 EOF에서 파이프를 정리한
+    직후 close()가 끼어듦
+    -> close가 엔진을 회수함 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits", output="devnull")
+    release = transport._release
+    reaped: list[bool] = []
+
+    def release_then_close() -> None:
+        release()
+        transport.close()
+        reaped.append(transport.process.returncode is not None)
+
+    monkeypatch.setattr(transport, "_release", release_then_close)
+    try:
+        assert _call_with_timeout(lambda: (transport.receive(),), GONE_WAIT) == (None,)
+
+        assert reaped == [True]  # 대조군: EOF 처리보다 close가 먼저 회수했다
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+@pytest.mark.parametrize("watched", [False, True], ids=["close", "exited-while-closing"])
+def test_normal_end_sends_no_group_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, watched: bool
+) -> None:
+    """close로 명령 파이프가 닫혀 엔진이 한도 안에 끝나면 그룹에 신호를 보내지 않아야 한다(#833, #836).
+
+    자식 하나(120초 잠)를 띄우고 명령 EOF를 읽으면 0으로 끝나는 엔진 대역을 launch → os.killpg 기록 대역
+    → close(timeout=WAIT) (exited-while-closing: closing을 세우고 명령 파이프를 닫아 엔진이 끝난 뒤
+    exited()를 먼저 부름)
+    -> os.killpg 호출 0번 · 엔진 종료 코드 0 · 자식은 그대로 돎
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-on-eof")
+    signals: list[tuple[int, int]] = []
+    try:
+        monkeypatch.setattr(
+            child_transport.os, "killpg", lambda group, sig: signals.append((group, sig))
+        )
+        if watched:
+            transport.closing = True  # close가 가장 먼저 세우는 표시
+            transport._outbox.put(None)  # 명령 파이프를 닫는다
+            _wait_zombie(transport.process.pid)
+            assert transport.exited()
+
+        _call_with_timeout(lambda: (transport.close(timeout=WAIT),), WAIT + GONE_WAIT)
+
+        assert signals == []
+        assert transport.process.returncode == 0
+        assert _alive(grandchild)
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
         transport.process.wait()
 
 

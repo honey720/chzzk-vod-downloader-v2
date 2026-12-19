@@ -643,6 +643,12 @@ class EngineClient:
                 if getattr(transport, "unusable", False):
                     self._end_unready(transport, "프로토콜 번호가 다르다")
                     return
+                if getattr(transport, "unended", False):
+                    taken = self._end_unready(transport, "통지 EOF 뒤에도 끝나지 않는다")
+                    # 그 사이 shutdown이 전송을 가져갔다 — 끝이 확인되면 여기서 남은 시도를 끝낸다 (#836)
+                    if not taken and transport.kill() is not False:
+                        self._transport_ended(transport)
+                    return
                 # 같은 프로세스 전송은 끝이 없다 — 지금까지처럼 조용히 끝난다(전송 · 시도 그대로)
                 if _heartbeats(transport):
                     self._transport_ended(transport)
@@ -704,19 +710,24 @@ class EngineClient:
                 self._transport_ended(transport)
                 exited = None
 
-    def _end_unready(self, transport: EngineTransport, why: str) -> None:
-        """쓸 수 있게 되지 못한 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
+    def _end_unready(self, transport: EngineTransport, why: str) -> bool:
+        """쓸 수 없는 엔진을 끝내고 그 시도들을 죽음과 같은 실패로 끝낸다.
 
-        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르면 읽기 스레드가 부른다.
+        ``ready``가 한도 안에 없으면 감시 스레드가, 프로토콜 번호가 다르거나 통지 EOF 뒤 엔진의 끝을
+        확인하지 못하면(``unended``, #836) 읽기 스레드가 부른다.
 
         끝내기가 돌아온 뒤 실패를 넘긴다. 실패를 받은 쪽이 곧바로 다음 카드를 제출하므로, 먼저 넘기면
         두 엔진이 함께 돈다. 끝을 확인하지 못해도 실패는 넘긴다(``_fail_unended``) — 넘기지 않으면
         카드가 계속 받는 중으로 남는다.
+
+        Returns:
+            이 호출이 전송을 맡았는지. 이미 지금 전송이 아니면(죽음 처리 · ``abandon`` · ``shutdown``이
+            가져감) 아무것도 하지 않고 False
         """
         returned = threading.Event()
         with self._lock:
             if self._transport is not transport:
-                return  # 그 사이 죽었거나 앱이 끝냈다 — 그쪽이 시도를 끝낸다
+                return False  # 그 사이 죽었거나 앱이 끝냈다 — 그쪽이 시도를 끝낸다
             self._transport = None
             self._unresponsive = False
             self._resident = None
@@ -735,6 +746,7 @@ class EngineClient:
             self._transport_ended(transport, died=True)
         else:
             self._fail_unended(transport)
+        return True
 
     def _fail_unended(self, transport: EngineTransport) -> None:
         """끝난 것을 확인하지 못한 엔진의 시도들을 실패로 넘긴다 — ended는 세우지 않는다.
