@@ -275,10 +275,15 @@ class ElidingLabel(QLabel):
         super().enterEvent(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """여러 줄 라벨만 줄을 다시 나눈다 — 한 줄 라벨은 그릴 때 현재 폭으로 줄인다."""
+        """여러 줄 라벨만 줄을 다시 나눈다 — 한 줄 라벨은 그릴 때 현재 폭으로 줄인다.
+
+        포인터가 위에 있는 한 줄 라벨은 툴팁도 맞춘다 — 들어감이 다시 오지 않아 넓힌 뒤 옛 툴팁이 뜰 수 있다.
+        """
         super().resizeEvent(event)
         if self._max_lines > 1:
             self._applyWrap()
+        elif self.underMouse():
+            self._syncElidedTip()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

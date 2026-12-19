@@ -9,11 +9,12 @@
 from collections.abc import Callable
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, Qt
-from PySide6.QtGui import QAccessible, QEnterEvent, QFontMetrics
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QAccessible, QEnterEvent, QFontMetrics, QHelpEvent
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolTip, QWidget
 
 from app.widgets.eliding_label import ElidingLabel, PathLabel, TwoLineLabel
+from app.widgets.tip_bubble import hide_tip, install_tips
 from tests.app.gui.window_resize import resize_synced
 
 
@@ -697,3 +698,32 @@ def test_pointer_entering_an_elided_label_sets_the_tooltip_property(host: QWidge
         point = QPointF(2, 2)
         QApplication.sendEvent(label, QEnterEvent(point, point, point))
         assert (QWidget.toolTip(label), label.toolTip()) == (tip, tip), width
+
+
+def test_widening_under_the_pointer_shows_no_stale_tooltip(host: QWidget) -> None:
+    """포인터가 있는 동안 라벨이 넓어져 글이 다 보이면 Qt 툴팁 이벤트에 옛 툴팁이 뜨지 않아야 한다.
+
+    말풍선 필터를 건 라벨, 폭 60에서 포인터가 들어옴 -> 글 폭 + 40으로 넓힘 -> Qt가 읽는 툴팁 속성 "",
+    툴팁 이벤트 뒤 QToolTip의 글 != 전체 글
+    """
+    label = ElidingLabel(host, tip_when_elided=True)
+    label.setText(LONG)
+    install_tips(label)
+    label.show()
+    label.ensurePolished()
+    resize_synced(label, 60, 20)
+    point = QPointF(2, 2)
+    label.setAttribute(Qt.WidgetAttribute.WA_UnderMouse)  # 실제 들어감에서 Qt가 세우는 값
+    QApplication.sendEvent(label, QEnterEvent(point, point, point))
+    assert QWidget.toolTip(label) == LONG, "전제 — 잘린 폭에서 툴팁이 달림"
+
+    resize_synced(label, label.fontMetrics().horizontalAdvance(LONG) + 40, 20)
+    QApplication.sendEvent(
+        label, QHelpEvent(QEvent.Type.ToolTip, QPoint(2, 2), label.mapToGlobal(QPoint(2, 2)))
+    )
+    try:
+        assert QWidget.toolTip(label) == ""
+        assert QToolTip.text() != LONG
+    finally:
+        QToolTip.hideText()
+        hide_tip(label)
