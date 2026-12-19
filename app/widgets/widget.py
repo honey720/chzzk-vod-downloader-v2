@@ -1165,7 +1165,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             path_shown = self._pathShown()
             self.pathIcon.setVisible(path_shown and level < card_text.LEVEL_PATH_GONE)
             self.directoryLabel.setVisible(path_shown and level < card_text.LEVEL_PATH_ICON)
-            self.statusRow.syncAccessible()
+            self.statusRow.settle()
 
     def _rowWidth(self) -> int:
         """3줄의 폭 — 카드 폭에서 테두리 · 안쪽 여백(· 썸네일 · 썸네일 ↔ 글 간격)을 뺀 값.

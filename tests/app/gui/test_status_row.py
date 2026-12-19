@@ -89,10 +89,13 @@ def _hovered_card(qtbot: QtBot, state: DownloadState, path: str = OTHER_PATH) ->
     return card
 
 
-def _move(part: RowPart, buttons: Qt.MouseButton = Qt.MouseButton.NoButton) -> None:
-    """포인터가 줄 안에서 그 항목의 가운데로 옮겨 간 이벤트를 줄 위젯에 보낸다(포인터는 옮기지 않는다)."""
+def _move(
+    part: RowPart, buttons: Qt.MouseButton = Qt.MouseButton.NoButton, at_end: bool = False
+) -> None:
+    """포인터가 줄 안에서 그 항목의 가운데(`at_end`면 오른쪽 끝)로 옮겨 간 이벤트를 줄 위젯에 보낸다(포인터는 옮기지 않는다)."""
     row = part.row()
-    pos = QPointF(part.geometry().center())
+    rect = part.geometry()
+    pos = QPointF(rect.right() if at_end else rect.center().x(), rect.center().y())
     event = QMouseEvent(
         QEvent.Type.MouseMove,
         pos,
@@ -251,6 +254,24 @@ class TestTipPerPart:
         assert label.isHidden(), "전제: 저장 위치 이름이 접혔다"
         assert card.statusRow.pointedPart() is not label
         assert bubble_text_for(label) is None
+
+    def test_tip_stays_while_the_card_takes_new_data(self, qtbot: QtBot) -> None:
+        """저장 위치가 접힌 카드가 같은 값을 다시 받으면 떠 있는 툴팁이 닫히지 않아야 한다.
+
+        실패 카드(저장 위치 다름)를 저장 위치가 다 접히는 폭에 놓고 상태 글 오른쪽 끝에서 툴팁을 띄움 → setData
+        -> setData 직후에도 말풍선 == REASON, 기다리는 위젯 없음
+        """
+        card = _hovered_card(qtbot, DownloadState.FAILED)
+        width = unfold(card)
+        while not card.pathIcon.isHidden():
+            width -= 8
+            resize_to(card, width)
+        enter(card.statusLabel)
+        qtbot.waitUntil(lambda: bubble_text_for(card.statusLabel) == REASON, timeout=2000)
+        _move(card.statusLabel, at_end=True)  # 글이 잠깐만 줄어도 벗어나는 자리
+        card.setData(card.item, 0)
+        assert bubble_text_for(card.statusLabel) == REASON
+        assert tip_bubble.tip_filter().pending() is None
 
     def test_elided_status_text_shows_the_whole_text(self, qtbot: QtBot) -> None:
         """상태 글이 잘리면 툴팁이 전체 글이고, 다 보이면 툴팁이 없어야 한다.

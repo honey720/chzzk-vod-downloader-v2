@@ -115,7 +115,7 @@ class BubblePart(IconPart):
         return self._name
 
     def setAccessibleName(self, name: str) -> None:
-        """화면 낭독기가 읽을 상태 이름을 정한다 — `StatusRow.syncAccessible`이 줄의 이름에 넣는다."""
+        """화면 낭독기가 읽을 상태 이름을 정한다 — `StatusRow.settle`이 줄의 이름에 넣는다."""
         self._name = name
 
 
@@ -206,7 +206,7 @@ class StatusRow(QLabel):
     때마다 `textMuted` 토큰을 읽는다(실행 중 테마 전환).
 
     `QLabel`을 상속하는 것은 화면 낭독기가 글(StaticText)로 읽게 하려는 것이다. `QLabel`에 글을 넣지는
-    않고, 읽을 글은 접근성 이름 · 설명에 넣는다(`syncAccessible`).
+    않고, 읽을 글은 접근성 이름 · 설명에 넣는다(`settle`).
     """
 
     def __init__(self, parent: QWidget, height: int, gap: int, icon_side: int) -> None:
@@ -305,9 +305,17 @@ class StatusRow(QLabel):
         return QRect(x, 0, width, self.height())
 
     def partChanged(self) -> None:
-        """항목의 글 · 보임이 바뀌었다 — 자리를 다시 정하고 다시 그린다. 항목이 부른다."""
+        """항목의 글 · 보임이 바뀌었다 — 자리를 다시 정하고 다시 그린다. 항목이 부른다.
+
+        포인터 밑 항목은 여기서 고르지 않는다 — 카드는 항목을 하나씩 놓으므로 중간 모양에서 고르면 떠 있던
+        툴팁이 진행 통지마다 닫힌다. 다 놓은 뒤 `settle`이 고른다.
+        """
         self._arrangedWidth = -1
         self.update()
+
+    def settle(self) -> None:
+        """카드가 항목을 다 놓았다 — 화면 낭독기의 글과 포인터 밑 항목을 지금 모양에 맞춘다."""
+        self._syncAccessible()
         self._repoint()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -321,6 +329,7 @@ class StatusRow(QLabel):
             for part in (self.status, self.folder, self.info):
                 part.forgetMeasures()
             self.partChanged()
+            self._repoint()
 
     # ---- 자리별 툴팁 — 말풍선 필터(`TipFilter`)가 묻는다
 
@@ -366,10 +375,10 @@ class StatusRow(QLabel):
 
     # ---- 접근성
 
-    def syncAccessible(self) -> None:
+    def _syncAccessible(self) -> None:
         """화면 낭독기가 읽는 이름(보이는 글)과 설명(실패 사유 전문 · 전체 경로)을 지금 항목에 맞춘다.
 
-        카드가 항목을 다 놓은 뒤 부른다. 이름에는 말줄임하지 않은 글을 넣는다.
+        이름에는 말줄임하지 않은 글을 넣는다.
         """
         texts = [self.bubble.accessibleName()] if not self.bubble.isHidden() else []
         texts += [p.text() for p in (self.status, self.folder, self.info) if not p.isHidden()]
