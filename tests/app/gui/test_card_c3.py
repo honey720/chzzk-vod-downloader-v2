@@ -18,7 +18,7 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.network as network
@@ -383,13 +383,13 @@ class TestListWideYear:
         목록(900)에서와 같은 글(상한 150px까지 — 연도가 채널명을 줄이지 않는다)
         """
         view, cards = self._cards()
-        wide_name = QLabel.text(cards[0].channelNameLabel)
+        wide_name = cards[0].channelNameLabel.shownText()
         drop = self._drop_width(view, cards)
         assert [card.dateLabel.text() for card in cards] == ["10. 26.", "10. 26."]
         _list_at(view, drop + RETURN_SLACK + 1)
         _list_at(view, drop + 1)
         assert [card.dateLabel.text() for card in cards] == ["2026. 10. 26."] * 2
-        assert QLabel.text(cards[0].channelNameLabel) == wide_name
+        assert cards[0].channelNameLabel.shownText() == wide_name
 
     def test_fractional_date_width_does_not_shrink_the_channel_name(self, qapp) -> None:
         """글자 폭이 소수인 글꼴에서도 연도가 돌아온 폭의 긴 채널명 라벨 폭이 넓은 목록과 같아야 한다.
@@ -1658,7 +1658,7 @@ class TestWindowMinimum:
             for label in (card.statusLabel, card.fileSizeLabel):
                 if label.isVisible():
                     assert label.geometry().right() <= card.statusRow.width(), (state, label.text())
-            status = QLabel.text(card.statusLabel)
+            status = card.statusLabel.shownText()
             if state == DownloadState.FAILED:
                 assert status.startswith(card.statusLabel.text()[:3]), status
             else:

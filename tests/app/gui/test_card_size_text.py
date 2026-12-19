@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 import app.system.process_memory as process_memory
 import app.viewmodels.download_viewmodel as download_viewmodel
@@ -661,13 +661,13 @@ def test_total_size_is_the_first_thing_to_give_way_when_the_card_narrows(qtbot, 
     _narrow_until(window, widget, lambda: widget.fileSizeLabel.text() != full)
 
     assert shown(widget.fileSizeLabel) == "1080p · 100.00 MB"
-    assert QLabel.text(widget.statusLabel) == widget.statusLabel.text()  # 말줄임 없음
+    assert widget.statusLabel.shownText() == widget.statusLabel.text()  # 말줄임 없음
     assert not widget.directoryLabel.isVisible()
     assert not widget.pathIcon.isVisible()
 
     seen = []
     width = window.width()
-    while QLabel.text(widget.statusLabel) == widget.statusLabel.text():
+    while widget.statusLabel.shownText() == widget.statusLabel.text():
         seen.append(widget.fileSizeLabel.text())
         width -= 4
         resize_synced(window, width, window.height())
