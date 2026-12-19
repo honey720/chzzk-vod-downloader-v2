@@ -499,6 +499,51 @@ class TestPaintsForTheCurrentWidth:
         middle = label.fontMetrics().elidedText(LONG, Qt.TextElideMode.ElideMiddle, width)
         assert _same_picture(label, middle)
 
+    def test_font_change_paints_the_text_elided_for_the_new_font(self, host: QWidget) -> None:
+        """폭은 그대로 글꼴만 커지면 새 글꼴로 줄인 글이 그려져야 한다.
+
+        폭 = 글 폭 + 40(다 들어감) -> 글꼴 크기 × 2 -> 잘림, 그리는 글 == 새 글꼴로 줄인 글
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        width = label.fontMetrics().horizontalAdvance(LONG) + 40
+        resize_synced(label, width, 60)
+        label.show()
+        assert not label.isElided(), "전제 — 다 들어감"
+        font = label.font()
+        font.setPixelSize(2 * label.fontMetrics().height())
+        label.setFont(font)
+        expected = QFontMetrics(font).elidedText(LONG, Qt.TextElideMode.ElideRight, width)
+        assert label.isElided() and label.shownText() == expected
+
+    def test_repaint_at_the_same_width_does_not_elide_again(
+        self, host: QWidget, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """글 · 폭 · 글꼴이 그대로면 다시 그려도 말줄임 계산을 하지 않아야 한다 (#232).
+
+        폭 = 글 폭 ÷ 2, 세 번 그림 -> 계산 0번, 폭을 바꾸고 그림 -> 계산 1번
+        """
+        label = ElidingLabel(host)
+        label.setText(LONG)
+        width = label.fontMetrics().horizontalAdvance(LONG) // 2
+        resize_synced(label, width, 30)
+        label.show()
+        label.grab()
+        widths: list[int] = []
+        original = ElidingLabel._fit
+
+        def counted(self: ElidingLabel, width: int) -> tuple[str, bool]:
+            widths.append(width)
+            return original(self, width)
+
+        monkeypatch.setattr(ElidingLabel, "_fit", counted)
+        for _ in range(3):
+            label.grab()
+        assert widths == []
+        resize_synced(label, width - 20, 30)
+        label.grab()
+        assert widths == [width - 20]
+
     def test_accessible_name_is_the_full_text_when_elided(self, host: QWidget) -> None:
         """잘린 라벨이면 접근성 이름이 전체 글이어야 한다.
 

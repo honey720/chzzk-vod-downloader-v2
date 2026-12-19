@@ -79,6 +79,9 @@ class ElidingLabel(QLabel):
         self._shown_height = (
             0  # 여러 줄 라벨이 지금 보이는 글을 그리는 데 드는 높이(px, 0이면 아직 안 잼)
         )
+        # 한 줄 라벨이 마지막으로 줄인 폭(px, -1이면 다시 계산)과 그 결과 — 스크롤로 다시 그릴 때 계산을 되풀이하지 않는다
+        self._fit_width = -1
+        self._fitted = ("", False)
         self._detail_tip = ""  # 잘렸는지와 무관하게 다는 툴팁(setDetailTip)
         self._elided_tip = ""  # 잘렸을 때 전체 글 대신 다는 툴팁(setElidedTip)
         # 줄인 글을 글자 그대로 그리므로 `QLabel`도 글을 서식으로 읽지 않게 한다
@@ -206,13 +209,24 @@ class ElidingLabel(QLabel):
         """현재 폭에서 화면에 그리는 글을 돌려준다 — 넘치면 줄인 글이고, 여러 줄이면 줄 바꿈 문자로 나뉜다."""
         if self._max_lines > 1:
             return QLabel.text(self)
-        return self._fit(self.width())[0]
+        return self._current()[0]
 
     def isElided(self) -> bool:
         """보이는 글이 전체 글과 다른지(잘렸는지) 돌려준다 — 여러 줄로 나눠 다 보이면 잘린 것이 아니다."""
         if self._max_lines > 1:
             return self._cut
-        return self._fit(self.width())[1]
+        return self._current()[1]
+
+    def _current(self) -> tuple[str, bool]:
+        """한 줄 라벨이 현재 폭에서 그릴 글과 잘렸는지를 돌려준다 — 폭이 그대로면 앞 결과를 쓴다.
+
+        글 · 말줄임 방식 · 글꼴이 바뀌면 앞 결과를 버린다(`_refresh` · `changeEvent`).
+        """
+        width = self.width()
+        if width != self._fit_width:
+            self._fitted = self._fit(width)
+            self._fit_width = width
+        return self._fitted
 
     def _fit(self, width: int) -> tuple[str, bool]:
         """한 줄 라벨이 그 폭에서 그릴 글과 잘렸는지를 돌려준다."""
@@ -268,16 +282,18 @@ class ElidingLabel(QLabel):
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
-        if self._max_lines > 1 and event.type() == QEvent.Type.FontChange:
+        if event.type() != QEvent.Type.FontChange:
+            return
+        self._fit_width = -1
+        if self._max_lines > 1:
             # 글꼴이 바뀌면(QSS 글 크기) 같은 폭에서도 줄 수 · 줄 높이가 달라진다
             self._applyWrap(force=True)
 
     def paintEvent(self, event: QPaintEvent) -> None:
-        """현재 폭으로 줄인 글을 `QLabel`과 같은 정렬 · 색으로 그린다."""
-        if self._max_lines > 1:
+        """현재 폭으로 줄인 글을 `QLabel`과 같은 정렬 · 색으로 그린다 — 줄이지 않은 글은 `QLabel`이 그린다."""
+        if self._max_lines > 1 or (shown := self.shownText()) == self._full_text:
             super().paintEvent(event)
             return
-        shown = self.shownText()
         if _reads_right_to_left(shown):
             direction, force = Qt.LayoutDirection.RightToLeft, Qt.TextFlag.TextForceRightToLeft
         else:
@@ -300,6 +316,7 @@ class ElidingLabel(QLabel):
         if self._max_lines > 1:
             self._applyWrap(force=True)
             return
+        self._fit_width = -1
         # 글이 그대로면 QLabel.setText는 아무것도 하지 않는다 — 말줄임 방식만 바뀐 때도 다시 그리게 한다
         super().setText(self._full_text)
         self.update()
