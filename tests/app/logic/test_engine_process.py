@@ -1009,6 +1009,50 @@ def test_engine_left_after_its_notice_eof_is_ended_again_at_shutdown(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+def test_shutdown_racing_an_unconfirmed_end_still_ends_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통지 EOF 뒤 끝을 확인하지 못한 직후 shutdown이 엔진을 끝내도 그 시도의 ended가 와야 한다(#836).
+
+    통지 파이프만 닫은 채 자는 엔진 대역을 launch → 첫 강제 끝내기만 확인 실패(False) → 제출
+    → 읽기 스레드가 확인 실패를 기록한 직후 shutdown이 끼어듦
+    -> 확인 실패가 기록됨 · shutdown이 엔진을 회수함 · ended가 옴 · 자식이 10초 안에 사라짐
+    """
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path, engine="closes-output", output="devnull"
+    )
+    client = EngineClient(lambda: transport)
+    force_end, end_dead = transport._force_end, transport._end_dead_engine
+    seen: list[bool] = []
+
+    def end_then_shutdown() -> None:
+        transport._force_end = lambda grace: False
+        end_dead()
+        transport._force_end = force_end
+        seen.append(transport.unended)
+        client.shutdown()
+        seen.append(transport.process.returncode is not None)
+
+    monkeypatch.setattr(transport, "_end_dead_engine", end_then_shutdown)
+    content = Content(
+        url="https://example.invalid/video/1",
+        content_type=ContentType.CHZZK_LIVE,
+        output_path="unused.mp4",
+        download_path="unused",
+    )
+    try:
+        job = client.submit(content, data=DownloadData.from_content(content))
+
+        assert job.wait(WAIT)
+        assert seen == [True, True]  # 대조군: 확인 실패 뒤 shutdown이 엔진을 회수했다
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
 def test_close_right_after_the_notice_eof_still_ends_the_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
