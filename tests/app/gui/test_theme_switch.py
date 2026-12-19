@@ -34,13 +34,15 @@ from contextlib import contextmanager
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
 import app.widgets.view as view_module
 from app.system.free_space import FreeSpaceProbe
 from app.views.mainWindow import VodDownloader
+from app.widgets.status_row import RowPart
 from app.widgets.widget import CARD_BUTTON_NAMES
 from app.viewmodels.data import ContentItem
 from core.models.download_state import DownloadState
@@ -262,11 +264,18 @@ class Scene:
         _wait_render_settled(qtbot, self.window)
         self.unhover()
         images = {
-            name: (widget.grab().toImage() if widget.isVisible() else None)
+            name: (_grab(widget) if widget.isVisible() else None)
             for name, widget in self.components().items()
         }
         images.update(self.hovered_snapshot())
         return images
+
+
+def _grab(source: QWidget | RowPart) -> QImage:
+    """위젯의 렌더 픽셀 — 카드 3줄 항목이면 줄 위젯에서 그 항목의 자리만 찍는다 (#232)."""
+    if isinstance(source, RowPart):
+        return source.row().grab(source.geometry()).toImage()
+    return source.grab().toImage()
 
 
 def _wait_render_settled(qtbot, widget, quiet_ms: int = 150) -> None:

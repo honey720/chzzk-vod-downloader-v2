@@ -122,29 +122,24 @@ QLabel#thumbnailLabel {
 }
 
 #channelNameLabel,
-#dateLabel,
-#directoryLabel {
+#dateLabel {
     font-size: @fontSizeMeta;
     color: @textMuted;
 }
 
-/* 3줄 상태 글(#245 · #550) — `state` 동적 속성은 app/widgets/widget.py::applyStateStyle이 건다
- * (진행바와 같은 패턴). */
-#statusLabel {
+/* 3줄(#245 · #550 · #232) — 위젯 하나(app/widgets/status_row.py)가 다섯 항목을 그린다. 글 크기는 줄 전체의
+ * 것이고 색은 상태 글의 것이다(저장 위치 · 정보 글은 그리는 코드가 textMuted를 읽는다). `state` 동적 속성은
+ * app/widgets/widget.py::applyStateStyle이 건다(진행바와 같은 패턴). */
+#statusRow {
     font-size: @fontSizeMeta;
     color: @textMuted;
 }
 
-#statusLabel[state="waiting"] { color: @stateWaiting; }
-#statusLabel[state="running"] { color: @stateRunning; }
-#statusLabel[state="paused"] { color: @statePaused; }
-#statusLabel[state="finished"] { color: @stateFinished; }
-#statusLabel[state="failed"] { color: @stateFailed; }
-
-#fileSizeLabel {
-    font-size: @fontSizeMeta;
-    color: @textMuted;
-}
+#statusRow[state="waiting"] { color: @stateWaiting; }
+#statusRow[state="running"] { color: @stateRunning; }
+#statusRow[state="paused"] { color: @statePaused; }
+#statusRow[state="finished"] { color: @stateFinished; }
+#statusRow[state="failed"] { color: @stateFailed; }
 
 /* 카드 행 — 띠 목록(설계 §13, #611): 테두리 · 모서리 없이 아래 구분선 하나(@border, 행 사이 선). 구분선은 항상
  * 중립색이다(#244) — 상태는 상태 아이콘 · 상태 글 · (진행분이 있을 때) 하단 진행바가 알린다.
@@ -200,11 +195,11 @@ QLabel#thumbnailLabel {
 }
 
 /* 색조 위 상태 글 — 같은 색상의 밝기만 옮겨 4.5를 지키는 색(theme.py `…OnTint`) */
-#contentFrame[tint="finished"] #statusLabel[state="finished"] {
+#contentFrame[tint="finished"] #statusRow[state="finished"] {
     color: @stateFinishedOnTint;
 }
 
-#contentFrame[tint="failed"] #statusLabel[state="failed"] {
+#contentFrame[tint="failed"] #statusRow[state="failed"] {
     color: @stateFailedOnTint;
 }
 

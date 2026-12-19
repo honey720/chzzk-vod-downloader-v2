@@ -35,7 +35,7 @@ import app.theme as theme
 from app.viewmodels.data import ContentItem
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
-from tests.app.gui.card_helpers import resize_to, shown
+from tests.app.gui.card_helpers import map_to, resize_to, shown, text_need
 from typing import Never
 from tests.app.gui.window_resize import resize_synced
 
@@ -146,12 +146,12 @@ def _hover(widget) -> None:
 
 def _x(widget, w) -> int:
     """`w`의 왼쪽 끝 — 카드 면(`contentFrame`) 좌표."""
-    return w.mapTo(widget.contentFrame, QPoint(0, 0)).x()
+    return map_to(w, widget.contentFrame, QPoint(0, 0)).x()
 
 
 def _y(widget, w) -> int:
     """`w`의 위끝 — 카드 면(`contentFrame`) 좌표."""
-    return w.mapTo(widget.contentFrame, QPoint(0, 0)).y()
+    return map_to(w, widget.contentFrame, QPoint(0, 0)).y()
 
 
 def _right(widget, w) -> int:
@@ -177,7 +177,6 @@ class TestTwoLeftBaselines:
         for name, row, layout in (
             ("1줄", widget.topRow, widget.topLayout),
             ("2줄", widget.titleRow, widget.titleLayout),
-            ("3줄", widget.statusRow, widget.resolutionLayout),
         ):
             first = next(
                 layout.itemAt(i)
@@ -185,6 +184,8 @@ class TestTwoLeftBaselines:
                 if layout.itemAt(i).widget() is not None and not layout.itemAt(i).isEmpty()
             )
             heads[f"{name} {first.widget().objectName()}"] = _x(widget, row) + first.geometry().x()
+        first = next(part for part in widget.statusRow.parts() if not part.isHidden())
+        heads["3줄"] = _x(widget, first)
         return heads
 
     @pytest.mark.parametrize("state", (DownloadState.WAITING, DownloadState.RUNNING))
@@ -434,10 +435,11 @@ class TestRowThreePriority:
         offset = widget.width() - widget.statusRow.width()
         parts = (
             widget.statusIcon.width()
-            + widget.statusLabel.sizeHint().width()
+            + text_need(widget.statusLabel)
             + widget.pathIcon.width()
-            + widget.directoryLabel.minimumSizeHint().width()
-            + widget.fileSizeLabel.sizeHint().width()
+            + widget.directoryLabel.fontMetrics().horizontalAdvance("…")
+            + 4
+            + text_need(widget.fileSizeLabel)
         )
         return offset + parts + 4 * FIXED_SPACING
 
@@ -447,7 +449,7 @@ class TestRowThreePriority:
         return {
             "T-1": threshold - 1,
             "T": threshold,
-            "T+path/2": threshold + widget.directoryLabel.sizeHint().width() // 2,
+            "T+path/2": threshold + text_need(widget.directoryLabel) // 2,
             "T+200": threshold + 200,
         }
 
@@ -507,7 +509,7 @@ class TestRowThreePriority:
         """
         widget = _running_widget(qapp)
         threshold = self._threshold(widget)
-        half_path = widget.directoryLabel.sizeHint().width() // 2
+        half_path = text_need(widget.directoryLabel) // 2
         widths = (
             threshold + 600,
             threshold + 300,
@@ -543,7 +545,7 @@ class TestRowThreePriority:
         창을 흔들어야 고쳐진다.
         """
         probe = _running_widget(qapp)  # 폭을 알아내기 위한 견본
-        threshold = self._threshold(probe) + probe.directoryLabel.sizeHint().width() + 200
+        threshold = self._threshold(probe) + text_need(probe.directoryLabel) + 200
         height = probe.sizeHint().height()
         probe.hide()
         box = QWidget()

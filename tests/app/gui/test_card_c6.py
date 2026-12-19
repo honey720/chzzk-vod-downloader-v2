@@ -20,6 +20,7 @@ import app.viewmodels.card_display as card_display
 from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
 from app.views.mainWindow import VodDownloader
 from app.widgets import step_scroll, tip_bubble
+from app.widgets.status_row import RowPart
 from app.widgets.widget import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
@@ -629,7 +630,9 @@ LONG_CHANNEL = "이름이아주아주긴채널" * 6  # 채널명 칸(최대 150p
 LONG_TITLE = "아주 긴 다시보기 제목 " * 300  # 어느 창 폭에서도 잘리는 제목
 
 
-def _text_tip_card(tmp_path: Path, which: str) -> tuple[VodDownloader, ContentItemWidget, QWidget]:
+def _text_tip_card(
+    tmp_path: Path, which: str
+) -> tuple[VodDownloader, ContentItemWidget, QWidget | RowPart]:
     """툴팁이 달린 카드 글 하나를 든 카드를 창에 띄우고 (창, 카드, 그 글)을 돌려준다.
 
     channel = 잘린 긴 채널명, status = 상세 줄이 있는 실패 사유, directory = 기본 위치와 다른 저장 위치,
@@ -675,7 +678,7 @@ class TestCardTextTipDelay:
         _win, _card, label = _text_tip_card(tmp_path, which)
         card_helpers.send_enter(label)
         assert not _bubble_shown()
-        assert tip_bubble.tip_filter().pending() is label
+        assert tip_bubble.tip_filter().pending() is card_helpers.tip_target(label)
         qtbot.waitUntil(
             lambda: card_helpers.bubble_text_for(label) == label.toolTip(), timeout=2000
         )
@@ -774,12 +777,12 @@ class TestCardTextTipsAfterDelay:
         _win, _card, label = _text_tip_card(tmp_path, which)
         with card_helpers.shows_at_delay_end() as shows:
             card_helpers.send_enter(label)
-            assert tip_bubble.tip_filter().pending() is label
+            assert tip_bubble.tip_filter().pending() is card_helpers.tip_target(label)
             qtbot.wait(BEFORE_TEXT_DELAY_MS)
             assert not _bubble_shown() and shows == []
-            assert tip_bubble.tip_filter().pending() is label
+            assert tip_bubble.tip_filter().pending() is card_helpers.tip_target(label)
             qtbot.waitUntil(lambda: bool(shows), timeout=3000)
-        assert shows == [(label, True, 0.0, True)]
+        assert shows == [(card_helpers.tip_target(label), True, 0.0, True)]
         bubble = tip_bubble.current_bubble()
         assert bubble is not None
         qtbot.waitUntil(lambda: bubble.fade() is None, timeout=2000)

@@ -494,6 +494,12 @@ def show_tip(target: QWidget, text: str, rect: QRect | None = None) -> None:
         bubble.showFor(target, text, rect)
 
 
+def _show_own_tip(widget: QWidget) -> None:
+    """위젯의 툴팁을 띄운다 — 자리마다 툴팁이 다른 위젯이면 지금 자리(`tipRect`) 옆에."""
+    spot = getattr(widget, "tipRect", None)
+    show_tip(widget, widget.toolTip(), spot() if spot is not None else None)
+
+
 def hide_tip(target: QWidget | None = None) -> None:
     """말풍선을 닫는다(사라지는 페이드) — `target`을 주면 그 대상에 떠 있을 때만."""
     bubble = current_bubble()
@@ -539,6 +545,10 @@ class TipFilter(QObject):
     그 뒤에 띄운다. 0이면 다른 위젯처럼 바로 띄운다(#610).
     기다리는 대상은 하나다 — 다른 위젯에 들어가면 그 위젯으로 바뀌고, 기다리던 위젯에서 나가거나 누르거나
     숨으면 그만둔다.
+
+    한 위젯 안에서 자리마다 툴팁이 다르면(카드 3줄 `StatusRow`) 그 위젯이 `pointTip(자리)` · `tipRect()`를 둔다.
+    들어감에서 포인터 자리를 넘기고 말풍선은 `tipRect()` 옆에 띄운다. 자리가 바뀐 것은 위젯이 `respot`으로
+    알린다 — 나갔다가 들어온 것과 같이 다룬다(#232).
     """
 
     def __init__(self) -> None:
@@ -560,17 +570,37 @@ class TipFilter(QObject):
         if kind == QEvent.Type.ToolTip:
             return bool(obj.toolTip())
         if kind == QEvent.Type.Enter:
-            if obj.property("tipDelayed") and _delay_for(obj) > 0:
-                self._pending = obj
-                self._timer.start(_delay_for(obj))
-            elif self._allowed(obj):
-                show_tip(obj, obj.toolTip())
+            point = getattr(obj, "pointTip", None)
+            if point is not None:
+                point(event.position().toPoint())
+            self._entered(obj)
             return False
         if kind in (QEvent.Type.Leave, QEvent.Type.Hide):
-            obj.setProperty("tipPressed", False)
-            self._cancel(obj)
-            hide_tip(obj)
+            self._left(obj)
         return False
+
+    def respot(self, widget: QWidget) -> None:
+        """위젯 안에서 포인터 밑 자리가 바뀌었다 — 옛 자리의 말풍선을 닫고 새 자리의 것을 띄운다.
+
+        필터를 걸지 않은 위젯이면 아무것도 하지 않는다.
+        """
+        if widget.property("tipInstalled"):
+            self._left(widget)
+            self._entered(widget)
+
+    def _entered(self, widget: QWidget) -> None:
+        """포인터가 들어왔다 — 바로 띄우거나, 지연을 건 위젯이면 기다린다."""
+        if widget.property("tipDelayed") and _delay_for(widget) > 0:
+            self._pending = widget
+            self._timer.start(_delay_for(widget))
+        elif self._allowed(widget):
+            _show_own_tip(widget)
+
+    def _left(self, widget: QWidget) -> None:
+        """포인터가 나갔다 — 누름 표시를 지우고 기다림을 그만두고 말풍선을 닫는다."""
+        widget.setProperty("tipPressed", False)
+        self._cancel(widget)
+        hide_tip(widget)
 
     def pending(self) -> QWidget | None:
         """지연 뒤에 띄우려고 기다리는 위젯(없으면 None)."""
@@ -592,7 +622,7 @@ class TipFilter(QObject):
     def _showPending(self) -> None:
         widget, self._pending = self._pending, None
         if widget is not None and shiboken6.isValid(widget) and self._allowed(widget):
-            show_tip(widget, widget.toolTip())
+            _show_own_tip(widget)
 
     @staticmethod
     def _allowed(widget: QWidget) -> bool:

@@ -499,7 +499,7 @@ class TestNoHorizontalOverflow:
 
         # 둘째 줄은 저장될 파일 이름 — 기본 템플릿이 id · 채널 · 제목 차례라 앞이 남게 끝을 자른다(#703)
         assert widget.titleLabel._elide_mode == Qt.TextElideMode.ElideRight
-        assert widget.directoryLabel._elide_mode == Qt.TextElideMode.ElideMiddle
+        assert widget.directoryLabel.elide_mode == Qt.TextElideMode.ElideMiddle
 
         # 오른쪽 말줄임: "…" 앞부분이 원문의 접두사와 일치해야 한다(뒷부분만 잘림)
         assert rendered_title != full_title, "제목이 이 폭에서 안 잘렸다 — 게이트 전제가 깨졌다"
