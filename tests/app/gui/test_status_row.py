@@ -60,9 +60,7 @@ def _item(state: DownloadState, path: str = OTHER_PATH) -> ContentItem:
         "createdDate": "",
         "duration": 3600,
     }
-    item = ContentItem(
-        "https://chzzk.naver.com/video/1", metadata, [], None, "", path, "video", None
-    )
+    item = ContentItem("", metadata, [], None, "", path, "video", None)
     item.resolution = 1080
     item.total_size = "200.00 MB"
     item.downloadState = state
@@ -81,6 +79,13 @@ def _card(qtbot: QtBot, state: DownloadState, path: str = OTHER_PATH) -> Content
     qtbot.addWidget(card)
     card.setData(card.item, 0)
     resize_to(card, ROOMY_WIDTH)
+    return card
+
+
+def _hovered_card(qtbot: QtBot, state: DownloadState, path: str = OTHER_PATH) -> ContentItemWidget:
+    """포인터가 들어간 카드 — 툴팁 필터는 카드에 처음 들어갈 때 걸린다."""
+    card = _card(qtbot, state, path)
+    enter(card)
     return card
 
 
@@ -136,8 +141,12 @@ class TestNoLayoutWork:
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(card)
         resize_synced(host, ROOMY_WIDTH, 200)
+        host.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        host.setFocus()  # 초점이 있는 카드는 폭이 바뀔 때마다 버튼 상자를 다시 놓는다
         host.show()
-        qapp.processEvents()
+        for _ in range(3):  # 처음 보일 때의 레이아웃 요청을 다 흘려보낸다
+            qapp.processEvents()
+        assert not card.hoverBox.isVisible(), "전제: 카드 버튼 상자가 숨어 있다"
         chrome = card.width() - card.statusRow.width()
         need = sum(p.width() + 4 for p in card.statusRow.parts() if not p.isHidden())
 
@@ -192,7 +201,7 @@ class TestTipPerPart:
         실패 카드(사유 전문 REASON · 저장 위치 "D:/vod/lck"): 상태 글 들어감 → 폴더 아이콘 → 정보 글
         -> REASON, 옮긴 직후 없음, "D:/vod/lck", 정보 글에서는 지연의 세 배 뒤에도 없음
         """
-        card = _card(qtbot, DownloadState.FAILED)
+        card = _hovered_card(qtbot, DownloadState.FAILED)
         enter(card.statusLabel)
         qtbot.waitUntil(lambda: bubble_text_for(card.statusLabel) == REASON, timeout=2000)
         _move(card.pathIcon)
@@ -209,7 +218,7 @@ class TestTipPerPart:
 
         저장 위치 글 들어감 → 툴팁 뜸 → 같은 글 안 이동 -> 이동 직후에도 "D:/vod/lck"
         """
-        card = _card(qtbot, DownloadState.WAITING)
+        card = _hovered_card(qtbot, DownloadState.WAITING)
         enter(card.directoryLabel)
         qtbot.waitUntil(lambda: bubble_text_for(card.directoryLabel) == OTHER_PATH, timeout=2000)
         _move(card.directoryLabel)
@@ -220,7 +229,7 @@ class TestTipPerPart:
 
         저장 위치 글 들어감 -> tipRect 왼쪽 위 = 그 글 왼쪽 위의 전역 좌표, 크기 = 그 글의 크기
         """
-        card = _card(qtbot, DownloadState.WAITING)
+        card = _hovered_card(qtbot, DownloadState.WAITING)
         enter(card.directoryLabel)
         rect = card.statusRow.tipRect()
         spot = card.directoryLabel.geometry()
@@ -233,7 +242,7 @@ class TestTipPerPart:
 
         저장 위치 글에 툴팁이 뜬 카드를 저장 위치 이름이 접히는 폭으로 -> 말풍선이 그 글에 없음 · 안 보임
         """
-        card = _card(qtbot, DownloadState.WAITING)
+        card = _hovered_card(qtbot, DownloadState.WAITING)
         width = unfold(card)
         label = card.directoryLabel
         enter(label)
@@ -248,7 +257,7 @@ class TestTipPerPart:
 
         받는 중 카드 2400px -> "", 상태 글을 300자로 바꿈 · 카드 최소폭 -> 300자 전체
         """
-        card = _card(qtbot, DownloadState.RUNNING)
+        card = _hovered_card(qtbot, DownloadState.RUNNING)
         assert not card.statusLabel.isElided()
         assert card.statusLabel.toolTip() == ""
         card.statusRow.status.setText("가" * 300)
@@ -264,7 +273,7 @@ class TestTipPerPart:
 
         상태 글 들어감 → 왼쪽 버튼을 누른 채 저장 위치 글로 -> 상태 글, 버튼 없이 이동 -> 저장 위치 글
         """
-        card = _card(qtbot, DownloadState.FAILED)
+        card = _hovered_card(qtbot, DownloadState.FAILED)
         enter(card.statusLabel)
         _move(card.directoryLabel, Qt.MouseButton.LeftButton)
         assert card.statusRow.pointedPart() is card.statusLabel
@@ -331,13 +340,15 @@ class TestLook:
         """카드 상태 · 테마가 정해지면 상태 글을 그리는 색이 그 테마의 상태 토큰이어야 한다.
 
         상태 다섯 × 다크 · 라이트(카드를 띄운 뒤 전환) -> 줄 팔레트의 글자색 == state<상태> 토큰, 글 크기 == fontSizeMeta
+        완료 · 실패는 카드 면에 색조가 있어 「색조 위」 토큰(state<상태>OnTint)이다
         """
         card = _card(qtbot, state)
         row = card.statusRow
         theme.apply_color_scheme(qapp, scheme, main_module.resource_path(theme.QSS_RELATIVE_PATH))
         tokens = theme.current_tokens()
+        on_tint = "OnTint" if name in ("finished", "failed") else ""
         colour = row.palette().color(row.foregroundRole())
-        assert colour.name() == tokens["state" + name.capitalize()].lower()
+        assert colour.name() == tokens[f"state{name.capitalize()}{on_tint}"].lower()
         assert f"{row.font().pixelSize()}px" == tokens["fontSizeMeta"]
 
     def test_bigger_font_measures_the_parts_again(self, qtbot: QtBot) -> None:

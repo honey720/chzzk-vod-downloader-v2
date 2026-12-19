@@ -389,13 +389,13 @@ class StatusRow(QLabel):
             fill = tokens[BUBBLE_FILL_TOKENS[state]]
             pixmap = bubble_pixmap(state, fill, tokens["onAccent"], self.bubble.side, ratio)
             painter.drawPixmap(self.bubble.geometry().topLeft(), pixmap)
-        self._drawText(painter, self.status, self.foregroundRole())
         muted = tokens["textMuted"]
         if not self.folderIcon.isHidden():
             glyph = theme.METRICS["actionGlyph"]
             inset = (self.folderIcon.side - glyph) // 2
             pixmap = action_pixmap(self.folderIcon.iconName(), muted, glyph, ratio)
             painter.drawPixmap(self.folderIcon.geometry().topLeft() + QPoint(inset, inset), pixmap)
+        self._drawText(painter, self.status, self.foregroundRole())
         painter.setPen(QColor(muted))
         for part in (self.folder, self.info):
             if not part.isHidden():
@@ -403,7 +403,11 @@ class StatusRow(QLabel):
         painter.end()
 
     def _drawText(self, painter: QPainter, part: TextPart, role: QPalette.ColorRole) -> None:
-        """글 항목을 `QLabel`과 같은 정렬로 그린다 — `role`이 `NoRole`이면 painter의 펜 색이다."""
+        """글 항목을 `QLabel`과 같은 정렬로 그린다 — `role`이 `NoRole`이면 painter의 펜 색이다.
+
+        획이 글 폭 밖으로 나가는 글자가 있어 항목의 자리 밖은 그리지 않는다 — 라벨이 자기 밖을 못 그리는 것과 같다.
+        """
+        painter.setClipRect(part.geometry())
         shown = part.shownText()
         align, force = visual_text_flags(shown, part.align)
         self.style().drawItemText(
