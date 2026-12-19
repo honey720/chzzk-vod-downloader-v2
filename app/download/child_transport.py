@@ -217,7 +217,10 @@ class ChildProcessTransport:
         while True:
             raw = self._notices.readline()
             if not raw:
+                # 파이프를 닫기 전에 적는다 — 그 사이 close가 엔진을 회수해도 그룹을 정리하게
                 died = not self.closing
+                if died:
+                    self._died = True
                 self._release()
                 if died:
                     self._end_dead_engine()
@@ -262,18 +265,13 @@ class ChildProcessTransport:
     def _end_dead_engine(self) -> None:
         """스스로 끝난 엔진의 그룹에 남은 프로세스를 kill하고 엔진을 회수한다. 읽기 스레드가 EOF에서 부른다.
 
-        EOF는 프로세스의 끝보다 조금 먼저 올 수 있어 ``KILL_WAIT_SECONDS``까지 끝을 기다린다. 그
-        안에 끝나지 않으면 신호를 보내지 않고 둔다. 그룹이 없는 엔진(Windows · 테스트의 파이프)은
-        할 일이 없다 (#836).
+        EOF는 프로세스의 끝보다 조금 먼저 올 수 있어 ``KILL_WAIT_SECONDS``까지 끝을 기다린다. 그 안에
+        끝나지 않으면 terminate · kill한다 — 대리는 EOF가 온 엔진을 죽은 것으로 보고 다음 제출에서 새
+        엔진을 띄우므로, 남겨 두면 두 엔진이 같은 파일을 쓸 수 있다. 그룹이 없는 엔진(Windows ·
+        테스트의 파이프)은 할 일이 없다 (#836).
         """
-        if self.process is None or not self.own_group:
-            return
-        self._died = True
-        if not self._wait_ended(KILL_WAIT_SECONDS):
-            logger.warning("통지 EOF 뒤에도 엔진이 끝나지 않았다: pid %d", self.process.pid)
-            return
-        with self._end_lock:
-            self._reap()
+        if self.process is not None and self.own_group:
+            self._end_process(KILL_WAIT_SECONDS)
 
     def _ended(self) -> bool:
         """엔진이 끝났는지 본다 — 그룹이 있는 엔진은 회수하지 않는다(``WNOWAIT``) (#836)."""
