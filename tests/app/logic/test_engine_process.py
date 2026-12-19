@@ -884,6 +884,95 @@ def test_engine_that_dies_by_itself_leaves_no_child(tmp_path: Path, output: str)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+@pytest.mark.parametrize("path", ["exited", "eof", "kill-ended", "kill", "close"])
+def test_group_is_signalled_before_the_engine_is_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """엔진의 그룹에 보내는 모든 신호는 엔진을 회수하기 전에 나가야 한다(#836).
+
+    자식 하나(120초 잠)를 띄운 엔진 대역을 launch → os.killpg가 그때의 엔진 상태를 적은 뒤 실제로 보냄
+    → 끝 처리(exited: 스스로 끝남 + exited() · eof: 스스로 끝남 + receive() · kill-ended: 스스로 끝남 +
+    kill() · kill: 도는 엔진에 kill() · close: 명령 파이프를 읽지 않는 엔진에 close(timeout=0.5))
+    -> 신호가 1번 이상 · 신호마다 엔진 pid가 ps에 있고 returncode가 None · 끝난 뒤 회수됨 · 자식이 10초 안에 사라짐
+    """
+    dies = path in ("exited", "eof", "kill-ended")
+    transport, grandchild = _launch_spawning_engine(
+        tmp_path,
+        engine="exits" if dies else "stays",
+        output="devnull" if path == "eof" else "holds",
+    )
+    process = transport.process
+    unreaped: list[bool] = []
+    real_killpg = os.killpg
+
+    def record(group: int, sig: int) -> None:
+        listed = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(group)], capture_output=True, text=True
+        ).stdout.strip()
+        unreaped.append(group == process.pid and process.returncode is None and bool(listed))
+        real_killpg(group, sig)
+
+    try:
+        if dies:
+            _wait_zombie(process.pid)
+        monkeypatch.setattr(child_transport.os, "killpg", record)
+
+        if path == "exited":
+            assert transport.exited()
+        elif path == "eof":
+            assert _call_with_timeout(lambda: (transport.receive(),), GONE_WAIT) == (None,)
+        elif path == "close":
+            _call_with_timeout(lambda: (transport.close(timeout=0.5),), GONE_WAIT)
+        else:
+            assert _call_with_timeout(transport.kill, GONE_WAIT) is True
+
+        assert unreaped and all(unreaped)
+        assert process.returncode is not None
+        assert _gone_within(grandchild, GONE_WAIT)
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+        _force_end(process.pid)
+        process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
+@pytest.mark.parametrize("watched", [False, True], ids=["close", "exited-while-closing"])
+def test_normal_end_sends_no_group_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, watched: bool
+) -> None:
+    """close로 명령 파이프가 닫혀 엔진이 한도 안에 끝나면 그룹에 신호를 보내지 않아야 한다(#833, #836).
+
+    자식 하나(120초 잠)를 띄우고 명령 EOF를 읽으면 0으로 끝나는 엔진 대역을 launch → os.killpg 기록 대역
+    → close(timeout=WAIT) (exited-while-closing: closing을 세우고 명령 파이프를 닫아 엔진이 끝난 뒤
+    exited()를 먼저 부름)
+    -> os.killpg 호출 0번 · 엔진 종료 코드 0 · 자식은 그대로 돎
+    """
+    transport, grandchild = _launch_spawning_engine(tmp_path, engine="exits-on-eof")
+    signals: list[tuple[int, int]] = []
+    try:
+        monkeypatch.setattr(
+            child_transport.os, "killpg", lambda group, sig: signals.append((group, sig))
+        )
+        if watched:
+            transport.closing = True  # close가 가장 먼저 세우는 표시
+            transport._outbox.put(None)  # 명령 파이프를 닫는다
+            _wait_zombie(transport.process.pid)
+            assert transport.exited()
+
+        _call_with_timeout(lambda: (transport.close(timeout=WAIT),), WAIT + GONE_WAIT)
+
+        assert signals == []
+        assert transport.process.returncode == 0
+        assert _alive(grandchild)
+    finally:
+        monkeypatch.undo()
+        _force_end(grandchild)
+        _force_end(transport.process.pid)
+        transport.process.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 프로세스 그룹")
 def test_engine_runs_in_its_own_process_group(tmp_path: Path) -> None:
     """macOS · Linux에서 엔진은 앱과 다른 새 프로세스 그룹의 맨 앞(그룹 id = 엔진 pid)이어야 한다(#832).
 
