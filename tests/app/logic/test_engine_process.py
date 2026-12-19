@@ -111,6 +111,17 @@ def _gone_within(pid: int, seconds: float) -> bool:
     return False
 
 
+def _reaped_within(process: subprocess.Popen, seconds: float) -> bool:
+    """한도 안에 제품이 그 프로세스를 회수하는지.
+
+    returncode만 읽는다 — poll은 테스트가 대신 회수해 제품이 회수하지 않은 결함을 가린다.
+    """
+    deadline = time.monotonic() + seconds
+    while process.returncode is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return process.returncode is not None
+
+
 def _force_end(pid: int) -> None:
     """테스트가 남긴 프로세스를 끝낸다 — 실패한 테스트가 자식을 남기지 않게."""
     if not _alive(pid):
@@ -1370,7 +1381,7 @@ def test_engine_with_another_protocol_is_ended_with_the_child_it_spawned(tmp_pat
     """macOS · Linux에서 프로토콜 번호가 다른 엔진을 끝내면 엔진이 띄운 자식도 끝나고 그 시도는 실패해야 한다(#832).
 
     SIGTERM을 무시하는 자식 하나를 띄우고 protocol=PROTOCOL+1인 ready를 쓰는 엔진 대역을 launch → 제출
-    -> 실패 키 "Engine stopped" 1번 · 엔진이 회수됨 · 자식이 10초 안에 사라짐
+    -> 실패 키 "Engine stopped" 1번 · 엔진이 10초 안에 회수됨 · 자식이 10초 안에 사라짐
     """
     transport, grandchild = _launch_spawning_engine(
         tmp_path, "ignores-term", f"ready-{PROTOCOL + 1}"
@@ -1394,7 +1405,8 @@ def test_engine_with_another_protocol_is_ended_with_the_child_it_spawned(tmp_pat
 
         assert job.wait(WAIT)
         assert keys == [ENGINE_STOPPED_KEY]
-        assert transport.process.returncode is not None
+        # 제출 등록 전에 엔진 끝내기가 시작되면 실패가 회수보다 먼저 온다 (#836)
+        assert _reaped_within(transport.process, GONE_WAIT)
         assert _gone_within(grandchild, GONE_WAIT)
     finally:
         _force_end(grandchild)
