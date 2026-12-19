@@ -302,7 +302,7 @@ class ElidingLabel(QLabel):
         self.drawFrame(painter)
         self.style().drawItemText(
             painter,
-            self.contentsRect(),
+            self._textRect(),
             QStyle.visualAlignment(direction, self.alignment()).value | force.value,
             self.palette(),
             self.isEnabled(),
@@ -310,6 +310,19 @@ class ElidingLabel(QLabel):
             self.foregroundRole(),
         )
         painter.end()
+
+    def _textRect(self) -> QRect:
+        """줄인 글을 그릴 사각형 — `QLabel`처럼 여백(margin)과 정렬 쪽 들여쓰기(indent)를 뺀다."""
+        margin, indent = self.margin(), max(self.indent(), 0)
+        rect = self.contentsRect().adjusted(margin, margin, -margin, -margin)
+        if indent:
+            align = self.alignment()
+            left = indent if align & Qt.AlignmentFlag.AlignLeft else 0
+            top = indent if align & Qt.AlignmentFlag.AlignTop else 0
+            right = indent if align & Qt.AlignmentFlag.AlignRight else 0
+            bottom = indent if align & Qt.AlignmentFlag.AlignBottom else 0
+            rect.adjust(left, top, -right, -bottom)
+        return rect
 
     def _refresh(self) -> None:
         """글 · 말줄임 방식이 바뀐 뒤 표시와 툴팁을 맞춘다."""

@@ -433,6 +433,8 @@ def _same_picture(label: ElidingLabel, expected: str) -> bool:
     plain = QLabel(label.parentWidget())
     plain.setTextFormat(Qt.TextFormat.PlainText)
     plain.setAlignment(label.alignment())
+    plain.setMargin(label.margin())
+    plain.setIndent(label.indent())
     plain.setEnabled(label.isEnabled())
     plain.setText(expected)
     plain.resize(label.size())
@@ -474,6 +476,32 @@ class TestPaintsForTheCurrentWidth:
             assert _same_picture(label, expected), width
             assert label.text() == text
 
+    @pytest.mark.parametrize(
+        "align",
+        [
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+        ],
+    )
+    def test_margin_and_indent_are_kept_when_elided(
+        self, host: QWidget, align: Qt.AlignmentFlag
+    ) -> None:
+        """여백과 들여쓰기를 준 라벨이 잘리면 글이 `QLabel`과 같은 자리에 그려져야 한다.
+
+        setMargin(5) · setIndent(8), 폭 = 글 폭 ÷ 2 -> 이미지 == 같은 여백 · 들여쓰기의 QLabel 이미지
+        """
+        label = ElidingLabel(host)
+        label.setAlignment(align)
+        label.setMargin(5)
+        label.setIndent(8)
+        label.setText(LONG)
+        label.show()
+        width = label.fontMetrics().horizontalAdvance(LONG) // 2
+        resize_synced(label, width, 60)
+        expected = label.fontMetrics().elidedText(LONG, Qt.TextElideMode.ElideRight, width)
+        assert expected != LONG, "전제 — 잘림"
+        assert _same_picture(label, expected)
+
     def test_markup_like_text_is_painted_as_is(self, host: QWidget) -> None:
         """서식처럼 생긴 글이면 글자 그대로 그려져야 한다.
 
@@ -492,6 +520,7 @@ class TestPaintsForTheCurrentWidth:
         """
         label = ElidingLabel(host)
         label.setText(LONG)
+        label.ensurePolished()
         width = label.fontMetrics().horizontalAdvance(LONG) // 2
         resize_synced(label, width, 30)
         label.show()
@@ -506,6 +535,7 @@ class TestPaintsForTheCurrentWidth:
         """
         label = ElidingLabel(host)
         label.setText(LONG)
+        label.ensurePolished()
         width = label.fontMetrics().horizontalAdvance(LONG) + 40
         resize_synced(label, width, 60)
         label.show()
@@ -525,6 +555,7 @@ class TestPaintsForTheCurrentWidth:
         """
         label = ElidingLabel(host)
         label.setText(LONG)
+        label.ensurePolished()
         width = label.fontMetrics().horizontalAdvance(LONG) // 2
         resize_synced(label, width, 30)
         label.show()
@@ -602,6 +633,7 @@ def test_width_change_does_not_ask_for_a_new_layout(
     row.setContentsMargins(0, 0, 0, 0)
     label = make()
     row.addWidget(label)
+    label.ensurePolished()
     wide = label.fontMetrics().horizontalAdvance(label.text()) + 40
     box.show()
     resize_synced(box, wide, 60)
