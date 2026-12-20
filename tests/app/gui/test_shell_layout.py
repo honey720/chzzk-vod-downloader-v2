@@ -300,23 +300,27 @@ def _worst_folded_card_minimum() -> int:
         card.layout().activate()
         QApplication.processEvents()
         rows = []
-        for layout in (card.topLayout, card.resolutionLayout):
-            shown, spacers = [], 0
-            for index in range(layout.count()):
-                entry = layout.itemAt(index)
-                widget = entry.widget()
-                if widget is None:
-                    spacers += entry.minimumSize().width()  # 늘어나는 빈칸은 0, 고정 빈칸은 그 폭
-                elif entry.isEmpty():  # 숨은 위젯은 자리가 없다
-                    continue
-                elif widget in (card.statusLabel, card.fileSizeLabel):
-                    text = widget.text()
-                    if widget is card.statusLabel and state == DownloadState.FAILED:
-                        text = text[:3] + "…"
-                    shown.append(widget.fontMetrics().horizontalAdvance(text) + 4)
-                else:
-                    shown.append(_leaf_min(widget))
-            rows.append(sum(shown) + layout.spacing() * (len(shown) - 1) + spacers)
+        shown, spacers = [], 0
+        for index in range(card.topLayout.count()):
+            entry = card.topLayout.itemAt(index)
+            widget = entry.widget()
+            if widget is None:
+                spacers += entry.minimumSize().width()  # 늘어나는 빈칸은 0, 고정 빈칸은 그 폭
+            elif not entry.isEmpty():  # 숨은 위젯은 자리가 없다
+                shown.append(_leaf_min(widget))
+        rows.append(sum(shown) + card.topLayout.spacing() * (len(shown) - 1) + spacers)
+        shown = []
+        for part in card.statusRow.parts():  # 3줄은 위젯 하나가 그린다(#232) — 항목으로 센다
+            if part.isHidden():
+                continue
+            if part in (card.statusLabel, card.fileSizeLabel):
+                text = part.text()
+                if part is card.statusLabel and state == DownloadState.FAILED:
+                    text = text[:3] + "…"
+                shown.append(part.fontMetrics().horizontalAdvance(text) + 4)
+            else:
+                shown.append(part.width())
+        rows.append(sum(shown) + theme.METRICS["cardRowSpacing"] * (len(shown) - 1))
         margins = card.bodyLayout.contentsMargins()
         frame = card.contentFrame.rect().width() - card.contentFrame.contentsRect().width()
         width = frame + margins.left() + margins.right() + card.thumbnailLabel.width()

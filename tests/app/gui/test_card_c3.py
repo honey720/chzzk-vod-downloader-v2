@@ -1176,7 +1176,7 @@ class TestStopMotion:
         motion = card.motion()
         assert motion is not None and motion.duration() == 300
         assert card.statusLabel.text() == "Download waiting"
-        assert card.statusLabel.property("state") == "waiting"
+        assert card.statusRow.property("state") == "waiting"
         motion.setCurrentTime(150)
         bar = card.progressBar
         assert bar.isVisible() and 0 < bar.value() < 1500

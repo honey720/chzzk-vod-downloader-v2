@@ -21,9 +21,11 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QStyle, QToolTip, QWidget
+from PySide6.QtWidgets import QApplication, QStyle, QToolTip, QWidget
 
+import app.theme as theme
 from app.widgets.eliding_label import ElidingLabel
+from app.widgets.status_row import RowPart, TextPart
 from tests.app.gui.window_resize import resize_synced
 
 
@@ -67,22 +69,33 @@ ROOMY_WIDTH = 2400  # 폭을 유도하기 전에 놓는 폭(px) — 대체 글�
 
 
 def row3_need(card: QWidget) -> int:
-    """지금 3줄 모양이 바라는 폭 — 보이는 위젯의 글 폭(+4) · 아이콘 폭 · 사이 간격을 독립 합산한다.
+    """지금 3줄 모양이 바라는 폭 — 보이는 항목의 글 폭(+4) · 아이콘 폭 · 사이 간격을 독립 합산한다.
 
-    늘어나는 빈칸과 숨은 위젯은 간격을 받지 않는다(QBoxLayout).
+    숨은 항목은 간격을 받지 않는다.
     """
-    layout = card.resolutionLayout
     widths = []
-    for index in range(layout.count()):
-        entry = layout.itemAt(index)
-        widget = entry.widget()
-        if widget is None or entry.isEmpty():
+    for part in card.statusRow.parts():
+        if part.isHidden():
             continue
-        if isinstance(widget, QLabel) and widget.text():
-            widths.append(widget.fontMetrics().horizontalAdvance(widget.text()) + 4)
-        else:
-            widths.append(widget.width())
-    return sum(widths) + layout.spacing() * (len(widths) - 1)
+        widths.append(text_need(part) if isinstance(part, TextPart) else part.width())
+    return sum(widths) + theme.METRICS["cardRowSpacing"] * (len(widths) - 1)
+
+
+def text_need(label: QWidget | TextPart) -> int:
+    """글 하나가 잘리지 않고 다 보이는 폭 — 글 폭 + 4. 제품의 폭 함수를 부르지 않고 센다."""
+    return label.fontMetrics().horizontalAdvance(label.text()) + 4
+
+
+def map_to(source: QWidget | RowPart, target: QWidget, point: QPoint) -> QPoint:
+    """`source` 좌표의 점을 `target` 좌표로 옮긴다 — 카드 3줄 항목(`RowPart`)은 줄 위젯을 거친다 (#232)."""
+    if isinstance(source, RowPart):
+        return source.row().mapTo(target, source.geometry().topLeft() + point)
+    return source.mapTo(target, point)
+
+
+def tip_target(source: QWidget | RowPart) -> QWidget:
+    """말풍선의 대상 위젯 — 카드 3줄 항목이면 그 항목을 그리는 줄 위젯이다 (#232)."""
+    return source.row() if isinstance(source, RowPart) else source
 
 
 def unfold(card: QWidget) -> int:
@@ -99,16 +112,21 @@ def unfold(card: QWidget) -> int:
     return width
 
 
-def shown(widget: QWidget) -> str:
+def shown(widget: QWidget | RowPart) -> str:
     """`widget`이 **보이는지 단언한 뒤** 실제 표시 문자열을 돌려준다.
 
     말줄임 라벨은 `shownText()`(`text()`는 전체 글이다), 나머지는 자신의 `text()`. 숨은 위젯의 낡은 값을 읽는 경로를 없앤다.
     """
     assert widget.isVisible(), (
-        f"{widget.objectName() or type(widget).__name__}이(가) 보이지 않는다 — "
+        f"{_name_of(widget)}이(가) 보이지 않는다 — "
         "숨은 위젯의 표시 문자열·기하는 낡은 값이라 단언 대상이 아니다"
     )
-    return widget.shownText() if isinstance(widget, ElidingLabel) else widget.text()
+    return widget.shownText() if isinstance(widget, ElidingLabel | TextPart) else widget.text()
+
+
+def _name_of(widget: QWidget | RowPart) -> str:
+    name = "" if isinstance(widget, RowPart) else widget.objectName()
+    return name or type(widget).__name__
 
 
 #: hold_style()이 보관하는 스타일 객체들 — 프로세스가 끝날 때까지 절대 비우지 않는다.
@@ -178,27 +196,32 @@ _SENDING_POINTER_EVENT = [
 ]  # 테스트가 들어감 · 나감을 보내는 중인 깊이 — 0이면 창 시스템이 보낸 것
 
 
-def enter(widget: QWidget) -> None:
+def enter(widget: QWidget | RowPart) -> None:
     """위젯에 들어감 이벤트를 보내고 쌓인 이벤트를 처리한다(포인터는 옮기지 않는다 — safety 규칙)."""
     send_enter(widget)
     QApplication.processEvents()
 
 
-def send_enter(widget: QWidget) -> None:
-    """위젯에 들어감 이벤트만 보낸다 — 이벤트 루프를 돌리지 않아 0ms 타이머도 아직 터지지 않는다(#610)."""
-    center = QPointF(widget.rect().center())
+def send_enter(widget: QWidget | RowPart) -> None:
+    """위젯에 들어감 이벤트만 보낸다 — 이벤트 루프를 돌리지 않아 0ms 타이머도 아직 터지지 않는다(#610).
+
+    카드 3줄 항목이면 줄 위젯에 그 항목의 가운데로 들어간다(#232).
+    """
+    rect = widget.geometry() if isinstance(widget, RowPart) else widget.rect()
+    center = QPointF(rect.center())
+    widget = tip_target(widget)
     _send_pointer_event(widget, QEnterEvent(center, center, widget.mapToGlobal(center)))
 
 
-def leave(widget: QWidget) -> None:
+def leave(widget: QWidget | RowPart) -> None:
     """위젯에 나감 이벤트를 보낸다(포인터는 옮기지 않는다 — safety 규칙)."""
     send_leave(widget)
     QApplication.processEvents()
 
 
-def send_leave(widget: QWidget) -> None:
+def send_leave(widget: QWidget | RowPart) -> None:
     """위젯에 나감 이벤트만 보낸다 — 이벤트 루프를 돌리지 않아 애니메이션 tick도 아직 처리되지 않는다(#744)."""
-    _send_pointer_event(widget, QEvent(QEvent.Type.Leave))
+    _send_pointer_event(tip_target(widget), QEvent(QEvent.Type.Leave))
 
 
 def _send_pointer_event(widget: QWidget, event: QEvent) -> None:
@@ -262,12 +285,17 @@ def qt_tooltip_shown(widget: QWidget) -> bool:
     return shown
 
 
-def bubble_text_for(widget: QWidget) -> str | None:
-    """지금 말풍선이 `widget`에 떠 있으면 그 글, 아니면 None."""
+def bubble_text_for(widget: QWidget | RowPart) -> str | None:
+    """지금 말풍선이 `widget`에 떠 있으면 그 글, 아니면 None.
+
+    카드 3줄 항목이면 줄 위젯에 떠 있고 포인터가 그 항목에 있어야 한다(#232).
+    """
     from app.widgets import tip_bubble
 
     bubble = tip_bubble.current_bubble()
-    if bubble is None or not bubble.isVisible() or bubble.target is not widget:
+    if bubble is None or not bubble.isVisible() or bubble.target is not tip_target(widget):
+        return None
+    if isinstance(widget, RowPart) and widget.row().pointedPart() is not widget:
         return None
     return bubble.text
 

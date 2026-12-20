@@ -11,7 +11,7 @@
 ##   썸네일 밑까지 넓어진다(#554 — 설계 §12.1). 목록 전체가 같은 모양이고 창 폭으로 바뀌지 않는다
 ##   1줄: 채널 그림(16, 원형) · 채널명(12 회색) · 날짜(12 회색) ··· (카드 버튼 자리)
 ##   2줄: 제목(14 굵게) — 라벨 폭은 글자 폭, 잘렸을 때만 글자 위 툴팁
-##   3줄: 상태 원 아이콘 · 상태 글 ··· 저장 위치(폴더 윤곽 + 마지막 폴더, 기본 위치와 다를 때만)
+##   3줄(위젯 하나가 그린다, #232): 상태 원 아이콘 · 상태 글 ··· 저장 위치(폴더 윤곽 + 마지막 폴더, 기본 위치와 다를 때만)
 ##        · 정보(해상도 · 크기 · 길이 · 구간)
 ##   카드 버튼: 1줄 오른쪽 끝(위끝 = 썸네일 위끝)에 겹쳐 놓는 상자. 평소 숨고, 호버 · 카드 안
 ##        키보드 초점 때 그 상태의 버튼을 보인다. 그 밑은 1줄 높이 덮개가 카드 바탕으로 덮는다
@@ -54,7 +54,7 @@ import app.theme as theme
 from app.viewmodels import card_display
 from app.widgets.eliding_label import ElidingLabel
 from app.widgets.icons import STATUS_GRID, STATUS_STROKE, IconButton
-from app.widgets.menu_button import StateBubble
+from app.widgets.status_row import StatusRow
 
 
 def _level(amount: float) -> int:
@@ -584,42 +584,20 @@ class Ui_ContentItemWidget(object):
         self.bodyLayout.addWidget(self.titleRow, 1, 1)
 
         # ---- 3줄: 상태 원 아이콘 · 상태 글 ··· 저장 위치 · 정보 ----
-        self.statusRow, self.resolutionLayout = _row(
-            self.contentFrame, "statusRow", theme.METRICS["cardRow3Height"]
+        # 위젯 하나가 다섯 항목을 그린다(#232, app/widgets/status_row.py) — 아래 이름은 위젯이 아니라 그 항목이다.
+        # 무엇을 적을지는 app/widgets/widget.py::_fitRow3가 접는 단계로 정한다(#554)
+        self.statusRow = StatusRow(
+            self.contentFrame, theme.METRICS["cardRow3Height"], gap, status_icon
         )
-        self.resolutionLayout.setObjectName("resolutionLayout")
-        self.resolutionLayout.setSpacing(gap)
-        self.statusIcon = StateBubble(self.statusRow)
-        self.statusIcon.setObjectName("statusIcon")
-        self.statusIcon.setFixedSize(QSize(status_icon, status_icon))
+        self.statusRow.setObjectName("statusRow")
         # 아이콘이 없는 상태(대기 · 조회 중)는 상태 글이 그 자리에서 시작한다 — 프로토와 같다(#550)
-        self.resolutionLayout.addWidget(self.statusIcon)
-        self.statusLabel = ElidingLabel(self.statusRow, tip_when_elided=True)
-        self.statusLabel.setObjectName("statusLabel")
-        self.resolutionLayout.addWidget(self.statusLabel)
-        self.resolutionLayout.addStretch(1)
+        self.statusIcon = self.statusRow.bubble
+        self.statusLabel = self.statusRow.status
         # 저장 위치 — 기본 위치와 다를 때만. 회색 폴더 윤곽 + 마지막 폴더 이름, 누를 수 없고 툴팁에
         # 전체 경로(설계 §12.1 카드 배치)
-        # 아이콘은 도형을 그릴 때마다 테마 토큰(textMuted)을 읽는 IconButton이다(실행 중 테마 전환).
-        # 누를 수 없다 — 호버 표면을 끄고(interactive=False) 초점도 받지 않는다
-        self.pathIcon = IconButton(self.statusRow)
-        self.pathIcon.setObjectName("pathIcon")
-        self.pathIcon.setProperty("role", "icon")
-        self.pathIcon.setInteractive(False)
-        self.pathIcon.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.pathIcon.setFixedSize(QSize(status_icon, status_icon))
-        self.pathIcon.setVisible(False)
-        self.resolutionLayout.addWidget(self.pathIcon)
-        self.directoryLabel = ElidingLabel(self.statusRow, elide_mode=Qt.TextElideMode.ElideMiddle)
-        self.directoryLabel.setObjectName("directoryLabel")
-        self.directoryLabel.setVisible(False)
-        self.resolutionLayout.addWidget(self.directoryLabel)
-        # 정보(해상도 · 크기 · 길이 · 구간) — 무엇을 적을지는 app/widgets/widget.py::_fitRow3가 접는
-        # 단계로 정한다(#554)
-        self.fileSizeLabel = ElidingLabel(self.statusRow, with_tip=False)
-        self.fileSizeLabel.setObjectName("fileSizeLabel")
-        self.fileSizeLabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.resolutionLayout.addWidget(self.fileSizeLabel)
+        self.pathIcon = self.statusRow.folderIcon
+        self.directoryLabel = self.statusRow.folder
+        self.fileSizeLabel = self.statusRow.info  # 정보(해상도 · 크기 · 길이 · 구간)
         self._arrangeThumbnail()
 
         # ---- 카드 버튼 — 1줄 오른쪽 끝에 겹쳐 놓는다(자리는 widget.py::_placeHover) ----

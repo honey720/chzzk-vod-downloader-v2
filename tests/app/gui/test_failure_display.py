@@ -225,7 +225,7 @@ def test_failed_card_shows_failure_and_batch_continues(wired, qapp, tmp_path) ->
     # 빨간 실패 표시 — 완료(초록)와도 구분된다. `[state="..."]` 규칙이 옳은
     # 토큰을 쓰는지는 test_theme.py가 QSS 소스로(폰트 무관) 보고, 여기서는
     # 슬롯 라벨이 그 규칙을 타는 동적 속성을 실제로 세팅했는지 확인한다.
-    assert widget.statusLabel.property("state") == "failed"
+    assert widget.statusRow.property("state") == "failed"
     assert widget.statusLabel.isVisible() or not widget.isVisible()  # 실패 슬롯은 숨겨지지 않는다
 
     # ③ 배치는 실패 항목에서 멈추지 않고 다음 항목으로 계속된다
