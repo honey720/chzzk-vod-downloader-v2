@@ -700,6 +700,29 @@ def test_pointer_entering_an_elided_label_sets_the_tooltip_property(host: QWidge
         assert (QWidget.toolTip(label), label.toolTip()) == (tip, tip), width
 
 
+def test_pointer_coming_back_after_a_width_change_refreshes_the_tooltip(host: QWidget) -> None:
+    """포인터가 나간 동안 폭이 바뀐 라벨에 포인터가 다시 들어오면 Qt가 읽는 툴팁 속성이 현재 폭에 맞아야 한다 (#845).
+
+    글 폭 + 40 → 나감 → 폭 60 -> 속성 "", 들어감 -> 전체 글
+    나감 → 글 폭 + 40 -> 속성 전체 글, 들어감 -> ""
+    """
+    label = ElidingLabel(host, tip_when_elided=True)
+    label.setText(LONG)
+    label.show()
+    label.ensurePolished()
+    wide = label.fontMetrics().horizontalAdvance(LONG) + 40
+    resize_synced(label, wide, 20)
+    point = QPointF(2, 2)
+    QApplication.sendEvent(label, QEnterEvent(point, point, point))
+    assert QWidget.toolTip(label) == "", "전제 — 다 들어가는 폭에서 툴팁이 없음"
+    for width, stale, tip in ((60, "", LONG), (wide, LONG, "")):
+        QApplication.sendEvent(label, QEvent(QEvent.Type.Leave))
+        resize_synced(label, width, 20)
+        assert QWidget.toolTip(label) == stale, f"전제 — 나간 동안에는 속성이 그대로임: {width}"
+        QApplication.sendEvent(label, QEnterEvent(point, point, point))
+        assert QWidget.toolTip(label) == tip, width
+
+
 def test_widening_under_the_pointer_shows_no_stale_tooltip(host: QWidget) -> None:
     """포인터가 있는 동안 라벨이 넓어져 글이 다 보이면 Qt 툴팁 이벤트에 옛 툴팁이 뜨지 않아야 한다.
 

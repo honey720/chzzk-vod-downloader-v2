@@ -255,6 +255,29 @@ class TestTipPerPart:
         assert card.statusRow.pointedPart() is not label
         assert bubble_text_for(label) is None
 
+    def test_tip_closes_when_another_part_slides_under_the_pointer(self, qtbot: QtBot) -> None:
+        """접는 단계는 그대로인 채 폭이 줄어 포인터 밑에 다른 항목이 오면 옛 항목의 툴팁이 닫혀야 한다 (#845).
+
+        2400px 대기 카드, 저장 위치 글 가운데에서 툴팁이 뜸 → 두 글의 가운데 사이 거리만큼 좁힘
+        -> 3줄 모양 그대로, 포인터 밑 항목 = 정보 글, 줄의 툴팁 "", 말풍선 안 보임
+        """
+        card = _hovered_card(qtbot, DownloadState.WAITING)
+        row, folder, info = card.statusRow, card.directoryLabel, card.fileSizeLabel
+
+        def shape() -> list[tuple[bool, int]]:
+            return [(part.isHidden(), part.width()) for part in row.parts()]
+
+        enter(folder)
+        qtbot.waitUntil(lambda: bubble_text_for(folder) == OTHER_PATH, timeout=2000)
+        before = shape()
+        slide = info.geometry().center().x() - folder.geometry().center().x()
+        resize_to(card, card.width() - slide)
+        assert shape() == before, "전제: 접는 단계가 그대로다"
+        assert row.pointedPart() is info
+        assert row.toolTip() == ""
+        bubble = tip_bubble.current_bubble()
+        assert bubble is None or not bubble.isVisible()
+
     def test_tip_stays_while_the_card_takes_new_data(self, qtbot: QtBot) -> None:
         """저장 위치가 접힌 카드가 같은 값을 다시 받으면 떠 있는 툴팁이 닫히지 않아야 한다.
 
