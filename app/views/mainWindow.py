@@ -914,9 +914,13 @@ class VodDownloader(QMainWindow):
         레이아웃 요청을 차례로 주고받는 동안 같은 일이 한 차례 생긴다. 캐시를 비우고 그 자리에서 처리해
         그리기 전에 끝낸다.
 
+        창을 줄이는 중에는 밀린 요청을 처리해도 창 전체 스크롤 영역의 스크롤 범위가 이전 모양의 최소폭으로 남아,
+        예약된 가로 스크롤바 표시가 이벤트 루프에서 그대로 실행된다. 스크롤 영역에 레이아웃 요청을 직접 보내
+        범위를 새 폭으로 맞춘다 (#843).
         """
         self._flushBarCaches()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        QCoreApplication.sendEvent(self.windowScrollArea, QEvent(QEvent.Type.LayoutRequest))
 
     def _flushBarCaches(self) -> None:
         """세 바(메뉴바 · 헤더바 · 하단바)와 콘텐츠 열 레이아웃의 크기 캐시만 비운다 (#530).
