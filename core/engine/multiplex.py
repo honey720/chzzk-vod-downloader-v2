@@ -104,7 +104,7 @@ class MultiplexResponse(CurlResponse):
         self._probe = probe  # 프로토콜 판정을 정할 첫 요청인가
         self._paused = False  # 배압으로 libcurl 쪽 받기를 멈췄다
         self._resume_sent = False  # 재개 명령을 보내고 I/O 스레드가 아직 처리하지 않았다
-        self._waiting = False  # 작업자가 버퍼에 있는 것보다 많이 기다리는 중이다
+        self._want = 0  # 기다리는 작업자가 버퍼에 채워지기를 바라는 바이트 — 안 기다리면 0
         self._settled = False  # 응답 머리 뒤 최종 주소 · 프로토콜을 읽었다
         self._settle_queued = False  # I/O 스레드의 읽기 목록에 올렸다
         self._last_byte = time.monotonic()  # 마지막으로 바이트(머리 포함)를 받은 시각 — I/O 스레드
@@ -131,9 +131,10 @@ class MultiplexResponse(CurlResponse):
         with self._cond:
             if self._done:
                 return None  # 작업자가 이미 닫았다 — 떼기 명령이 오기 전에 온 바이트는 버린다
-            # 작업자가 기다리는 중이면 멈추지 않는다 — 높은 수위보다 큰 조각을 읽을 때 버퍼가 그
-            # 조각만큼 차야 작업자가 깬다
-            if self._buffered >= self._pool.high_water and not self._waiting:
+            # 기다리는 작업자가 바라는 만큼 차기 전에는 멈추지 않는다 — 높은 수위보다 큰 조각을 읽을
+            # 때 버퍼가 그 조각만큼 차야 작업자가 깬다. 바라는 만큼 찼으면 작업자가 알림을 받고 아직
+            # 깨지 않았어도 멈춘다 — 그 사이 들어온 조각이 높은 수위를 넘어 쌓이지 않는다
+            if self._buffered >= max(self._pool.high_water, self._want):
                 self._paused = True
                 # libcurl이 이 조각을 들고 있다가 재개하면 다시 넘긴다
                 return self._pool._pause_code
@@ -202,24 +203,26 @@ class MultiplexResponse(CurlResponse):
 
     # ------------------------------------------------------------ 받기 (작업자 스레드)
 
-    def _resume_if_drained(self, waiting: bool = False) -> bool:
+    def _resume_if_drained(self, want: int = 0) -> bool:
         """멈춘 스트림을 다시 받게 할지 정한다 — ``_cond`` 안에서 부른다. 재개를 요청하면 참.
 
-        버퍼가 낮은 수위 아래로 내려갔거나, 작업자가 버퍼에 있는 것보다 많이 기다리는 중(waiting)이면
+        버퍼가 낮은 수위 아래로 내려갔거나, 작업자가 버퍼에 있는 것보다 많이(want바이트) 기다리면
         재개한다. 뒤의 경우가 없으면 높은 수위보다 큰 조각을 읽는 작업자가 영영 기다린다 — 버퍼는
         그 조각 크기만큼만 더 찬다. 전송이 끝났으면(``_done``) 재개하지 않는다 — easy handle이 이미
         떼어졌고, 풀이 닫힌 뒤 재개를 요청하면 중지 취소 대신 연결 오류가 올라온다.
         """
         if self._done or not self._paused or self._resume_sent:
             return False
-        if not waiting and self._buffered > self._pool.low_water:
+        if self._buffered >= want and self._buffered > self._pool.low_water:
             return False
         self._resume_sent = True
         return True
 
-    def _pump(self, ready: Callable[[], bool]) -> None:
+    def _pump(self, ready: Callable[[], bool], want: int = 0) -> None:
         """``ready()``가 참이 되거나 전송이 끝날 때까지 기다린다.
 
+        want는 ``ready()``가 참이 되려면 버퍼에 있어야 하는 바이트다(본문이 필요 없으면 0). 기다리는
+        동안 ``_want``에 두어, I/O 스레드가 버퍼가 그만큼 찰 때까지만 일시정지를 미루게 한다.
         이 안에서 기다리는 시간이 멎은 시간이다(``TransferWatch``). 취소는 ``_PUMP_WAIT_SECONDS``마다
         본다 — 걸려 있으면 스트림을 떼고 ``TransferCancelled``를 던진다.
         """
@@ -229,12 +232,12 @@ class MultiplexResponse(CurlResponse):
         try:
             while True:
                 with self._cond:
-                    self._waiting = False
+                    self._want = 0
                     if ready() or self._done:
                         return
-                    resume = self._resume_if_drained(waiting=True)
+                    resume = self._resume_if_drained(want)
                     if not resume and (watch is None or watch.reason is None):
-                        self._waiting = True
+                        self._want = want
                         self._cond.wait(_PUMP_WAIT_SECONDS)
                         continue
                 if resume:
@@ -265,7 +268,7 @@ class MultiplexResponse(CurlResponse):
     def _read_all(self) -> bytes:
         pieces: list[bytes] = []
         while True:
-            self._pump(lambda: self._buffered > 0)
+            self._pump(lambda: self._buffered > 0, want=1)
             with self._cond:
                 if self._buffered:
                     piece, resume = self._take_locked(self._buffered)
@@ -288,7 +291,7 @@ class MultiplexResponse(CurlResponse):
             yield from super().iter_content(chunk_size)
             return
         while True:
-            self._pump(lambda: self._buffered >= chunk_size)
+            self._pump(lambda: self._buffered >= chunk_size, want=chunk_size)
             with self._cond:
                 if self._buffered >= chunk_size or (self._done and self._buffered):
                     piece, resume = self._take_locked(chunk_size)

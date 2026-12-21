@@ -85,18 +85,28 @@ def _read(response: object) -> bytes:
 
 
 def _in_threads(count: int, work: Callable[[int], None]) -> list[threading.Thread]:
-    """work(n)을 스레드 count개에서 함께 시작하고 끝나기를 기다린다. 안 끝난 스레드를 돌려준다."""
+    """work(n)을 스레드 count개에서 함께 시작하고 끝나기를 기다린다. 안 끝난 스레드를 돌려준다.
+
+    작업자가 예외로 끝나면 모두 기다린 뒤 첫 예외를 다시 던진다 — 일부 작업자가 실패해도
+    나머지 결과만으로 테스트가 통과하지 않게 한다.
+    """
     start = threading.Barrier(count)
+    errors: list[BaseException] = []
 
     def run(index: int) -> None:
         start.wait()
-        work(index)
+        try:
+            work(index)
+        except BaseException as exc:  # noqa: BLE001 — 테스트 스레드로 넘긴다
+            errors.append(exc)
 
     threads = [threading.Thread(target=run, args=(n,), daemon=True) for n in range(count)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(FINISH)
+    if errors:
+        raise errors[0]
     return [thread for thread in threads if thread.is_alive()]
 
 
@@ -215,6 +225,79 @@ def test_reading_chunks_larger_than_the_high_water_mark_does_not_stall(
     assert b"".join(pieces) == pattern_bytes(0, size - 1)
 
 
+PIECE = 16384  # libcurl이 쓰기 콜백 한 번에 넘기는 조각 크기(바이트) — CURL_MAX_WRITE_SIZE 기본값
+
+
+def _feed_before_the_reader_wakes(
+    pool: CurlMultiplexPool, chunk_size: int, limit: int
+) -> tuple[int | None, int, bool]:
+    """작업자가 iter_content(chunk_size)로 기다릴 때, 작업자가 깨기 전에 조각을 limit바이트까지 넣는다.
+
+    I/O 스레드 대신 테스트가 쓰기 콜백(``_on_body``)을 부른다. 콜백 내내 응답의 ``_cond``를 쥐어
+    작업자가 알림을 받고도 깨지 못한 사이를 만든다. 일시정지를 돌려받으면 멈춘다.
+
+    Returns:
+        (일시정지를 돌려받기 전까지 넣은 바이트 · 못 받았으면 None, 그때 버퍼 바이트, 작업자가 조각을 받음)
+    """
+    response = MultiplexResponse(pool, pycurl.Curl(), "https://127.0.0.1/blob", probe=False)
+    pieces: list[bytes] = []
+    reader = threading.Thread(
+        target=lambda: pieces.append(next(response.iter_content(chunk_size))), daemon=True
+    )
+    reader.start()
+    deadline = time.monotonic() + FINISH
+    while response._want != chunk_size and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert response._want == chunk_size
+    paused_after: int | None = None
+    fed = 0
+    with response._cond:
+        while fed < limit:
+            if response._on_body(b"x" * PIECE) is not None:
+                paused_after = fed
+                break
+            fed += PIECE
+        buffered = response._buffered
+    reader.join(FINISH)
+    response.close()
+    return paused_after, buffered, pieces == [b"x" * chunk_size]
+
+
+def test_pieces_arriving_before_the_reader_wakes_stop_at_the_high_water_mark(
+    pools: Callable[..., CurlMultiplexPool],
+) -> None:
+    """작업자가 알림을 받고 깨기 전에 조각이 계속 오면 버퍼가 높은 수위에서 멈춰야 한다.
+
+    high_water=256KB, 작업자는 iter_content(8KB)로 기다림. 작업자가 깨기 전에 16KB 조각을 2MB까지 넣음
+    -> 256KB를 넣은 뒤 일시정지, 버퍼 256KB, 작업자는 8KB를 받음
+    """
+    high = 256 * 1024
+    pool = pools(high_water=high, low_water=64 * 1024)
+
+    paused_after, buffered, delivered = _feed_before_the_reader_wakes(pool, CHUNK, 2 << 20)
+
+    assert paused_after == high
+    assert buffered == high
+    assert delivered
+
+
+def test_pieces_for_a_reader_wanting_more_than_the_high_water_mark_stop_at_its_chunk(
+    pools: Callable[..., CurlMultiplexPool],
+) -> None:
+    """작업자가 높은 수위보다 큰 조각을 기다리면 버퍼가 그 조각만큼 찬 뒤에 멈춰야 한다.
+
+    high_water=256KB, 작업자는 iter_content(1MB)로 기다림. 작업자가 깨기 전에 16KB 조각을 2MB까지 넣음
+    -> 1MB를 넣은 뒤 일시정지, 버퍼 1MB, 작업자는 1MB를 받음
+    """
+    pool = pools(high_water=256 * 1024, low_water=64 * 1024)
+
+    paused_after, buffered, delivered = _feed_before_the_reader_wakes(pool, 1 << 20, 2 << 20)
+
+    assert paused_after == 1 << 20
+    assert buffered == 1 << 20
+    assert delivered
+
+
 # ================================================================ HTTP/1.1 판정
 
 
@@ -245,6 +328,7 @@ def test_an_http1_only_server_sends_later_requests_through_thread_transports(
     assert first.content == pattern_bytes(0, size - 1)
     assert pool.verdict == VERDICT_H1
     assert stuck == []
+    assert sorted(kinds) == list(range(4))
     assert {kind for kind, _same in kinds.values()} == {CurlResponse}
     assert all(same for _kind, same in kinds.values())
     assert connections == ["http/1.1"] * 5
@@ -447,7 +531,8 @@ def test_draining_a_paused_stream_after_close_ends_as_a_stop_cancel(
 
     high_water=256KB, low_water=64KB, 본문 2MB 스트림을 읽지 않아 멈춤 → pool.close() →
     iter_content(8KB)로 끝까지 읽음
-    -> 받은 바이트는 본문 앞부분과 일치, 끝은 TransferCancelled(stop) (ConnectionError 아님)
+    -> 닫기 전 스트림 일시정지 · 버퍼 ≥ 256KB, 받은 바이트는 본문 앞부분과 일치,
+       끝은 TransferCancelled(stop) (ConnectionError 아님)
     """
     high = 256 * 1024
     pool = pools(high_water=high, low_water=64 * 1024)
@@ -456,8 +541,9 @@ def test_draining_a_paused_stream_after_close_ends_as_a_stop_cancel(
         paused = pool.get(server.url(), stream=True, timeout=5)
         assert isinstance(paused, MultiplexResponse)
         deadline = time.monotonic() + FINISH
-        while paused.peak_buffered < high and time.monotonic() < deadline:
+        while not paused._paused and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert paused._paused
         assert paused.peak_buffered >= high
         pool.close()
         received: list[bytes] = []
