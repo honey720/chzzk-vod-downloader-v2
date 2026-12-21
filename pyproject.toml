@@ -28,11 +28,44 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-# 파일별 린트 예외는 없다 — 마지막 uic 생성물(ui/mainWindow.py)을 메인 창 코드 전환(#492)에서 없앴다.
 
 [tool.ruff.lint]
-# 기본 규칙에 반환 타입힌트 규칙만 더한다(1단계). 매개변수 타입힌트 규칙(ANN001 등)은 켜지 않는다
-extend-select = ["ANN201", "ANN202", "ANN204", "ANN205", "ANN206"]
+# 기본 규칙에 반환 타입힌트 규칙(1단계)과 함수 복잡도 규칙(C901 복잡도 · PLR0912 분기 수, 기본 한도)을
+# 더한다. 매개변수 타입힌트 규칙(ANN001 등)은 켜지 않는다
+extend-select = ["ANN201", "ANN202", "ANN204", "ANN205", "ANN206", "C901", "PLR0912"]
+
+[tool.ruff.lint.per-file-ignores]
+# 규칙을 켤 때 이미 한도를 넘은 함수가 있던 파일(#859). 함수 이름은 tests/meta/complexity_baseline.toml에
+# 있고, 이 파일들에 새로 넘는 함수가 생기면 tests/meta/test_function_complexity.py가 막는다
+".github/scripts/rule_checks.py" = ["C901", "PLR0912"]
+"app/download/engine_client.py" = ["C901", "PLR0912"]
+"app/viewmodels/card_text.py" = ["C901", "PLR0912"]
+"app/views/dialog.py" = ["C901"]
+"app/widgets/widget.py" = ["C901"]
+"core/engine/base.py" = ["C901", "PLR0912"]
+"core/engine/transport.py" = ["C901"]
+"core/media/fmp4.py" = ["C901", "PLR0912"]
+"core/media/hls.py" = ["C901", "PLR0912"]
+"core/media/mp4.py" = ["C901", "PLR0912"]
+"core/media/mpegts.py" = ["C901", "PLR0912"]
+"core/sections/fmp4_cut.py" = ["C901", "PLR0912"]
+"core/sections/hybrid.py" = ["C901", "PLR0912"]
+"core/sections/mp4_sizes.py" = ["C901", "PLR0912"]
+"core/sections/mp4_writer.py" = ["C901", "PLR0912"]
+"core/sections/section_plan.py" = ["C901", "PLR0912"]
+"core/sections/selections.py" = ["C901"]
+"core/sections/ts_cut.py" = ["C901"]
+"core/services/download_service.py" = ["C901"]
+"core/sources/file_downloader.py" = ["C901", "PLR0912"]
+"core/sources/hls_aes_downloader.py" = ["C901", "PLR0912"]
+"core/sources/m3u8_downloader.py" = ["C901", "PLR0912"]
+"core/utils/ffmpeg.py" = ["C901"]
+"scripts/capture_playback_debug.py" = ["C901", "PLR0912"]
+"scripts/headless_download.py" = ["C901"]
+"scripts/summarize_download_log.py" = ["C901", "PLR0912"]
+"tests/bench/ui/test_card_resize_bench.py" = ["C901", "PLR0912"]
+"tests/support/scripted_server.py" = ["C901"]
+"tests/support/transport_bench_client.py" = ["C901"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
