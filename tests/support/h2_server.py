@@ -1,11 +1,14 @@
 """테스트용 루프백 HTTPS 서버 — HTTP/2(ALPN h2)와 HTTP/1.1만 하는 서버 둘 다 (#852).
 
 HTTP/2 전송 풀(``core.engine.multiplex.CurlMultiplexPool``)을 진짜 다중화 연결에 붙여 재려고 쓴다.
-asyncio 이벤트 루프를 백그라운드 스레드에서 돌린다. 인증서는 ``tls_segment_server.make_certificate``로
-그 자리에서 만든다 — 받는 쪽은 ``REQUESTS_CA_BUNDLE``에 그 인증서를 넣는다.
+듣기 스레드 하나와 연결마다 스레드 하나를 돌린다. asyncio를 쓰지 않는 까닭: Windows의 이벤트 루프는
+만들 때 ``socket.socketpair()``를 루프백 TCP 연결로 흉내 내는데, 테스트 네트워크 가드
+(``tests/conftest.py``)가 파이썬 소켓의 ``connect``를 모두 막아 서버가 뜨지 않는다. 이 서버는
+``accept``만 쓴다.
 
-HTTP/2 판은 ``h2`` 패키지가 있어야 한다(dev 의존성 — #852 승인 대기). HTTP/1.1만 하는 판
-(``h2=False``)은 표준 라이브러리만 쓴다.
+인증서는 ``tls_segment_server.make_certificate``로 그 자리에서 만든다 — 받는 쪽은
+``REQUESTS_CA_BUNDLE``에 그 인증서를 넣는다. HTTP/2 판은 ``h2`` 패키지가 있어야 한다(dev 의존성 —
+#852 승인 대기). HTTP/1.1만 하는 판(``h2=False``)은 표준 라이브러리만 쓴다.
 
 경로:
 
@@ -18,9 +21,10 @@ HTTP/2 판은 ``h2`` 패키지가 있어야 한다(dev 의존성 — #852 승인
 ``stall_after``를 주면 첫 연결이 그만큼 보낸 뒤 그 연결에서 더 보내지 않는다(연결 전체 멎음).
 """
 
-import asyncio
+import socket
 import ssl
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -28,7 +32,9 @@ from pathlib import Path
 
 _PATTERN = bytes(range(256)) * 4096  # 1MB 무늬 — 위치마다 값이 달라 어긋난 바이트를 잡는다
 _HOLD_BYTES = 16 * 1024  # /hold가 멈추기 전에 보내는 본문(바이트)
-_START_SECONDS = 10.0  # 서버가 뜨기를 기다리는 한도(초)
+_POLL_SECONDS = 0.02  # 받기 한 번을 기다리는 길이(초) — 닫기 · 느린 스트림 시각을 보는 간격
+_SEND_SECONDS = 10.0  # 보내기 한 번의 한도(초) — 받는 쪽이 읽지 않아 막히면 그 연결을 끝낸다
+_JOIN_SECONDS = 5.0  # 닫을 때 스레드가 끝나기를 기다리는 한도(초)
 
 
 def pattern_bytes(start: int, end: int) -> bytes:
@@ -47,8 +53,17 @@ def pattern_bytes(start: int, end: int) -> bytes:
 class ServerLog:
     """서버가 본 것 — 테스트 스레드가 읽는다."""
 
-    connections: list[str] = field(default_factory=list)  # 연결마다 협상된 ALPN(없으면 "")
+    connections: list[str] = field(default_factory=list)  # TLS를 맺은 연결마다 협상된 ALPN
     paths: list[str] = field(default_factory=list)  # 받은 요청 경로 차례대로
+
+
+def _send(sock: ssl.SSLSocket, data: bytes) -> None:
+    """data를 다 보낸다 — 받기 대기 길이 대신 보내기 한도를 잠시 쓴다."""
+    sock.settimeout(_SEND_SECONDS)
+    try:
+        sock.sendall(data)
+    finally:
+        sock.settimeout(_POLL_SECONDS)
 
 
 class H2TestServer:
@@ -74,60 +89,72 @@ class H2TestServer:
         self.trickle_gap = trickle_gap
         self.log = ServerLog()
         self.port = 0
-        self._loop = asyncio.new_event_loop()
-        self._server: asyncio.Server | None = None
-        self._writers: set[asyncio.StreamWriter] = set()
-        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self.stopping = threading.Event()  # 닫는 중 — 연결 스레드가 보고 끝낸다
+        self._listener: socket.socket | None = None
+        self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()  # 연결 수 · 스레드 목록을 스레드 사이에서 지킨다
 
     def url(self, path: str = "/blob") -> str:
         """이 서버의 주소."""
         return f"https://127.0.0.1:{self.port}{path}"
 
     def __enter__(self) -> "H2TestServer":
-        self._thread.start()
-        started = asyncio.run_coroutine_threadsafe(self._start(), self._loop)
-        started.result(_START_SECONDS)
+        listener = socket.create_server(("127.0.0.1", 0), backlog=64)
+        listener.settimeout(_POLL_SECONDS)
+        self._listener = listener
+        self.port = listener.getsockname()[1]
+        self._start(self._accept_loop)
         return self
 
     def __exit__(self, *exc: object) -> None:
-        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(_START_SECONDS)
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join(_START_SECONDS)
-        self._loop.close()
+        self.stopping.set()
+        with self._lock:
+            threads = list(self._threads)
+        for thread in threads:
+            thread.join(_JOIN_SECONDS)
+        if self._listener is not None:
+            self._listener.close()
 
-    async def _start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, ssl=self._context)
-        self.port = self._server.sockets[0].getsockname()[1]
+    def _start(self, target: object, *args: object) -> None:
+        thread = threading.Thread(target=target, args=args, daemon=True)  # type: ignore[arg-type]
+        with self._lock:
+            self._threads.append(thread)
+        thread.start()
 
-    async def _stop(self) -> None:
-        if self._server is not None:
-            self._server.close()
-        for writer in list(self._writers):
-            writer.close()
-        # 연결마다 도는 작업을 끝까지 거둔다 — 남기면 루프를 닫을 때 경고가 난다
-        current = asyncio.current_task()
-        tasks = [task for task in asyncio.all_tasks() if task is not current]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    def _accept_loop(self) -> None:
+        assert self._listener is not None
+        while not self.stopping.is_set():
+            try:
+                raw, _address = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self._start(self._serve, raw)
 
     # ------------------------------------------------------------ 연결
 
-    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self._writers.add(writer)
-        alpn = writer.get_extra_info("ssl_object").selected_alpn_protocol() or ""
-        self.log.connections.append(alpn)
-        number = len(self.log.connections)
+    def _serve(self, raw: socket.socket) -> None:
+        raw.settimeout(_SEND_SECONDS)
+        try:
+            sock = self._context.wrap_socket(raw, server_side=True)
+        except (ssl.SSLError, OSError):
+            raw.close()
+            return
+        with self._lock:
+            alpn = sock.selected_alpn_protocol() or ""
+            self.log.connections.append(alpn)
+            number = len(self.log.connections)
+        sock.settimeout(_POLL_SECONDS)
         try:
             if alpn == "h2":
-                await _H2Connection(self, reader, writer, number).serve()
+                _H2Connection(self, sock, number).serve()
             else:
-                await self._serve_h1(reader, writer)
-        except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):
+                self._serve_h1(sock)
+        except (ssl.SSLError, OSError):
             pass
         finally:
-            self._writers.discard(writer)
-            writer.close()
+            sock.close()
 
     def _range(self, value: str | None) -> tuple[int, int]:
         if not value:
@@ -135,9 +162,19 @@ class H2TestServer:
         first, last = value.split("=", 1)[1].split("-")
         return int(first), min(int(last) if last else self.size - 1, self.size - 1)
 
-    async def _serve_h1(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        while True:
-            head = await reader.readuntil(b"\r\n\r\n")
+    def _serve_h1(self, sock: ssl.SSLSocket) -> None:
+        pending = b""
+        while not self.stopping.is_set():
+            if b"\r\n\r\n" not in pending:
+                try:
+                    data = sock.recv(65536)
+                except TimeoutError:
+                    continue
+                if not data:
+                    return
+                pending += data
+                continue
+            head, pending = pending.split(b"\r\n\r\n", 1)
             lines = head.decode("latin-1").split("\r\n")
             path = lines[0].split(" ")[1]
             self.log.paths.append(path)
@@ -148,55 +185,53 @@ class H2TestServer:
                     headers[name.strip().lower()] = value.strip()
             first, last = self._range(headers.get("range"))
             status = "206 Partial Content" if "range" in headers else "200 OK"
-            writer.write(
+            head_out = (
                 f"HTTP/1.1 {status}\r\nContent-Length: {last - first + 1}\r\n"
-                f"Content-Range: bytes {first}-{last}/{self.size}\r\n\r\n".encode("ascii")
+                f"Content-Range: bytes {first}-{last}/{self.size}\r\n\r\n"
             )
-            writer.write(pattern_bytes(first, last))
-            await writer.drain()
+            _send(sock, head_out.encode("ascii") + pattern_bytes(first, last))
 
 
 class _H2Connection:
     """HTTP/2 연결 하나 — 흐름 제어 창만큼 보내고, 창이 열리면 이어 보낸다."""
 
-    def __init__(
-        self,
-        server: H2TestServer,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        number: int,
-    ) -> None:
+    def __init__(self, server: H2TestServer, sock: ssl.SSLSocket, number: int) -> None:
         import h2.config
         import h2.connection
 
         self.server = server
-        self.reader = reader
-        self.writer = writer
+        self.sock = sock
         self.number = number  # 이 서버에서 몇 번째 연결인가(1부터)
         self.conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
         self.pending: dict[int, memoryview] = {}  # 스트림 → 아직 못 보낸 본문
-        self.held: set[int] = set()  # 본문을 다 보내지 않고 멈춘 스트림(/hold)
+        self.trickles: dict[int, list] = {}  # 느린 스트림 → [남은 본문, 다음에 보낼 시각]
         self.sent = 0  # 이 연결로 보낸 본문 바이트
         self.stalled = False  # 연결 전체 멎음에 들어갔다
 
-    async def serve(self) -> None:
+    def serve(self) -> None:
         import h2.events
 
         self.conn.initiate_connection()
-        await self._flush()
-        while True:
-            data = await self.reader.read(65536)
-            if not data:
+        self._flush()
+        while not self.server.stopping.is_set():
+            try:
+                data = self.sock.recv(65536)
+            except TimeoutError:
+                data = None
+            if data == b"":
                 return
-            for event in self.conn.receive_data(data):
-                if isinstance(event, h2.events.RequestReceived):
-                    self._request(event.stream_id, event.headers)
-                elif isinstance(event, h2.events.StreamReset):
-                    self.pending.pop(event.stream_id, None)
-                elif isinstance(event, h2.events.ConnectionTerminated):
-                    return
-            await self._flush()
-            await self._pump()
+            if data:
+                for event in self.conn.receive_data(data):
+                    if isinstance(event, h2.events.RequestReceived):
+                        self._request(event.stream_id, event.headers)
+                    elif isinstance(event, h2.events.StreamReset):
+                        self.pending.pop(event.stream_id, None)
+                        self.trickles.pop(event.stream_id, None)
+                    elif isinstance(event, h2.events.ConnectionTerminated):
+                        return
+            self._trickle()
+            self._pump()
+            self._flush()
 
     def _request(self, stream_id: int, raw: list[tuple[bytes | str, bytes | str]]) -> None:
         headers = {
@@ -235,24 +270,27 @@ class _H2Connection:
         body = memoryview(pattern_bytes(first, last))
         if path == "/hold":
             self.conn.send_data(stream_id, bytes(body[:_HOLD_BYTES]))
-            self.held.add(stream_id)
             return
         if path == "/trickle":
-            asyncio.ensure_future(self._trickle(stream_id, body))
+            self.trickles[stream_id] = [body, time.monotonic() + self.server.trickle_gap]
             return
         self.pending[stream_id] = body
 
-    async def _trickle(self, stream_id: int, body: memoryview) -> None:
+    def _trickle(self) -> None:
+        now = time.monotonic()
         step = self.server.trickle_bytes
-        while body:
-            await asyncio.sleep(self.server.trickle_gap)
-            if self.conn.local_flow_control_window(stream_id) < step:
+        for stream_id, state in list(self.trickles.items()):
+            body, due = state
+            if now < due or self.conn.local_flow_control_window(stream_id) < step:
                 continue
-            piece, body = body[:step], body[step:]
-            self.conn.send_data(stream_id, bytes(piece), end_stream=not body)
-            await self._flush()
+            piece, rest = body[:step], body[step:]
+            self.conn.send_data(stream_id, bytes(piece), end_stream=not rest)
+            if rest:
+                self.trickles[stream_id] = [rest, now + self.server.trickle_gap]
+            else:
+                del self.trickles[stream_id]
 
-    async def _pump(self) -> None:
+    def _pump(self) -> None:
         while not self.stalled:
             progressed = False
             for stream_id in list(self.pending):
@@ -276,15 +314,14 @@ class _H2Connection:
                 if stall_after is not None and self.number == 1 and self.sent >= stall_after:
                     self.stalled = True
                     break
-            await self._flush()
+            self._flush()
             if not progressed:
                 return
 
-    async def _flush(self) -> None:
+    def _flush(self) -> None:
         out = self.conn.data_to_send()
         if out:
-            self.writer.write(out)
-            await self.writer.drain()
+            _send(self.sock, out)
 
 
 @contextmanager
