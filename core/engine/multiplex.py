@@ -104,6 +104,7 @@ class MultiplexResponse(CurlResponse):
         self._probe = probe  # 프로토콜 판정을 정할 첫 요청인가
         self._paused = False  # 배압으로 libcurl 쪽 받기를 멈췄다
         self._resume_sent = False  # 재개 명령을 보내고 I/O 스레드가 아직 처리하지 않았다
+        self._waiting = False  # 작업자가 버퍼에 있는 것보다 많이 기다리는 중이다
         self._settled = False  # 응답 머리 뒤 최종 주소 · 프로토콜을 읽었다
         self._settle_queued = False  # I/O 스레드의 읽기 목록에 올렸다
         self._last_byte = time.monotonic()  # 마지막으로 바이트(머리 포함)를 받은 시각 — I/O 스레드
@@ -130,7 +131,9 @@ class MultiplexResponse(CurlResponse):
         with self._cond:
             if self._done:
                 return None  # 작업자가 이미 닫았다 — 떼기 명령이 오기 전에 온 바이트는 버린다
-            if self._buffered >= self._pool.high_water:
+            # 작업자가 기다리는 중이면 멈추지 않는다 — 높은 수위보다 큰 조각을 읽을 때 버퍼가 그
+            # 조각만큼 차야 작업자가 깬다
+            if self._buffered >= self._pool.high_water and not self._waiting:
                 self._paused = True
                 # libcurl이 이 조각을 들고 있다가 재개하면 다시 넘긴다
                 return self._pool._pause_code
@@ -199,9 +202,16 @@ class MultiplexResponse(CurlResponse):
 
     # ------------------------------------------------------------ 받기 (작업자 스레드)
 
-    def _resume_if_drained(self) -> bool:
-        """멈춘 스트림의 버퍼가 낮은 수위 아래면 재개를 요청할지 정한다 — ``_cond`` 안에서 부른다."""
-        if not self._paused or self._resume_sent or self._buffered > self._pool.low_water:
+    def _resume_if_drained(self, waiting: bool = False) -> bool:
+        """멈춘 스트림을 다시 받게 할지 정한다 — ``_cond`` 안에서 부른다. 재개를 요청하면 참.
+
+        버퍼가 낮은 수위 아래로 내려갔거나, 작업자가 버퍼에 있는 것보다 많이 기다리는 중(waiting)이면
+        재개한다. 뒤의 경우가 없으면 높은 수위보다 큰 조각을 읽는 작업자가 영영 기다린다 — 버퍼는
+        그 조각 크기만큼만 더 찬다.
+        """
+        if not self._paused or self._resume_sent:
+            return False
+        if not waiting and self._buffered > self._pool.low_water:
             return False
         self._resume_sent = True
         return True
@@ -218,10 +228,12 @@ class MultiplexResponse(CurlResponse):
         try:
             while True:
                 with self._cond:
+                    self._waiting = False
                     if ready() or self._done:
                         return
-                    resume = self._resume_if_drained()
+                    resume = self._resume_if_drained(waiting=True)
                     if not resume and (watch is None or watch.reason is None):
+                        self._waiting = True
                         self._cond.wait(_PUMP_WAIT_SECONDS)
                         continue
                 if resume:
@@ -557,7 +569,11 @@ class CurlMultiplexPool:
         with response._cond:
             easy = response._easy
         if easy is None:
-            return  # 넣기 전에 작업자가 닫았다 — 떼기 명령이 handle을 닫는다
+            # 넣기 전에 작업자가 닫았다 — 떼기 명령이 handle을 닫는다. 판정 전 첫 요청이었으면
+            # 기다리는 작업자 하나가 다시 첫 요청을 맡게 한다
+            if response._probe and not response._settled:
+                self._probe_over()
+            return
         response._last_byte = time.monotonic()
         self._active[id(easy)] = (easy, response)
         self._multi.add_handle(easy)

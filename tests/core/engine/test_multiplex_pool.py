@@ -5,6 +5,7 @@
 프록시 테스트와 3-OS 게이트는 ``h2`` 없이 돈다.
 """
 
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -188,6 +189,32 @@ def test_a_stream_nobody_reads_pauses_alone_and_resumes_when_read(
     assert late == [pattern_bytes(0, size - 1)]
 
 
+def test_reading_chunks_larger_than_the_high_water_mark_does_not_stall(
+    needs_h2: None, certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+) -> None:
+    """높은 수위보다 큰 조각으로 읽어도 스트림이 멈추지 않고 끝나야 한다.
+
+    high_water=256KB, low_water=64KB, 본문 2MB를 iter_content(1MB)로 읽음
+    -> 15초 안에 끝남, 조각 [1MB, 1MB], 바이트 일치
+    """
+    pool = pools(high_water=256 * 1024, low_water=64 * 1024)
+    size = 2 << 20
+    pieces: list[bytes] = []
+    with _serve(certificate, size=size) as server:
+        response = pool.get(server.url(), stream=True, timeout=5)
+        reader = threading.Thread(
+            target=lambda: pieces.extend(response.iter_content(1 << 20)), daemon=True
+        )
+        reader.start()
+        reader.join(FINISH)
+        finished = not reader.is_alive()
+        pool.close()  # 멈춘 채면 읽기 스레드를 풀어 준다
+
+    assert finished
+    assert [len(piece) for piece in pieces] == [1 << 20, 1 << 20]
+    assert b"".join(pieces) == pattern_bytes(0, size - 1)
+
+
 # ================================================================ HTTP/1.1 판정
 
 
@@ -221,6 +248,69 @@ def test_an_http1_only_server_sends_later_requests_through_thread_transports(
     assert {kind for kind, _same in kinds.values()} == {CurlResponse}
     assert all(same for _kind, same in kinds.values())
     assert connections == ["http/1.1"] * 5
+
+
+class _GatedCommands:
+    """I/O 스레드가 gate가 열리기 전에는 명령을 못 꺼내게 하는 명령 큐."""
+
+    def __init__(self) -> None:
+        self.gate = threading.Event()
+        self._queue: queue.SimpleQueue[tuple[str, object]] = queue.SimpleQueue()
+
+    def put(self, command: tuple[str, object]) -> None:
+        self._queue.put(command)
+
+    def get_nowait(self) -> tuple[str, object]:
+        if not self.gate.is_set():
+            raise queue.Empty
+        return self._queue.get_nowait()
+
+
+def test_a_first_request_cancelled_before_it_is_sent_lets_the_next_request_judge(
+    certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+) -> None:
+    """판정할 첫 요청이 I/O 스레드에 넘어가기 전에 취소되면 다음 요청이 판정을 맡아야 한다.
+
+    I/O 스레드의 명령 꺼내기를 막은 채 첫 GET을 중지 취소, 그 뒤 막음을 풀고 두 번째 GET
+    (ALPN http/1.1만 내는 서버)
+    -> 첫 GET은 TransferCancelled(stop), 두 번째 GET은 15초 안에 200, 판정 h1
+    """
+    pool = pools()
+    commands = _GatedCommands()
+    pool._commands = commands  # type: ignore[assignment]
+    first: list[BaseException] = []
+    second: list[int] = []
+    watches: list[transport_module.TransferWatch] = []
+    with _serve(certificate, h2=False, size=65536) as server:
+
+        def first_get() -> None:
+            with transport_module.watching() as watch:
+                watches.append(watch)
+                try:
+                    pool.get(server.url(), timeout=5)
+                except BaseException as exc:  # noqa: BLE001 — 테스트가 예외를 본다
+                    first.append(exc)
+
+        cancelled = threading.Thread(target=first_get, daemon=True)
+        cancelled.start()
+        time.sleep(0.3)  # 첫 GET이 명령을 넣고 응답 머리를 기다리게 둔다
+        watches[0].cancel(CANCEL_STOP)
+        cancelled.join(FINISH)
+        commands.gate.set()
+        later = threading.Thread(
+            target=lambda: second.append(pool.get(server.url(), timeout=5).status_code),
+            daemon=True,
+        )
+        later.start()
+        later.join(FINISH)
+        judged = not later.is_alive()
+
+    assert len(first) == 1
+    assert isinstance(first[0], TransferCancelled)
+    assert first[0].reason == CANCEL_STOP
+    assert judged
+    assert second == [200]
+    assert pool.verdict == VERDICT_H1
 
 
 # ================================================================ 연결 멎음
