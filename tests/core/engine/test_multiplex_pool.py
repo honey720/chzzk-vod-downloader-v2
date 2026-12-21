@@ -1,7 +1,7 @@
 """HTTP/2 전송 풀의 계약 — 다중화 · 배압 · 판정 · 연결 멎음 · 취소 · 오류 (#852).
 
 ``CurlMultiplexPool``을 루프백 HTTPS 서버(``tests/support/h2_server.py``)에 붙여 돌린다. HTTP/2 서버가
-필요한 테스트는 ``h2`` 패키지가 없으면 건너뛴다(dev 의존성 승인 대기 — #852). HTTP/1.1 판정 · 오류 ·
+필요한 테스트는 ``h2`` 패키지(dev 의존성)가 없으면 건너뛴다. HTTP/1.1 판정 · 오류 ·
 프록시 테스트와 3-OS 게이트는 ``h2`` 없이 돈다.
 """
 
@@ -438,6 +438,37 @@ def test_closing_the_pool_ends_a_waiting_stream_as_a_stop_cancel(
     assert isinstance(errors[0], TransferCancelled)
     assert errors[0].reason == CANCEL_STOP
     assert not pool.running
+
+
+def test_draining_a_paused_stream_after_close_ends_as_a_stop_cancel(
+    needs_h2: None, certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+) -> None:
+    """배압으로 멈춘 스트림을 풀을 닫은 뒤 읽으면 남은 버퍼를 내주고 중지 취소로 끝나야 한다.
+
+    high_water=256KB, low_water=64KB, 본문 2MB 스트림을 읽지 않아 멈춤 → pool.close() →
+    iter_content(8KB)로 끝까지 읽음
+    -> 받은 바이트는 본문 앞부분과 일치, 끝은 TransferCancelled(stop) (ConnectionError 아님)
+    """
+    high = 256 * 1024
+    pool = pools(high_water=high, low_water=64 * 1024)
+    size = 2 << 20
+    with _serve(certificate, size=size) as server:
+        paused = pool.get(server.url(), stream=True, timeout=5)
+        assert isinstance(paused, MultiplexResponse)
+        deadline = time.monotonic() + FINISH
+        while paused.peak_buffered < high and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert paused.peak_buffered >= high
+        pool.close()
+        received: list[bytes] = []
+        with pytest.raises(TransferCancelled) as raised:
+            for piece in paused.iter_content(CHUNK):
+                received.append(piece)
+
+    assert raised.value.reason == CANCEL_STOP
+    body = b"".join(received)
+    assert len(body) >= high
+    assert body == pattern_bytes(0, len(body) - 1)
 
 
 def test_a_trickling_stream_is_never_seen_as_stalled(

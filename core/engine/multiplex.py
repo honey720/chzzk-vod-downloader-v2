@@ -207,9 +207,10 @@ class MultiplexResponse(CurlResponse):
 
         버퍼가 낮은 수위 아래로 내려갔거나, 작업자가 버퍼에 있는 것보다 많이 기다리는 중(waiting)이면
         재개한다. 뒤의 경우가 없으면 높은 수위보다 큰 조각을 읽는 작업자가 영영 기다린다 — 버퍼는
-        그 조각 크기만큼만 더 찬다.
+        그 조각 크기만큼만 더 찬다. 전송이 끝났으면(``_done``) 재개하지 않는다 — easy handle이 이미
+        떼어졌고, 풀이 닫힌 뒤 재개를 요청하면 중지 취소 대신 연결 오류가 올라온다.
         """
-        if not self._paused or self._resume_sent:
+        if self._done or not self._paused or self._resume_sent:
             return False
         if not waiting and self._buffered > self._pool.low_water:
             return False
@@ -237,7 +238,7 @@ class MultiplexResponse(CurlResponse):
                         self._cond.wait(_PUMP_WAIT_SECONDS)
                         continue
                 if resume:
-                    self._pool._send(("resume", self))
+                    self._pool._send(("resume", self), quiet=True)
                     continue
                 self._abort()
                 if watch is not None:
@@ -276,7 +277,7 @@ class MultiplexResponse(CurlResponse):
                     continue
             pieces.append(piece)
             if resume:
-                self._pool._send(("resume", self))
+                self._pool._send(("resume", self), quiet=True)
 
     def iter_content(self, chunk_size: int) -> Iterator[bytes]:
         """본문을 ``chunk_size``바이트씩 읽는다(마지막 조각은 짧을 수 있다).
@@ -298,7 +299,7 @@ class MultiplexResponse(CurlResponse):
                 else:
                     continue
             if resume:
-                self._pool._send(("resume", self))
+                self._pool._send(("resume", self), quiet=True)
             yield piece
 
     def _abort(self) -> None:
