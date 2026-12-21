@@ -58,8 +58,21 @@ def _utc(moment: datetime.datetime) -> bytes:
     return _tlv(0x17, moment.strftime("%y%m%d%H%M%SZ").encode("ascii"))
 
 
-def make_certificate(directory: Path) -> tuple[Path, Path]:
+def _der_integer(value: int) -> bytes:
+    """음이 아닌 정수를 DER INTEGER 값 바이트로 만든다.
+
+    DER은 정수를 가장 짧은 길이로 인코딩하라고 정한다. 길이를 고정하면 앞 바이트가 0x00이고 다음
+    바이트가 0x80보다 작은 값이 규칙에 어긋나 OpenSSL이 인증서를 거절한다(#857). 맨 앞 비트가 1이면
+    음수로 읽히지 않게 0x00 한 바이트를 앞에 붙인다.
+    """
+    return value.to_bytes(value.bit_length() // 8 + 1, "big")
+
+
+def make_certificate(directory: Path, serial: int | None = None) -> tuple[Path, Path]:
     """127.0.0.1용 자기 서명 인증서와 키를 directory에 PEM으로 쓴다.
+
+    Args:
+        serial: 인증서 일련번호(양의 정수). 주지 않으면 63비트 무작위 값을 쓴다
 
     Returns:
         (인증서 경로, 키 경로)
@@ -80,10 +93,11 @@ def make_certificate(directory: Path) -> tuple[Path, Path]:
             _seq(_tlv(0x06, _OID_SUBJECT_ALT_NAME), _tlv(0x04, alt_name)),
         ),
     )
-    serial = int.from_bytes(os.urandom(8), "big") >> 1
+    if serial is None:
+        serial = (int.from_bytes(os.urandom(8), "big") >> 1) or 1  # 일련번호는 양수여야 한다
     tbs = _seq(
         _tlv(0xA0, _tlv(0x02, b"\x02")),  # 판 v3
-        _tlv(0x02, serial.to_bytes(8, "big")),
+        _tlv(0x02, _der_integer(serial)),
         algorithm,
         name,
         validity,
