@@ -129,8 +129,14 @@ class ChoiceCombo(QComboBox):
         return self.menuWidget.isVisible()
 
     def _onMenuHidden(self) -> None:
+        """메뉴가 닫히면 창에 건 필터를 뗀다.
+
+        메뉴가 열린 채 창이 파괴되면 창 C++ 객체가 먼저 지워진 뒤 이 슬롯이 불린다 — 그때는 뗄 필터가
+        없다(#850, `hidePopup`의 #710 방어와 같은 꼴).
+        """
         if self._watched is not None:
-            self._watched.removeEventFilter(self._watch)
+            if shiboken6.isValid(self._watched):
+                self._watched.removeEventFilter(self._watch)
             self._watched = None
         self.update()
 

@@ -482,6 +482,21 @@ class TestResolution:
         assert menu.isVisible()
         assert (ChoiceMenu.nameOf(second), ChoiceMenu.detailOf(second)) == ("480p", "300.00 MB")
 
+    def test_deleting_the_dialog_with_the_menu_open_raises_nothing(self, qtbot, tmp_path) -> None:
+        """해상도 메뉴가 열린 채 편집 창이 지워지면 슬롯 예외가 0건이어야 한다.
+
+        메뉴 펼침 → 편집 창 `deleteLater` · 지연 삭제 처리 -> 잡힌 예외 [] (#850)
+        """
+        item = _make_item(str(tmp_path))
+        win = _window(tmp_path, item)
+        dialog = _open(win, item)
+        _open_resolution_menu(qtbot, dialog)
+        with qtbot.capture_exceptions() as caught:
+            dialog.deleteLater()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            _pump()
+        assert [str(value) for _, value, _ in caught] == []
+
     def test_size_arriving_after_the_dialog_closed_is_safe(self, qtbot, tmp_path) -> None:
         """창이 닫혀 지워진 뒤 크기 조회가 도착해도 앱이 멈추지 않고 카드에만 들어가야 한다.
 
