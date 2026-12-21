@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.layers import APP_DIR, CORE_DIR, ROOT_DIR, is_skipped_dir
+from tests.support.layers import APP_DIR, CORE_DIR, ROOT_DIR
 
 BASELINE_FILE = Path(__file__).with_name("file_size_baseline.toml")
 
@@ -18,15 +18,11 @@ MAX_LINES = 800  # 줄 — 기준 파일에 없는 파일의 상한
 
 
 def _count_lines(directory: Path) -> dict[str, int]:
-    """디렉토리 아래 `.py`마다 저장소 기준 경로와 줄 수(`wc -l`과 같은 LF 개수)."""
-    counts: dict[str, int] = {}
-    for entry in sorted(directory.iterdir()):
-        if entry.is_dir():
-            if not is_skipped_dir(entry.name):
-                counts |= _count_lines(entry)
-        elif entry.suffix == ".py":
-            counts[entry.relative_to(ROOT_DIR).as_posix()] = entry.read_bytes().count(b"\n")
-    return counts
+    """디렉토리 아래 `.py` 전부의 저장소 기준 경로와 줄 수(`wc -l`과 같은 LF 개수)."""
+    return {
+        path.relative_to(ROOT_DIR).as_posix(): path.read_bytes().count(b"\n")
+        for path in directory.rglob("*.py")
+    }
 
 
 def _problems(counts: dict[str, int], baseline: dict[str, int]) -> list[str]:
