@@ -2,10 +2,10 @@
 
 훅은 macOS에서만 동작한다. 앞 테스트가 창을 만들고 그 창의 window number(macOS 창 번호)를 적어 두면
 (정리는 conftest 정리 픽스처가 한다) 뒤 테스트가 그 번호가 NSWindow 목록 · WindowServer 목록에서
-사라졌는지 본다 — 두 테스트는 이 파일 안의 차례대로 돈다. 프로세스의 창 수는 판정에 쓰지 않는다 —
-AppKit이 Qt와 상관없이 만드는 창이 측정 사이에 생길 수 있다(#848).
+사라졌는지 본다 — 두 테스트는 이 파일 안의 차례대로 돈다. cocoa에서는 프로세스의 창 수를 판정에 쓰지
+않는다 — AppKit이 Qt와 상관없이 만드는 창이 측정 사이에 생길 수 있다(#848).
 macOS가 아니면 훅이 libobjc를 열지 않고, 두 목록은 늘 비어 있다. macOS offscreen에서는 창을 만들어도
-두 목록이 그대로다.
+두 목록이 그대로다. cocoa가 아니면 창 번호를 적지 않고 전처럼 두 목록의 창 수를 앞 테스트 전과 비교한다.
 """
 
 import ctypes
@@ -199,10 +199,16 @@ def test_autorelease_pool_windows_are_released_after_test(qtbot: QtBot) -> None:
     """앞 테스트가 끝난 뒤 그 테스트가 만든 창 번호가 NSWindow · macOS 창 목록에서 사라져야 한다.
 
     앞 테스트(`test_autorelease_pool_windows_are_created`) 뒤
-    -> NSWindow 목록에 그 번호 없음(바로), macOS 창 목록에 그 번호 없음(5초 안)
+    -> cocoa: NSWindow 목록에 그 번호 없음(바로), macOS 창 목록에 그 번호 없음(5초 안)
+    -> 그 밖: 두 목록의 창 수 <= 앞 테스트 전 수
     """
     assert _before, "같은 파일의 앞 테스트(창 만들기)가 먼저 돌아야 한다"
 
+    if not _on_cocoa():
+        # 창 번호를 적지 않는 플랫폼 — AppKit이 따로 만드는 창이 없어 전처럼 수로 본다
+        assert len(_ns_window_numbers()) <= _before["ns"]
+        qtbot.waitUntil(lambda: len(_cg_window_numbers()) <= _before["cg"], timeout=CG_SETTLE_MS)
+        return
     assert not _created & _ns_window_numbers()
     # NSWindow가 해제된 뒤 WindowServer가 창을 치우기까지 이벤트 처리가 몇 번 더 필요하다
     qtbot.waitUntil(lambda: not _created & _cg_window_numbers(), timeout=CG_SETTLE_MS)
