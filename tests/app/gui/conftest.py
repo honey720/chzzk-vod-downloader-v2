@@ -41,18 +41,24 @@ class _NewTopLevelHold:
     창 헬퍼마다 붙잡지 않고 gc 콜백 한 곳에서 붙잡는다 — 창을 만드는 헬퍼가 여러 파일에 흩어져 있어
     새 헬퍼가 빠지지 않게 한다. 부모 없는 QObject에 자식을 단 트리처럼 최상위 창이 아닌 것은 막지
     못한다. gc가 메인 스레드가 아닌 스레드에서 돌면 Qt를 부르지 않고 건너뛴다.
+
+    테스트 함수 본문이 도는 동안은 붙잡지 않는다 — 본문이 객체를 놓고 `gc.collect()`로 지워졌는지
+    재는 수명 테스트(`test_thread_handoff.py` 등)에서 붙잡기가 그 객체를 살려 둔다(#854 리뷰).
+    본문 안에서 놓은 창을 본문 안의 gc가 거두는 경우는 이 장치로 막지 않는다.
     """
 
     def __init__(self) -> None:
         self._before: set[int] = set()  # 테스트 setup 직전에 이미 있던 최상위 창의 id
         self._held: list[QWidget] = []  # 이번 테스트에서 붙잡은 최상위 창
         self._active = False  # setup 훅 시작부터 teardown 훅 끝까지 True
+        self._paused = False  # 테스트 함수 본문이 도는 동안 True
 
     def start(self) -> None:
         """지금 있는 최상위 창을 기준으로 삼고 gc 콜백을 건다."""
         self._before = {id(w) for w in QApplication.topLevelWidgets()}
         self._held.clear()
         self._active = True
+        self._paused = False
         if self._on_gc not in gc.callbacks:
             gc.callbacks.append(self._on_gc)
 
@@ -63,8 +69,16 @@ class _NewTopLevelHold:
             gc.callbacks.remove(self._on_gc)
         self._held.clear()
 
+    def pause(self) -> None:
+        """테스트 함수 본문 동안 붙잡기를 멈춘다."""
+        self._paused = True
+
+    def resume(self) -> None:
+        """테스트 함수가 끝나면 붙잡기를 다시 켠다."""
+        self._paused = False
+
     def _on_gc(self, phase: str, info: dict[str, int]) -> None:
-        if phase != "start" or not self._active:
+        if phase != "start" or not self._active or self._paused:
             return
         if threading.current_thread() is not threading.main_thread():
             return
@@ -82,6 +96,16 @@ def pytest_runtest_setup(item: pytest.Item) -> Generator[None, object, object]:
     """픽스처를 세우기 전에 최상위 창 붙잡기를 시작한다 (#853)."""
     _NEW_TOP_LEVEL_HOLD.start()
     return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> Generator[None, object, object]:
+    """테스트 함수 본문 동안 최상위 창 붙잡기를 멈추고, 함수가 끝나면 다시 켠다 (#853)."""
+    _NEW_TOP_LEVEL_HOLD.pause()
+    try:
+        return (yield)
+    finally:
+        _NEW_TOP_LEVEL_HOLD.resume()
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
