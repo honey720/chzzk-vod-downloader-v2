@@ -1,11 +1,13 @@
 """GUI 테스트 공통 픽스처."""
 
+import gc
 import os
+import threading
 from collections.abc import Generator, Iterator
 
 import pytest
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from app.download.child_transport import ENGINE_PROCESS_ENV
 from app.viewmodels import download_viewmodel
@@ -25,6 +27,76 @@ from tests.support.engine_transports import PipeEngineTransport, child_round, sh
 _POINTER_MOVES = PointerMoves(QTest.mouseMove)
 # native 실행에서 창을 띄우기 전과 키우기 전에 자리를 정하는 도우미 — 프로세스에 하나(센 것은 테스트마다 비운다)
 _WINDOW_OFF_CURSOR = WindowOffCursor()
+
+
+class _NewTopLevelHold:
+    """gc가 돌기 직전에 이번 테스트가 만든 최상위 창을 붙잡고, teardown이 모두 끝나면 놓는다 (#853).
+
+    테스트 함수가 끝나면 창 헬퍼가 만든 메인 창(부모 없음 — Python 소유)과 앱 위젯이 순환 참조
+    쓰레기가 된다. teardown 정리(`drop_new_top_levels` · 루트 `_destroy_top_level_widgets`)보다 먼저
+    gc가 이 쓰레기를 거두면 창 · 레이아웃 · 자식의 C++ 객체가 Qt 소유 차례를 따르지 않고 하나씩
+    지워진다. 레이아웃이 지워진 `QWidgetItem`을 들고 있다가 다음 자식이 지워질 때 그 항목을 불러
+    프로세스가 끝난다. 정리가 C++를 먼저 지운 뒤에 Python 참조를 놓으면 안전하다.
+
+    창 헬퍼마다 붙잡지 않고 gc 콜백 한 곳에서 붙잡는다 — 창을 만드는 헬퍼가 여러 파일에 흩어져 있어
+    새 헬퍼가 빠지지 않게 한다. 부모 없는 QObject에 자식을 단 트리처럼 최상위 창이 아닌 것은 막지
+    못한다. gc가 메인 스레드가 아닌 스레드에서 돌면 Qt를 부르지 않고 건너뛴다.
+    """
+
+    def __init__(self) -> None:
+        self._before: set[int] = set()  # 테스트 setup 직전에 이미 있던 최상위 창의 id
+        self._held: list[QWidget] = []  # 이번 테스트에서 붙잡은 최상위 창
+        self._active = False  # setup 훅 시작부터 teardown 훅 끝까지 True
+
+    def start(self) -> None:
+        """지금 있는 최상위 창을 기준으로 삼고 gc 콜백을 건다."""
+        self._before = {id(w) for w in QApplication.topLevelWidgets()}
+        self._held.clear()
+        self._active = True
+        if self._on_gc not in gc.callbacks:
+            gc.callbacks.append(self._on_gc)
+
+    def stop(self) -> None:
+        """gc 콜백을 떼고 붙잡은 창을 놓는다."""
+        self._active = False
+        if self._on_gc in gc.callbacks:
+            gc.callbacks.remove(self._on_gc)
+        self._held.clear()
+
+    def _on_gc(self, phase: str, info: dict[str, int]) -> None:
+        if phase != "start" or not self._active:
+            return
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for widget in QApplication.topLevelWidgets():
+            if id(widget) not in self._before and not any(widget is h for h in self._held):
+                self._held.append(widget)
+
+
+# 프로세스 하나에 하나 — 테스트마다 setup 훅에서 시작하고 teardown 훅 끝에서 멈춘다
+_NEW_TOP_LEVEL_HOLD = _NewTopLevelHold()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, object, object]:
+    """픽스처를 세우기 전에 최상위 창 붙잡기를 시작한다 (#853)."""
+    _NEW_TOP_LEVEL_HOLD.start()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(
+    item: pytest.Item, nextitem: pytest.Item | None
+) -> Generator[None, object, object]:
+    """모든 픽스처 정리가 끝난 뒤 붙잡은 최상위 창을 놓는다 (#853).
+
+    픽스처 teardown이 아니라 훅에서 놓는다 — 루트 conftest의 `_destroy_top_level_widgets`는 이
+    폴더의 픽스처보다 늦게 걷히므로, 픽스처에서 놓으면 그 정리보다 앞선다.
+    """
+    try:
+        return (yield)
+    finally:
+        _NEW_TOP_LEVEL_HOLD.stop()
 
 
 @pytest.fixture(autouse=True)
