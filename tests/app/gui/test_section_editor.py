@@ -61,12 +61,22 @@ def _apply_production_qss(qapp) -> None:
     qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
 
 
+_OPENED: list = []  # `open_window`가 만든 메인 창 — 정리 전에 gc가 거두지 못하게 붙잡는다(#850)
+
+
 @pytest.fixture(autouse=True)
 def _destroy_windows() -> Iterator[None]:
-    """테스트가 만든 최상위 창은 숨긴 채 두지 않고 파괴한다."""
+    """테스트가 만든 최상위 창은 숨긴 채 두지 않고 파괴한다.
+
+    `open_window`가 만든 메인 창은 파괴가 끝날 때까지 `_OPENED`가 붙잡는다 — 그 전에 gc가 거두면 열린
+    메뉴가 이미 지워진 창을 건드린다(#850).
+    """
     before = snapshot_top_levels()
     yield
-    drop_new_top_levels(before)
+    try:
+        drop_new_top_levels(before)
+    finally:
+        _OPENED.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -164,6 +174,7 @@ def _make_item(download_path: str, title: str = "제목", content_type: str = "v
 def open_window(tmp_path, *items: ContentItem) -> VodDownloader:
     """실제 메인 창에 카드를 넣는다 — 이름이 빈 카드는 템플릿 "{title} {resolution}"으로 등록한 카드가 된다."""
     win = VodDownloader()
+    _OPENED.append(win)
     win.resize(1000, win.height())
     win.show()
     QTest.qWaitForWindowExposed(win)
