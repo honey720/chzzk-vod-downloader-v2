@@ -455,6 +455,57 @@ def _request_error(
     return requests.ConnectionError(message)
 
 
+def configure_easy(
+    easy: "pycurl.Curl",
+    url: str,
+    headers: Mapping[str, str] | None,
+    timeout: float | None,
+    *,
+    head: bool,
+    encoding: str,
+    http_version: int | None = None,
+) -> None:
+    """easy handle에 요청 옵션을 정한다 — ``CurlTransport``와 HTTP/2 풀이 함께 쓴다 (#852).
+
+    requests와 맞춘 옵션(주소 인코딩 · 리다이렉트 · 기본 헤더 · 본문 압축 · 시간 제한 · CA · 프록시)을
+    한곳에서 정해 두 전송이 어긋나지 않게 한다. 콜백(머리 · 본문)은 부르는 쪽이 단다.
+
+    Args:
+        encoding: 알릴 본문 압축 목록(``_accept_encoding()``의 값)
+        http_version: libcurl ``HTTP_VERSION`` 값. None이면 HTTP/1.1
+    """
+    import pycurl
+
+    if http_version is None:
+        http_version = pycurl.CURL_HTTP_VERSION_1_1
+    # requests처럼 비ASCII 문자는 UTF-8 퍼센트 인코딩으로 보낸다(이미 %XX인 것은 그대로)
+    easy.setopt(pycurl.URL, requests.utils.requote_uri(url))
+    easy.setopt(pycurl.NOSIGNAL, 1)
+    easy.setopt(pycurl.HTTP_VERSION, http_version)
+    easy.setopt(pycurl.PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
+    easy.setopt(pycurl.REDIR_PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
+    if head:
+        easy.setopt(pycurl.NOBODY, 1)
+    else:
+        easy.setopt(pycurl.HTTPGET, 1)
+        easy.setopt(pycurl.FOLLOWLOCATION, 1)
+        easy.setopt(pycurl.MAXREDIRS, _MAX_REDIRECTS)
+    easy.setopt(pycurl.HTTPHEADER, _request_headers(headers))
+    easy.setopt(pycurl.ACCEPT_ENCODING, encoding)
+    # 이름 풀이 결과를 캐시하지 않는다 — libcurl은 풀이 실패도 캐시해 회선이 돌아온 뒤에도 30초쯤
+    # 같은 실패를 낸다(#396). requests처럼 새 연결마다 OS에 묻는다. 다시 쓰는 연결은 풀이하지 않는다
+    easy.setopt(pycurl.DNS_CACHE_TIMEOUT, 0)
+    if timeout is not None:
+        easy.setopt(pycurl.CONNECTTIMEOUT_MS, max(1, int(timeout * 1000)))
+        # 받은 바이트가 timeout초 동안 없으면 끝낸다 — requests의 읽기 시간 제한과 같은 뜻
+        easy.setopt(pycurl.LOW_SPEED_LIMIT, 1)
+        easy.setopt(pycurl.LOW_SPEED_TIME, max(1, math.ceil(timeout)))
+    bundle = _ca_bundle()
+    easy.setopt(pycurl.CAPATH if os.path.isdir(bundle) else pycurl.CAINFO, bundle)
+    easy.setopt(pycurl.PROXY, _proxy_for(url))
+    easy.setopt(_SUPPRESS_CONNECT_HEADERS, 1)
+
+
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})  # libcurl이 GET에서 따라가는 상태
 
 
@@ -832,32 +883,7 @@ class CurlTransport:
         easy = self._idle.pop() if self._idle else pycurl.Curl()
         easy.reset()
         response = CurlResponse(self, easy, url, follow=not head)
-        # requests처럼 비ASCII 문자는 UTF-8 퍼센트 인코딩으로 보낸다(이미 %XX인 것은 그대로)
-        easy.setopt(pycurl.URL, requests.utils.requote_uri(url))
-        easy.setopt(pycurl.NOSIGNAL, 1)
-        easy.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
-        easy.setopt(pycurl.PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
-        easy.setopt(pycurl.REDIR_PROTOCOLS, pycurl.PROTO_HTTP | pycurl.PROTO_HTTPS)
-        if head:
-            easy.setopt(pycurl.NOBODY, 1)
-        else:
-            easy.setopt(pycurl.HTTPGET, 1)
-            easy.setopt(pycurl.FOLLOWLOCATION, 1)
-            easy.setopt(pycurl.MAXREDIRS, _MAX_REDIRECTS)
-        easy.setopt(pycurl.HTTPHEADER, _request_headers(headers))
-        easy.setopt(pycurl.ACCEPT_ENCODING, self._encoding)
-        # 이름 풀이 결과를 캐시하지 않는다 — libcurl은 풀이 실패도 캐시해 회선이 돌아온 뒤에도 30초쯤
-        # 같은 실패를 낸다(#396). requests처럼 새 연결마다 OS에 묻는다. 다시 쓰는 연결은 풀이하지 않는다
-        easy.setopt(pycurl.DNS_CACHE_TIMEOUT, 0)
-        if timeout is not None:
-            easy.setopt(pycurl.CONNECTTIMEOUT_MS, max(1, int(timeout * 1000)))
-            # 받은 바이트가 timeout초 동안 없으면 끝낸다 — requests의 읽기 시간 제한과 같은 뜻
-            easy.setopt(pycurl.LOW_SPEED_LIMIT, 1)
-            easy.setopt(pycurl.LOW_SPEED_TIME, max(1, math.ceil(timeout)))
-        bundle = _ca_bundle()
-        easy.setopt(pycurl.CAPATH if os.path.isdir(bundle) else pycurl.CAINFO, bundle)
-        easy.setopt(pycurl.PROXY, _proxy_for(url))
-        easy.setopt(_SUPPRESS_CONNECT_HEADERS, 1)
+        configure_easy(easy, url, headers, timeout, head=head, encoding=self._encoding)
         easy.setopt(pycurl.HEADERFUNCTION, response._on_header)
         easy.setopt(pycurl.WRITEFUNCTION, response._on_body)
         self._active[id(easy)] = response
