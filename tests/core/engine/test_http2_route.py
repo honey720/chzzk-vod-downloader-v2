@@ -166,15 +166,17 @@ def test_a_download_switched_on_receives_every_part_on_one_http2_connection(
 def test_the_route_is_seen_only_inside_the_block_that_watches_it() -> None:
     """전송을 걸고 지켜보는 블록 안에서만 get_thread_session()이 그 전송을 돌려줘야 한다.
 
-    watching(route) 안 · 안쪽 watching() · 나간 뒤
-    -> route · CurlTransport · CurlTransport
+    watching(route) 안 · 나간 뒤 · 다시 건 안쪽 watching() · 안쪽을 나간 뒤
+    -> route · CurlTransport · CurlTransport · route
     """
     with segment_route(DownloadData("", "", "", 144, "video").model, lambda *_: None) as route:
         with watching(route):
             assert get_thread_session() is route
+        assert isinstance(get_thread_session(), CurlTransport)
+        with watching(route):
             with watching():
                 assert isinstance(get_thread_session(), CurlTransport)
-        assert isinstance(get_thread_session(), CurlTransport)
+            assert get_thread_session() is route
 
 
 # ================================================================ HTTP/1.1로 넘기기
