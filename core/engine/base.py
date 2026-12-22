@@ -92,7 +92,7 @@ from core.models.plan import DownloadPlan
 from core.utils.ffmpeg import FFmpegCancelledError, FFmpegError, read_in_chunks, remux_stream
 from core.utils.filesystem import FAT_MAX_FILE_BYTES, filesystem_name, is_fat
 from core.utils.interaction import rest_totals
-from core.engine.retry import retry_delay
+from core.engine.retry import LINK_ERRORS, retry_delay
 from core.utils.stop import StopRequested
 
 
@@ -238,14 +238,7 @@ def _is_network_error(exc: BaseException) -> bool:
 
     HTTP 오류(서버가 답했다)와 잘린 본문(받기는 했다)은 회선이 살아 있다는 뜻이라 넣지 않는다.
     """
-    return isinstance(
-        exc,
-        (
-            requests.ConnectionError,
-            requests.Timeout,
-            requests.exceptions.ChunkedEncodingError,
-        ),
-    )
+    return isinstance(exc, LINK_ERRORS)
 
 
 @dataclass(frozen=True)
@@ -1868,8 +1861,9 @@ class BaseDownloader(ABC):
         if self._fatal_claimed:
             return _Requeue(part_num)
         now = self._retry_now()
-        if self._route is not None and self._route.grants_retry():
-            self._received_at = now  # HTTP/1.1로 막 넘겼다 — 그 전송으로 받을 시간을 준다
+        if self._route is not None:  # HTTP/1.1로 막 넘겼으면 그 전송으로 받을 시간을 준다
+            limits = (_ALL_FAILED_QUIET_SECONDS, _STALLED_LOST_SECONDS, _STALL_CANCEL_SECONDS)
+            self._received_at = self._route.settle_failure(exc, now, self._received_at, limits)
         if cancelled:
             # 같은 항목이 이어받을 바이트를 늘리지 못한 채 거듭 멎으면 그 뒤로는 연결 오류처럼 센다.
             # 이어받는 파트가 취소 사이에 받아 둔 바이트를 늘렸으면 처음부터 다시 센다

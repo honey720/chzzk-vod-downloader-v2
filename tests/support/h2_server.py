@@ -21,12 +21,19 @@ HTTP/2 전송 풀(``core.engine.multiplex.CurlMultiplexPool``)을 진짜 다중�
 
 ``stall_after``를 주면 HTTP/2 연결 가운데 앞의 ``stall_connections``개가 그만큼 보낸 뒤 그 연결에서 본문을
 더 보내지 않는다(연결 전체 멎음). ``mute_stalled``면 멎은 연결이 새 요청의 머리도 답하지 않는다. ``h2_connections``를 주면 HTTP/2 연결을 그만큼 맺은 뒤의 연결은
-HTTP/1.1로만 협상한다. ``dead_after``를 주면 그 수를 넘는 연결은 TLS도 맺지 않고 잡아 둔다(회선 끊김).
+HTTP/1.1로만 협상한다. ``dead_after``를 주면 그 수를 넘는 연결은 TLS도 맺지 않고 잡아 둔다(회선 끊김). ``BLOCK_RESET``과 함께 주면
+잡아 두지 않고 리셋한다.
+``h2_block``을 주면 HTTP/2를 제안한 연결 가운데 앞의 ``h2_open``개 뒤로는 답하지 않고, HTTP/1.1만 제안한
+연결에는 그대로 답한다(HTTP/2만 막는 네트워크). 값은 막는 방법이다 — ``BLOCK_HELLO`` · ``BLOCK_TLS`` ·
+``BLOCK_RESET``.
+``h1_delay``는 HTTP/1.1 GET에 답하기 전에 기다리는 시간(초)이다.
 ``pace``는 HTTP/2 본문을 스트림마다 한 조각씩 보낼 때마다 쉬는 시간(초)이다.
 """
 
 import socket
 import ssl
+import struct
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -39,6 +46,12 @@ _HOLD_BYTES = 16 * 1024  # /hold가 멈추기 전에 보내는 본문(바이트)
 _POLL_SECONDS = 0.02  # 받기 한 번을 기다리는 길이(초) — 닫기 · 느린 스트림 시각을 보는 간격
 _SEND_SECONDS = 10.0  # 보내기 한 번의 한도(초) — 받는 쪽이 읽지 않아 막히면 그 연결을 끝낸다
 _JOIN_SECONDS = 5.0  # 닫을 때 스레드가 끝나기를 기다리는 한도(초)
+_LINGER = "hh" if sys.platform == "win32" else "ii"  # SO_LINGER 구조체 — Windows는 16비트 둘이다
+_ALPN_H2 = b"\x02h2"  # ClientHello의 ALPN 목록에서 h2를 나타내는 바이트(길이 + 이름)
+
+BLOCK_HELLO = "hello"  # ClientHello를 받고 아무것도 보내지 않는다 — TLS도 맺지 못한다
+BLOCK_TLS = "tls"  # TLS로 h2까지 협상한 뒤 아무것도 보내지 않는다
+BLOCK_RESET = "reset"  # ClientHello를 받고 연결을 리셋(RST)한다
 
 
 def pattern_bytes(start: int, end: int) -> bytes:
@@ -85,6 +98,9 @@ class H2TestServer:
         mute_stalled: bool = False,
         h2_connections: int | None = None,
         dead_after: int | None = None,
+        h2_block: str | None = None,
+        h2_open: int = 0,
+        h1_delay: float = 0.0,
         pace: float = 0.0,
         trickle_bytes: int = 1024,
         trickle_gap: float = 0.2,
@@ -97,6 +113,11 @@ class H2TestServer:
         self.mute_stalled = mute_stalled
         self.h2_connections = h2_connections
         self.dead_after = dead_after
+        self.h2_block = h2_block
+        self.h2_open = h2_open
+        self.h1_delay = h1_delay
+        self.blocked: list[float] = []  # 막은 HTTP/2 연결마다 ClientHello를 받은 시각(monotonic)
+        self.h1_at: list[float] = []  # HTTP/1.1 GET을 받은 시각(monotonic)
         self.pace = pace
         self.trickle_bytes = trickle_bytes
         self.trickle_gap = trickle_gap
@@ -162,6 +183,18 @@ class H2TestServer:
             dead = self.dead_after is not None and self.accepted > self.dead_after
             made = self.log.connections.count("h2")
         if dead:
+            if self.h2_block == BLOCK_RESET:
+                raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(_LINGER, 1, 0))
+            else:
+                self.stopping.wait()
+            raw.close()
+            return
+        block = self._blocked(raw)
+        if block == BLOCK_RESET:
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(_LINGER, 1, 0))
+            raw.close()
+            return
+        if block == BLOCK_HELLO:
             self.stopping.wait()
             raw.close()
             return
@@ -178,7 +211,9 @@ class H2TestServer:
             number = self.log.connections.count("h2")
         sock.settimeout(_POLL_SECONDS)
         try:
-            if alpn == "h2":
+            if block == BLOCK_TLS:
+                self.stopping.wait()
+            elif alpn == "h2":
                 _H2Connection(self, sock, number).serve()
             else:
                 self._serve_h1(sock)
@@ -186,6 +221,22 @@ class H2TestServer:
             pass
         finally:
             sock.close()
+
+    def _blocked(self, raw: socket.socket) -> str | None:
+        """이 연결을 막을 방법. ClientHello를 엿보고(``MSG_PEEK``) HTTP/2를 제안했을 때만 막는다."""
+        if self.h2_block is None:
+            return None
+        try:
+            offers_h2 = _ALPN_H2 in raw.recv(4096, socket.MSG_PEEK)
+        except OSError:
+            return None
+        if not offers_h2:
+            return None
+        with self._lock:
+            if self.log.connections.count("h2") < self.h2_open:
+                return None
+            self.blocked.append(time.monotonic())
+        return self.h2_block
 
     def _range(self, value: str | None) -> tuple[int, int]:
         if not value:
@@ -209,6 +260,10 @@ class H2TestServer:
             lines = head.decode("latin-1").split("\r\n")
             path = lines[0].split(" ")[1]
             self.log.paths.append(path)
+            if lines[0].startswith("GET "):
+                self.h1_at.append(time.monotonic())
+                if self.stopping.wait(self.h1_delay):
+                    return
             headers = {}
             for line in lines[1:]:
                 name, sep, value = line.partition(":")

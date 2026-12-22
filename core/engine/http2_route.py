@@ -11,6 +11,8 @@
 - 서버가 HTTP/2를 하지 않는다 — 풀이 판정한다
 - 바이트를 받던 연결이 ``MAX_ANSWERED_STALLS``번 멎어 연결을 바꿨다
 - 풀이 내부 예외로 끝났다
+- HTTP/2 연결이 바이트를 한 번도 주지 않은 채 멎었거나, 연결 오류만 이어진다 (#869) — 회선이 끊긴
+  것인지 HTTP/2만 막힌 것인지 구별할 수 없어, 회선 끊김으로 끝내기 전에 HTTP/1.1로 물어본다
 
 넘긴 뒤에는 그 다운로드가 끝날 때까지 돌아가지 않는다. 다음 다운로드는 다시 HTTP/2로 시작한다. 끊긴
 요청은 엔진의 멎음 재요청 경로를 타므로 다운로드가 실패하지 않고, 받아 둔 조각도 그대로 쓴다.
@@ -28,10 +30,12 @@ from core.engine.multiplex import (
     CurlMultiplexPool,
     http2_supported,
 )
+from core.engine.retry import LINK_ERRORS
 from core.engine.transport import (
     CANCEL_BROKEN,
     REQUESTS_TRANSPORT,
     TRANSPORT_ENV,
+    LinkDownError,
     TransferCancelled,
     TransportResponse,
     own_transport,
@@ -43,10 +47,15 @@ logger = logging.getLogger(__name__)
 HTTP2_ENV = "CVDV2_HTTP2"  # "1"이면 세그먼트를 HTTP/2로 받는다 — 받기를 시작할 때 읽는다
 
 # 받던 연결이 이 횟수만큼 멎으면 HTTP/1.1로 넘긴다. 한두 번은 회선이 잠깐 끊긴 것일 수 있다. 멎음 한
-# 번이 10초(multiplex.STALL_SECONDS)라 세 번이면 30초를 잃는다 — 더 기다리지 않는다. 바이트를 한 번도
-# 못 받은 연결은 세지 않는다 — 회선이 끊긴 것이고, HTTP/1.1로 바꿔도 같으므로 엔진의 회선 끊김
-# 판정에 맡긴다
+# 번이 10초(multiplex.STALL_SECONDS)라 세 번이면 30초를 잃는다 — 더 기다리지 않는다.
+# 바이트를 한 번도 못 받은 연결은 여기 세지 않고 한 번 멎으면 넘긴다(#869). 10초에 넘겨야 엔진의 회선
+# 끊김 판정(30초) 안에서 HTTP/1.1을 시도할 시간이 남아, 회선이 정말 끊겼을 때의 판정이 늦어지지 않는다
 MAX_ANSWERED_STALLS = 3
+
+# 연결 오류만 이어질 때는 회선 끊김 판정 시간의 이 비율이 지나면 넘긴다(#869) — 잠깐의 오류로 넘기지
+# 않고, 남은 절반 동안 HTTP/1.1로 다시 요청한다
+_FAILING_SHARE = 0.5
+_LAST_TRY_SECONDS = 0.5  # 판정 시간이 이미 다 지났을 때 HTTP/1.1 요청 한 번을 위해 남기는 시간(초)
 
 
 class _HasState(Protocol):
@@ -60,13 +69,16 @@ class SegmentRoute:
     def __init__(self, pool: CurlMultiplexPool) -> None:
         self._pool = pool
         self._pool.stall_limit = MAX_ANSWERED_STALLS
-        # 판정 시간을 다시 세 줄 일이 없다 — grants_retry()가 이미 참을 돌려줬거나 HTTP/1.1로 받았다
+        self._pool.retire_unanswered = True
+        # 판정 시각을 더 늦출 일이 없다 — 넘기며 이미 한 번 정했거나 HTTP/1.1로 받았다
         self._retry_settled = False
 
     def switch_reason(self) -> str | None:
         """남은 요청을 HTTP/1.1로 보내는 까닭. HTTP/2로 받고 있으면 None."""
         if self._pool.broken:
             return "pool failed"
+        if self._pool.unanswered:
+            return "no answer over HTTP/2"
         if self._pool.retired:
             return f"connection stalled {self._pool.answered_stalls} times"
         if self._pool.verdict == VERDICT_H1:
@@ -83,10 +95,49 @@ class SegmentRoute:
         """
         if self._retry_settled or self._pool.verdict == VERDICT_H1:
             return False
-        if not (self._pool.broken or self._pool.retired):
+        if not self._pool.broken and (self._pool.unanswered or not self._pool.retired):
             return False
         self._retry_settled = True
         return True
+
+    def settle_failure(
+        self,
+        exc: BaseException,
+        now: float,
+        received_at: float | None,
+        limits: tuple[float, float, float],
+    ) -> float | None:
+        """요청 하나가 실패했을 때 HTTP/1.1로 넘길지 보고, 회선 끊김 판정을 셀 시각을 돌려준다 (#869).
+
+        답이 없어 넘겼으면 HTTP/1.1로 한 번 요청할 시간만 남긴다. 이미 그만큼 남았으면 시각을 바꾸지
+        않는다 — 회선이 정말 끊겼을 때 판정이 늦어지지 않는다. 한 다운로드에서 한 번만 바꾼다. 엔진의
+        락 안에서, 중지로 끊긴 요청이 아닐 때 부른다.
+
+        Args:
+            exc: 작업자가 만난 예외
+            now: 엔진 시계의 지금(초) — 일시정지한 시간을 뺀 값
+            received_at: 마지막으로 본문을 받은 시각(같은 시계)
+            limits: 엔진의 시간(초) 셋 — 모두 연결 오류일 때의 회선 끊김 판정, 멎음 · 회선 끊김이
+                섞였을 때의 판정, 멎은 요청 하나를 취소하는 시간
+        """
+        if self.grants_retry():
+            return now
+        if self._retry_settled or self._pool.verdict == VERDICT_H1 or received_at is None:
+            return received_at
+        all_failed, stalled_lost, stall_cancel = limits
+        stalled = isinstance(exc, TransferCancelled)
+        limit = stalled_lost if stalled or isinstance(exc, LinkDownError) else all_failed
+        if (
+            not stalled
+            and isinstance(exc, LINK_ERRORS)
+            and now - received_at >= limit * _FAILING_SHARE
+        ):
+            self._pool.unanswered = True
+        if not self._pool.unanswered:
+            return received_at
+        self._retry_settled = True
+        room = stall_cancel if stalled else _LAST_TRY_SECONDS
+        return max(received_at, now - (limit - room))
 
     def get(
         self,
