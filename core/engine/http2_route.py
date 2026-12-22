@@ -78,9 +78,12 @@ class SegmentRoute:
 
         세 번째 멎음은 회선 끊김 판정(30초)과 거의 같은 때 온다. 다시 세지 않으면 HTTP/1.1로 한 번도
         요청하지 않고 다운로드가 실패한다. HTTP/1.1 응답을 받은 뒤에는 거짓이다 — 그 뒤의 멎음은
-        회선이 끊긴 것이라 판정을 늦추지 않는다. 엔진의 락 안에서 부른다.
+        회선이 끊긴 것이라 판정을 늦추지 않는다. 풀이 직접 받았거나 안에서 넘겨 받은 HTTP/1.1 응답은
+        풀의 판정으로 안다. 엔진의 락 안에서 부른다.
         """
-        if self._retry_settled or not (self._pool.broken or self._pool.retired):
+        if self._retry_settled or self._pool.verdict == VERDICT_H1:
+            return False
+        if not (self._pool.broken or self._pool.retired):
             return False
         self._retry_settled = True
         return True

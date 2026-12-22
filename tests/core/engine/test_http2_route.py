@@ -655,6 +655,49 @@ def test_a_cancelled_stream_on_an_answering_connection_carries_only_the_quiet_ti
     assert pool.answered_stalls == 1
 
 
+def test_bytes_received_after_a_carried_quiet_time_clear_it(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """이어 세던 조용한 시간이 있어도 그 뒤 바이트를 받았으면 다음 요청은 처음부터 세야 한다.
+
+    stall_seconds=2.0, 약 1.3초 조용한 연결에서 멎음 취소, I/O 루프 한 번 안에 다 온 200 응답,
+    그 뒤 새 /silent
+    -> 새 요청은 1.8초 이상 지나 멎음으로 끝남, 멎음 1
+    """
+    drive = CurlMultiplexPool._drive
+    at_once = threading.Event()  # 켜면 붙은 스트림이 모두 끝날 때까지 I/O 루프 한 번에서 받는다
+
+    def whole(pool: CurlMultiplexPool) -> None:
+        drive(pool)
+        deadline = time.monotonic() + 1.0
+        while at_once.is_set() and pool._active and time.monotonic() < deadline:
+            pool._multi.select(0.005)
+            drive(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_drive", whole)
+    pool = CurlMultiplexPool(stall_seconds=2.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            first = _StalledGet(pool, server.url("/silent"))
+            time.sleep(0.3)
+            pool.get(server.url("/status/200"), timeout=10)
+            first.cancel_when_stalled(1.6)
+            carried = pool._carried
+            at_once.set()
+            pool.get(server.url("/status/200"), timeout=10)
+            at_once.clear()
+            sent = time.monotonic()
+            _StalledGet(pool, server.url("/silent")).join()
+            took = time.monotonic() - sent
+    finally:
+        pool.close()
+
+    assert carried > 0.5
+    assert took >= 1.8
+    assert pool.answered_stalls == 1
+
+
 # ================================================================ 전환한 순간의 요청
 
 
@@ -719,6 +762,111 @@ def test_a_request_caught_by_the_third_stall_goes_to_http1(
     assert response.content == CONTENT
     assert connections == ["h2", "http/1.1"]
     assert route.switch_reason() == "connection stalled 3 times"
+
+
+@pytest.mark.parametrize("answered_by", [MultiplexResponse, CurlResponse])
+def test_an_http1_answer_through_the_pool_leaves_no_retry_grant(
+    certificate: tuple[Path, Path], answered_by: type
+) -> None:
+    """풀을 거쳐 HTTP/1.1로 받은 뒤 풀이 깨지면 회선 끊김 판정을 늦출 허가가 남지 않아야 한다.
+
+    HTTP/1.1만 하는 서버, 첫 요청(풀이 직접 받음) 또는 전환 확인 직후 판정이 h1이 된 요청(풀이
+    스레드별 전송으로 넘김), 그 뒤 풀이 깨짐
+    -> 응답 종류가 MultiplexResponse · CurlResponse, 허가 False
+    """
+    pool = CurlMultiplexPool()
+    route = SegmentRoute(pool)
+    send = pool.get
+
+    def judged_first(url: str, **options: object) -> TransportResponse:
+        pool._judge(pycurl.CURL_HTTP_VERSION_1_1)
+        return send(url, **options)  # type: ignore[arg-type]
+
+    if answered_by is CurlResponse:
+        pool.get = judged_first  # type: ignore[method-assign]
+    try:
+        with _serve(certificate, h2=False) as server:
+            response = route.get(server.url(), timeout=5)
+    finally:
+        route.close()
+    pool.broken = True
+
+    assert type(response) is answered_by
+    assert response.content == CONTENT
+    assert route.grants_retry() is False
+
+
+def test_a_request_caught_by_an_http1_verdict_goes_to_a_thread_connection(
+    certificate: tuple[Path, Path],
+) -> None:
+    """판정 확인을 통과한 직후 판정이 h1로 바뀌면 그 요청은 풀에 붙지 않아야 한다.
+
+    HTTP/2로 200을 받은 뒤, 풀의 판정 확인과 넣기 명령 사이에 h1 판정을 기록
+    -> 응답이 CurlResponse, 서버가 본 연결 ["h2", "http/1.1"], /blob 요청 1번, 까닭 "server answered HTTP/1.1"
+    """
+    pool = CurlMultiplexPool()
+    route = SegmentRoute(pool)
+    send = pool._send
+
+    def judged_first(command: tuple[str, object], quiet: bool = False) -> bool:
+        if command[0] == "add":
+            pool._judge(pycurl.CURL_HTTP_VERSION_1_1)
+        return send(command, quiet)
+
+    try:
+        with _serve(certificate) as server:
+            first = route.get(server.url("/status/200"), timeout=5)
+            pool._send = judged_first  # type: ignore[method-assign]
+            response = route.get(server.url(), timeout=5)
+            connections = list(server.log.connections)
+            paths = list(server.log.paths)
+    finally:
+        route.close()
+
+    assert isinstance(first, MultiplexResponse)
+    assert type(response) is CurlResponse
+    assert response.content == CONTENT
+    assert connections == ["h2", "http/1.1"]
+    assert paths.count("/blob") == 1
+    assert route.switch_reason() == "server answered HTTP/1.1"
+
+
+def test_an_unanswered_request_leaves_the_pool_when_the_verdict_turns_http1(
+    certificate: tuple[Path, Path],
+) -> None:
+    """풀에 붙어 응답을 기다리던 요청은 판정이 h1로 바뀌면 스레드별 전송으로 다시 가야 한다.
+
+    /hold 응답을 받은 스트림 하나와 답이 없는 /silent 하나가 붙은 연결, stall_seconds=5, h1 판정
+    -> /silent 요청이 2초 안에 CurlResponse로 끝남, 응답을 받은 /hold 스트림은 그대로 붙어 있음
+    """
+    pool = CurlMultiplexPool(stall_seconds=5.0)
+    route = SegmentRoute(pool)
+    got: list[TransportResponse] = []
+    waiting: threading.Thread | None = None
+    try:
+        with _serve(certificate) as server:
+            held = route.get(server.url("/hold"), stream=True, timeout=10)
+            url = server.url("/silent")
+            waiting = threading.Thread(
+                target=lambda: got.append(route.get(url, timeout=10)), daemon=True
+            )
+            waiting.start()
+            deadline = time.monotonic() + FINISH_TIMEOUT
+            while "/silent" not in server.log.paths:
+                assert time.monotonic() < deadline, "요청이 서버에 닿지 않음"
+                time.sleep(0.005)
+            pool._judge(pycurl.CURL_HTTP_VERSION_1_1)
+            waiting.join(2.0)
+            in_time = not waiting.is_alive()
+            attached = [response for _easy, response in pool._active.values()]
+    finally:
+        route.close()
+        if waiting is not None:
+            waiting.join(FINISH_TIMEOUT)
+
+    assert in_time
+    assert attached == [held]
+    assert [type(response) for response in got] == [CurlResponse]
 
 
 # ================================================================ 일시정지 · 중지

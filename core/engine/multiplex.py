@@ -16,7 +16,8 @@
 - 연결 멎음: 받을 스트림이 있는데 연결이 ``stall_seconds`` 동안 바이트를 못 받으면 multi handle을
   새로 만든다(새 연결). 붙어 있던 스트림은 ``TransferCancelled(CANCEL_STALL)``로 끝나 엔진의 멎음
   재요청 경로를 그대로 탄다. 새 연결의 첫 응답이 프로토콜을 다시 정한다. 엔진이 먼저 취소해도 센다
-- 넘김: 바이트를 받던 연결이 ``stall_limit``번 멎으면 새 요청을 ``CANCEL_BROKEN``으로 거절한다
+- 넘김: 바이트를 받던 연결이 ``stall_limit``번 멎거나 판정이 「h1」로 바뀌면, 그 전에 확인을 통과해
+  들어온 요청을 ``CANCEL_BROKEN``으로 거절한다. 「h1」이면 붙어서 응답을 기다리던 요청도 같게 끝낸다
 - 내부 예외: I/O 스레드가 예외로 끝나면 스트림과 그 뒤 요청이 ``TransferCancelled(CANCEL_BROKEN)``로
   끝난다 — 중지 취소와 달리 엔진이 구간을 다시 넣는다
 
@@ -384,8 +385,8 @@ class CurlMultiplexPool:
             if response._probe and not response._settled:
                 self._probe_over()
             return
-        if self.retired:
-            # 멎음을 세는 스레드가 거절한다 — 부른 쪽이 전환 여부를 본 뒤에 센 멎음도 놓치지 않는다
+        if self.retired or self._verdict == VERDICT_H1:
+            # 멎음과 판정을 정하는 스레드가 거절한다 — 부른 쪽이 확인한 뒤에 바뀐 것도 놓치지 않는다
             easy.close()
             response._fail(TransferCancelled(CANCEL_BROKEN))
             return
@@ -436,6 +437,12 @@ class CurlMultiplexPool:
                 easy = response._easy
             if easy is not None and id(easy) in self._active:
                 response._settle(easy)
+        if self._verdict == VERDICT_H1:
+            # 연결이 하나라 응답을 기다리는 요청은 앞 요청이 끝나야 나간다 — 스레드별 전송으로 보낸다
+            self._drop(
+                [entry for entry in self._active.values() if not entry[1]._headers_ready],
+                lambda: TransferCancelled(CANCEL_BROKEN),
+            )
         while True:
             queued, finished, failed = self._multi.info_read()
             for easy in finished:
@@ -503,15 +510,24 @@ class CurlMultiplexPool:
     def _hear(self) -> float:
         """연결이 바이트(머리 포함)를 받은 시각을 적고 돌려준다 — libcurl 콜백이 부른다."""
         self._heard = time.monotonic()
+        self._carried = 0.0  # 받았으므로 그 전의 조용한 시간은 이어 세지 않는다
         self._answered = True
         return self._heard
 
     def _drop_all(self, error: Callable[[], BaseException]) -> None:
         """붙어 있는 모든 스트림을 떼고 error로 끝낸다."""
+        self._drop(list(self._active.values()), error)
+
+    def _drop(
+        self,
+        entries: "list[tuple[pycurl.Curl, MultiplexResponse]]",
+        error: Callable[[], BaseException],
+    ) -> None:
+        """entries의 스트림을 떼고 error로 끝낸다."""
         import pycurl
 
-        entries = list(self._active.values())
-        self._active.clear()
+        for easy, _response in entries:
+            del self._active[id(easy)]
         for easy, response in entries:
             try:
                 self._multi.remove_handle(easy)
