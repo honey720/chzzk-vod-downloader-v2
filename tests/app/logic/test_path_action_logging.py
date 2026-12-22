@@ -164,6 +164,10 @@ class TestFetchGateLogging:
             win.registerError.text() == "Path does not exist."
         )  # 안내 글은 그대로, 자리는 오류 줄(#495)
         assert "조회 거부" in caplog.text
+        # at_level의 logger는 WARNING 이상을 거르지 않는다 — 로거 이름은 기록에서 본다(#863)
+        assert [r.name for r in caplog.records if "조회 거부" in r.getMessage()] == [
+            "app.views.main_window"
+        ]
         assert "\\xa0" in caplog.text
 
     def test_chosen_location_is_logged(self, window, qapp, tmp_path, caplog, monkeypatch) -> None:
