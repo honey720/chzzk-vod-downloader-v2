@@ -320,7 +320,7 @@ class MultiplexResponse(CurlResponse):
             easy = self._easy
             self._done = True
             self._easy = None
-            self._stalled = stalled
+            self._stalled |= stalled  # 뒤이은 close()가 지우지 않는다
             self._cond.notify_all()
         if easy is not None and self._pool._send(("remove", (easy, self)), True) and stalled:
             with self._cond:

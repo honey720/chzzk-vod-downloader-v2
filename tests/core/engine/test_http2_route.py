@@ -16,6 +16,7 @@ import requests
 
 import core.engine.base as base_module
 import core.engine.http2_route as route_module
+import core.engine.multiplex as multiplex_module
 from core.engine.base import NetworkLostError
 from core.engine.http2_route import (
     HTTP2_ENV,
@@ -562,6 +563,39 @@ def test_a_stall_the_engine_cancels_is_counted_before_the_worker_returns(
 
     assert stalled.stalls_when_cut == 1
     assert counted == (1, 1)
+
+
+def test_a_stall_is_counted_even_when_the_worker_stops_waiting_for_the_count(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """작업자가 기다리는 한도보다 I/O 스레드가 늦게 처리해도 멎음을 한 번 세야 한다.
+
+    기다리는 한도 0초, 명령 처리를 0.2초 늦춤, stall_seconds=5, /silent를 0.3초 멎음에 취소
+    -> 작업자가 돌아온 순간 멎음 0, 0.6초 뒤 1
+    """
+    apply = CurlMultiplexPool._apply_commands
+
+    def slow(pool: CurlMultiplexPool) -> None:
+        if not pool._commands.empty():
+            time.sleep(0.2)
+        apply(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", slow)
+    pool = CurlMultiplexPool(stall_seconds=5.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            monkeypatch.setattr(multiplex_module, "_JOIN_SECONDS", 0.0)
+            stalled = _StalledGet(pool, server.url("/silent"))
+            stalled.cancel_when_stalled(0.3)
+            time.sleep(0.6)
+            counted = pool.answered_stalls
+    finally:
+        pool.close()
+        pool._thread.join(FINISH_TIMEOUT)  # 한도를 0으로 줄여 close()가 기다리지 않는다
+
+    assert stalled.stalls_when_cut == 0
+    assert counted == 1
 
 
 def test_an_idle_connection_gives_a_new_request_the_whole_stall_time(
