@@ -102,10 +102,11 @@ def test_a_certificate_from_an_unknown_issuer_is_rejected(
 ) -> None:
     """서버 인증서를 서명한 CA를 믿지 않으면 SSLError여야 한다.
 
-    REQUESTS_CA_BUNDLE 없음(certifi), 테스트 CA가 서명한 인증서
+    REQUESTS_CA_BUNDLE · CURL_CA_BUNDLE 없음(certifi), 테스트 CA가 서명한 인증서
     -> requests.exceptions.SSLError
     """
     monkeypatch.delenv("REQUESTS_CA_BUNDLE")
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
 
     with pytest.raises(requests.exceptions.SSLError):
         get(server.url(), timeout=5)
