@@ -1897,7 +1897,7 @@ class BaseDownloader(ABC):
             and not self._answered_since_stall(part_num)
         ):
             lost_reason = "every worker failing or stalled"
-        if lost_reason is not None:
+        if lost_reason is not None and not (self._route and self._route.awaits_http1(now)):
             lost = NetworkLostError(quiet)
             lost.__cause__ = exc
             self._fatal_claimed = True

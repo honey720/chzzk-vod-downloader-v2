@@ -55,7 +55,6 @@ MAX_ANSWERED_STALLS = 3
 # 연결 오류만 이어질 때는 회선 끊김 판정 시간의 이 비율이 지나면 넘긴다(#869) — 잠깐의 오류로 넘기지
 # 않고, 남은 절반 동안 HTTP/1.1로 다시 요청한다
 _FAILING_SHARE = 0.5
-_LAST_TRY_SECONDS = 0.5  # 판정 시간이 이미 다 지났을 때 HTTP/1.1 요청 한 번을 위해 남기는 시간(초)
 
 
 class _HasState(Protocol):
@@ -72,6 +71,9 @@ class SegmentRoute:
         self._pool.retire_unanswered = True
         # 판정 시각을 더 늦출 일이 없다 — 넘기며 이미 한 번 정했거나 HTTP/1.1로 받았다
         self._retry_settled = False
+        self._http1_tried = False  # HTTP/1.1 요청이 한 번 끝났다 — 응답을 받았든 실패했든
+        # 이 시각(엔진 시계)까지는 HTTP/1.1 요청이 한 번 끝나기를 기다린다 — 답이 없어 넘길 때 정한다
+        self._http1_deadline: float | None = None
 
     def switch_reason(self) -> str | None:
         """남은 요청을 HTTP/1.1로 보내는 까닭. HTTP/2로 받고 있으면 None."""
@@ -109,9 +111,8 @@ class SegmentRoute:
     ) -> float | None:
         """요청 하나가 실패했을 때 HTTP/1.1로 넘길지 보고, 회선 끊김 판정을 셀 시각을 돌려준다 (#869).
 
-        답이 없어 넘겼으면 HTTP/1.1로 한 번 요청할 시간만 남긴다. 이미 그만큼 남았으면 시각을 바꾸지
-        않는다 — 회선이 정말 끊겼을 때 판정이 늦어지지 않는다. 한 다운로드에서 한 번만 바꾼다. 엔진의
-        락 안에서, 중지로 끊긴 요청이 아닐 때 부른다.
+        답이 없어 넘겼으면 시각을 바꾸지 않고 ``awaits_http1``의 기한을 한 번 정한다. 엔진의 락
+        안에서, 중지로 끊긴 요청이 아닐 때 부른다.
 
         Args:
             exc: 작업자가 만난 예외
@@ -136,8 +137,18 @@ class SegmentRoute:
         if not self._pool.unanswered:
             return received_at
         self._retry_settled = True
-        room = stall_cancel if stalled else _LAST_TRY_SECONDS
-        return max(received_at, now - (limit - room))
+        self._http1_deadline = now + stall_cancel
+        return received_at
+
+    def awaits_http1(self, now: float) -> bool:
+        """답이 없어 넘긴 뒤 HTTP/1.1 요청이 아직 한 번도 끝나지 않았는가 (#869).
+
+        참이면 엔진이 회선 끊김으로 끝내지 않는다. 다시 요청하기 전의 대기(최대 4초) 동안 다른 작업자가
+        실패해도 HTTP/1.1로 물어보기 전에 끝나지 않는다. 멎은 요청 하나를 취소하는 시간이 지나면 요청이
+        나가지 않았어도 거짓이다 — 판정이 끝없이 미뤄지지 않는다. 엔진의 락 안에서 부른다.
+        """
+        deadline = self._http1_deadline
+        return deadline is not None and not self._http1_tried and now < deadline
 
     def get(
         self,
@@ -157,7 +168,10 @@ class SegmentRoute:
             except TransferCancelled as exc:
                 if exc.reason != CANCEL_BROKEN:
                     raise
-        response = own_transport().get(url, headers=headers, stream=stream, timeout=timeout)
+        try:
+            response = own_transport().get(url, headers=headers, stream=stream, timeout=timeout)
+        finally:
+            self._http1_tried = True
         self._retry_settled = True
         return response
 

@@ -1,17 +1,20 @@
 """HTTP/2 연결이 바이트를 주지 않을 때 HTTP/1.1로 넘기기 (#869).
 
 HTTP/2를 제안한 연결만 막고 HTTP/1.1에는 정상으로 답하는 루프백 서버(``h2_block``)에서 받는다. 판정
-시간은 테스트마다 줄인다. 시각 계산(``SegmentRoute.settle_failure``)은 가짜 시계로 따로 잰다.
+시간은 테스트마다 줄인다. 전환 판정(``SegmentRoute.settle_failure``)은 가짜 시계로 따로 잰다.
 """
 
+import ssl
 import time
 from pathlib import Path
 
+import pycurl
 import pytest
 import requests
 
 import core.engine.base as base_module
 import core.engine.http2_route as route_module
+from core.engine.base import NetworkLostError
 from core.engine.http2_route import HTTP2_ENV, SegmentRoute
 from core.engine.multiplex import VERDICT_H1, CurlMultiplexPool, MultiplexResponse
 from core.engine.transport import (
@@ -19,6 +22,7 @@ from core.engine.transport import (
     CurlResponse,
     LinkDownError,
     TransferCancelled,
+    TransferWatch,
     TransportResponse,
 )
 from core.models.download_state import DownloadState
@@ -30,6 +34,7 @@ from tests.core.engine.test_http2_route import (
     _io_threads,
     _serve,
 )
+from tests.core.engine.test_stall_cancel import _idle_engine
 from tests.support.h2_server import BLOCK_HELLO, BLOCK_RESET, BLOCK_TLS, H2TestServer
 from tests.support.scripted_server import isolate_loopback
 from tests.support.tls_segment_server import make_certificate
@@ -169,34 +174,33 @@ def test_a_request_caught_by_a_silent_stall_goes_to_http1(
     assert route.switch_reason() == "no answer over HTTP/2"
 
 
-# ================================================================ 회선 끊김 판정을 셀 시각
+# ================================================================ 전환 판정과 HTTP/1.1을 기다리는 기한
 
 
 STALLED = TransferCancelled(CANCEL_STALL, 10.0)
 
 
 @pytest.mark.parametrize(
-    ("exc", "now", "silent", "switched", "counted_from"),
+    ("exc", "now", "silent", "switched"),
     [
-        pytest.param(STALLED, 10.0, True, True, 0.0, id="first-stall-keeps-the-clock"),
-        pytest.param(STALLED, 20.0, True, True, 0.0, id="second-stall-keeps-the-clock"),
-        pytest.param(STALLED, 30.0, True, True, 10.0, id="late-stall-leaves-one-try"),
-        pytest.param(STALLED, 30.0, False, False, 0.0, id="stall-of-an-answering-connection"),
-        pytest.param(requests.exceptions.SSLError(), 4.9, False, False, 0.0, id="error-early"),
-        pytest.param(requests.exceptions.SSLError(), 5.0, False, True, 0.0, id="error-half"),
-        pytest.param(requests.exceptions.SSLError(), 12.0, False, True, 2.5, id="error-late"),
-        pytest.param(LinkDownError(), 14.9, False, False, 0.0, id="link-down-early"),
-        pytest.param(LinkDownError(), 15.0, False, True, 0.0, id="link-down-half"),
-        pytest.param(requests.HTTPError(), 29.0, False, False, 0.0, id="server-answered"),
+        pytest.param(STALLED, 10.0, True, True, id="first-stall"),
+        pytest.param(STALLED, 30.0, True, True, id="late-stall"),
+        pytest.param(STALLED, 30.0, False, False, id="stall-of-an-answering-connection"),
+        pytest.param(requests.exceptions.SSLError(), 4.9, False, False, id="error-early"),
+        pytest.param(requests.exceptions.SSLError(), 5.0, False, True, id="error-half"),
+        pytest.param(requests.exceptions.SSLError(), 12.0, False, True, id="error-late"),
+        pytest.param(LinkDownError(), 14.9, False, False, id="link-down-early"),
+        pytest.param(LinkDownError(), 15.0, False, True, id="link-down-half"),
+        pytest.param(requests.HTTPError(), 29.0, False, False, id="server-answered"),
     ],
 )
-def test_the_switch_leaves_only_the_time_of_one_http1_try(
-    exc: Exception, now: float, silent: bool, switched: bool, counted_from: float
+def test_the_switch_waits_for_one_http1_try_without_moving_the_clock(
+    exc: Exception, now: float, silent: bool, switched: bool
 ) -> None:
-    """답이 없어 넘길 때 판정을 셀 시각은 HTTP/1.1로 한 번 요청할 시간만 남겨야 한다.
+    """답이 없어 넘기면 판정을 셀 시각은 그대로 두고 HTTP/1.1 요청 한 번을 10초까지 기다려야 한다.
 
     마지막 수신 0초, 회선 끊김 판정 10 · 30초, 멎은 요청 취소 10초. 실패한 시각과 예외는 매개변수
-    -> 전환 여부와 돌려준 시각이 표와 같음
+    -> 전환 여부가 표와 같음, 돌려준 시각 0.0, 전환했으면 9.9초 뒤까지 기다리고 10초 뒤에는 기다리지 않음
     """
     pool = CurlMultiplexPool()
     route = SegmentRoute(pool)
@@ -204,18 +208,20 @@ def test_the_switch_leaves_only_the_time_of_one_http1_try(
     try:
         result = route.settle_failure(exc, now, 0.0, LIMITS)
         reason = route.switch_reason()
+        waits = [route.awaits_http1(now + later) for later in (0.0, 9.9, 10.0)]
     finally:
         route.close()
 
-    assert result == pytest.approx(counted_from)
+    assert result == 0.0
     assert (reason is not None) is switched
+    assert waits == [switched, switched, False]
 
 
-def test_the_clock_is_moved_only_once_and_never_after_an_http1_answer() -> None:
-    """판정을 셀 시각은 한 번만 늦추고, HTTP/1.1로 판정된 뒤에는 늦추지 않아야 한다.
+def test_the_http1_wait_is_set_only_once_and_never_after_an_http1_answer() -> None:
+    """HTTP/1.1을 기다리는 기한은 한 번만 정하고, HTTP/1.1로 판정된 뒤에는 정하지 않아야 한다.
 
-    마지막 수신 0초 · 멎음 취소 30초와 40초, 판정이 h1인 풀의 멎음 취소 30초
-    -> 10.0 · 0.0, 0.0
+    마지막 수신 0초 · 멎음 취소 30초와 35초, 판정이 h1인 풀의 멎음 취소 30초와 35초
+    -> 39초에 기다림 · 41초에 기다리지 않음, 둘 다 기다리지 않음
     """
     results = []
     for verdict in (None, VERDICT_H1):
@@ -223,10 +229,156 @@ def test_the_clock_is_moved_only_once_and_never_after_an_http1_answer() -> None:
         route = SegmentRoute(pool)
         pool.unanswered = True
         pool._verdict = verdict
-        results.append([route.settle_failure(STALLED, now, 0.0, LIMITS) for now in (30.0, 40.0)])
+        for now in (30.0, 35.0):
+            route.settle_failure(STALLED, now, 0.0, LIMITS)
+        results.append([route.awaits_http1(at) for at in (39.0, 41.0)])
         route.close()
 
-    assert results == [[10.0, 0.0], [0.0, 0.0]]
+    assert results == [[True, False], [False, False]]
+
+
+# ================================================================ 다시 요청하기를 기다리는 동안의 회선 끊김 판정
+
+ITEM_A, ITEM_B = (0, 99), (100, 199)  # 마지막 두 파트 — 대기열에 새로 꺼낼 항목이 없다
+
+
+class _RefusedTransport:
+    """HTTP/1.1 요청이 모두 연결 거부로 끝나는 전송."""
+
+    def get(self, url: str, **options: object) -> TransportResponse:
+        raise LinkDownError
+
+
+class _Clocked:
+    """시각을 손으로 정하는 엔진 — 슬롯 0 · 1이 마지막 두 파트를 받는 중이다."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.engine = _idle_engine(tmp_path)
+        self.now = 0.0
+        monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", 10.0)
+        monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 30.0)
+        monkeypatch.setattr(self.engine, "_retry_now", lambda: self.now)
+        self.engine.s.remaining_ranges = []
+        self.engine._received_at = 0.0
+        self.engine._watches = {0: TransferWatch(), 1: TransferWatch()}
+        self.engine._route = self.route = SegmentRoute(CurlMultiplexPool())
+
+    def fail(self, slot: int, item: tuple[int, int], now: float, exc: Exception) -> object:
+        """slot의 요청이 now초에 실패하고 작업자가 끝난 것까지 옮긴다. 실패 통지를 돌려준다."""
+        self.now = now
+        failure = self.engine._requeue_failed(item, slot, exc).failure
+        self.engine.future_dict.pop(slot, None)
+        return failure
+
+
+@pytest.mark.parametrize(
+    ("error", "switched_at"),
+    [
+        pytest.param(requests.exceptions.SSLError, 12.0, id="tls-error"),
+        pytest.param(LinkDownError, 32.0, id="link-down"),
+    ],
+)
+def test_a_failure_before_the_http1_try_does_not_end_as_network_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception], switched_at: float
+) -> None:
+    """HTTP/1.1로 다시 요청하기를 기다리는 동안 다른 작업자가 실패해도 끝내지 않아야 한다.
+
+    마지막 수신 0초, 슬롯 0이 판정 시간을 넘긴 12 · 32초에 연결 오류로 실패해 전환, 1초 뒤 슬롯 1도 실패
+    -> 두 번 모두 failure None, HTTP/1.1 요청이 한 번 끝난 뒤의 실패는 NetworkLostError
+    """
+    rig = _Clocked(tmp_path, monkeypatch)
+    try:
+        first = rig.fail(0, ITEM_A, switched_at, error())
+        second = rig.fail(1, ITEM_B, switched_at + 1.0, error())
+        monkeypatch.setattr(route_module, "own_transport", _RefusedTransport)
+        with pytest.raises(LinkDownError):
+            rig.route.get("http://127.0.0.1:9/")
+        third = rig.fail(0, ITEM_A, switched_at + 3.0, error())
+    finally:
+        rig.route.close()
+
+    assert rig.route.switch_reason() == "no answer over HTTP/2"
+    assert (first, second) == (None, None)
+    assert isinstance(third, NetworkLostError)
+
+
+@pytest.mark.parametrize(
+    ("error", "switched_at"),
+    [
+        pytest.param(requests.exceptions.SSLError, 12.0, id="tls-error"),
+        pytest.param(LinkDownError, 32.0, id="link-down"),
+    ],
+)
+def test_the_wait_for_the_http1_try_ends_after_one_stall_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception], switched_at: float
+) -> None:
+    """HTTP/1.1 요청이 끝내 나가지 않아도 전환 뒤 10초가 지나면 회선 끊김으로 끝내야 한다.
+
+    마지막 수신 0초, 12 · 32초에 전환, HTTP/1.1 요청 0번, 슬롯 1이 전환 뒤 5 · 9.9 · 10초에 실패
+    -> failure가 None · None · NetworkLostError
+    """
+    rig = _Clocked(tmp_path, monkeypatch)
+    try:
+        rig.fail(0, ITEM_A, switched_at, error())
+        results = [rig.fail(1, ITEM_B, switched_at + later, error()) for later in (5.0, 9.9, 10.0)]
+    finally:
+        rig.route.close()
+
+    assert results[:2] == [None, None]
+    assert isinstance(results[2], NetworkLostError)
+
+
+# ================================================================ 막는 서버의 ClientHello 판정
+
+
+def _answers(curl: pycurl.Curl) -> bool:
+    """서버가 바이트를 보내면 True, 연결을 끊으면 False."""
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        try:
+            return bool(curl.recv(1))
+        except BlockingIOError:
+            pass  # 아직 온 것이 없다
+        except pycurl.error:
+            return False
+        time.sleep(0.005)
+    raise AssertionError("서버가 답하지도 끊지도 않음")
+
+
+@pytest.mark.parametrize(("offered", "blocked"), [(["h2", "http/1.1"], 1), (["http/1.1"], 0)])
+@pytest.mark.parametrize("first_bytes", [3, 5, 60])
+def test_the_blocking_server_reads_a_client_hello_that_arrives_in_pieces(
+    certificate: tuple[Path, Path], offered: list[str], blocked: int, first_bytes: int
+) -> None:
+    """ClientHello가 둘로 나뉘어 와도 HTTP/2를 제안한 연결만 막아야 한다.
+
+    앞 3 · 5 · 60바이트를 보내고 0.2초 뒤 나머지를 보냄, h2_block=BLOCK_RESET
+    -> h2를 제안하면 막은 연결 1개, http/1.1만 제안하면 0개이고 서버가 TLS 답을 보냄
+    """
+    context = ssl.create_default_context(cafile=str(certificate[0]))
+    context.set_alpn_protocols(offered)
+    outgoing = ssl.MemoryBIO()
+    tls = context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="127.0.0.1")
+    with pytest.raises(ssl.SSLWantReadError):
+        tls.do_handshake()
+    hello = outgoing.read()
+    curl = pycurl.Curl()  # 파이썬 소켓의 connect는 네트워크 가드가 막는다 — curl로 TCP만 맺는다
+    try:
+        with _serve(certificate, h2_block=BLOCK_RESET) as server:
+            curl.setopt(pycurl.URL, f"http://127.0.0.1:{server.port}/")
+            curl.setopt(pycurl.CONNECT_ONLY, 1)
+            curl.setopt(pycurl.TCP_NODELAY, 1)
+            curl.perform()
+            curl.send(hello[:first_bytes])
+            time.sleep(0.2)
+            curl.send(hello[first_bytes:])
+            answered = _answers(curl)
+            seen = len(server.blocked)
+    finally:
+        curl.close()
+
+    assert seen == blocked
+    assert answered is (not blocked)
 
 
 # ================================================================ 일시정지 · 중지

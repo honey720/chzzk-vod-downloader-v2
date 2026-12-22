@@ -47,6 +47,8 @@ _POLL_SECONDS = 0.02  # 받기 한 번을 기다리는 길이(초) — 닫기 ·
 _SEND_SECONDS = 10.0  # 보내기 한 번의 한도(초) — 받는 쪽이 읽지 않아 막히면 그 연결을 끝낸다
 _JOIN_SECONDS = 5.0  # 닫을 때 스레드가 끝나기를 기다리는 한도(초)
 _LINGER = "hh" if sys.platform == "win32" else "ii"  # SO_LINGER 구조체 — Windows는 16비트 둘이다
+_TLS_HEADER = 5  # TLS 레코드 머리(바이트) — 뒤 두 바이트가 레코드 본문의 길이다
+_TLS_RECORD = _TLS_HEADER + (1 << 14)  # 암호화하지 않은 TLS 레코드의 최대 길이(바이트)
 _ALPN_H2 = b"\x02h2"  # ClientHello의 ALPN 목록에서 h2를 나타내는 바이트(길이 + 이름)
 
 BLOCK_HELLO = "hello"  # ClientHello를 받고 아무것도 보내지 않는다 — TLS도 맺지 못한다
@@ -227,7 +229,7 @@ class H2TestServer:
         if self.h2_block is None:
             return None
         try:
-            offers_h2 = _ALPN_H2 in raw.recv(4096, socket.MSG_PEEK)
+            offers_h2 = _ALPN_H2 in self._client_hello(raw)
         except OSError:
             return None
         if not offers_h2:
@@ -237,6 +239,17 @@ class H2TestServer:
                 return None
             self.blocked.append(time.monotonic())
         return self.h2_block
+
+    def _client_hello(self, raw: socket.socket) -> bytes:
+        """ClientHello가 든 첫 TLS 레코드를 꺼내지 않고 읽는다. 나뉘어 오면 다 올 때까지 기다린다."""
+        deadline = time.monotonic() + _SEND_SECONDS
+        while True:
+            data = raw.recv(_TLS_RECORD, socket.MSG_PEEK)
+            whole = _TLS_HEADER + int.from_bytes(data[3:_TLS_HEADER])
+            if not data or (len(data) >= _TLS_HEADER and len(data) >= whole):
+                return data
+            if time.monotonic() >= deadline or self.stopping.wait(0.005):
+                return data  # 엿보기는 온 만큼 곧바로 돌려준다 — 쉬었다가 다시 본다
 
     def _range(self, value: str | None) -> tuple[int, int]:
         if not value:
