@@ -53,7 +53,8 @@ uv run pytest -n 8 --dist loadfile   # 전체 테스트 병렬 — 로컬 전체
 - 새 모듈은 역할이 맞는 패키지에 둔다. core/ · app/ 바로 아래에는 새 모듈을 만들지 않는다
 - 맞는 패키지가 없으면 새 패키지를 만들지 않고 제안한다(디렉토리 구조 변경 — 제안 구역)
 - 새 모듈 · 패키지 이름은 저장소 안의 다른 모듈과 끝 이름이 겹치지 않게 짓는다. 예외: 서비스 폴더(core/<서비스>/) 사이에서는 같은 역할의 모듈 이름이 같아도 된다(예: chzzk/metadata_service · youtube/metadata_service)
-- 바로 아래 파일 · 끝 이름 겹침은 `tests/meta/test_file_layout.py`가 잰다(`.py` 없는 폴더는 세지 않는다). 역할이 맞는지는 리뷰가 본다
+- 모듈 파일 이름은 내용을 말하는 snake_case로 짓는다(예: `card_list.py`). `widget` · `view` · `data`처럼 종류만 말하는 이름은 쓰지 않는다
+- 바로 아래 파일 · 끝 이름 겹침 · snake_case는 `tests/meta/test_file_layout.py`가 잰다(`.py` 없는 폴더는 세지 않는다). 역할과 이름이 내용에 맞는지는 리뷰가 본다
 
 ## 코드 스타일
 
