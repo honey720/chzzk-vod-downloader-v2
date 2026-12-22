@@ -1,0 +1,112 @@
+# 함수 복잡도 기준 — 한도를 넘은 채 묶어 둔 함수 (#859)
+#
+# tests/meta/test_function_complexity.py가 읽는다. 한도는 ruff 기본값이다(C901 복잡도 10 · PLR0912 분기 12).
+# 파일마다 넘은 규칙과 함수 이름을 적는다(클래스 · 바깥 함수까지 점으로 잇는다).
+# pyproject.toml의 per-file-ignores와 파일 · 규칙이 같아야 한다.
+# 함수가 한도 안으로 들어오면 이름을 지운다. 이름을 더하는 PR은 까닭을 본문에 적는다.
+
+[".github/scripts/rule_checks.py"]
+C901 = ["check_pr"]
+PLR0912 = ["check_pr"]
+
+["app/download/engine_client.py"]
+C901 = ["EngineClient._deliver_to", "EngineClient._read_loop", "EngineClient._transport_ended"]
+PLR0912 = ["EngineClient._deliver_to", "EngineClient._transport_ended"]
+
+["app/viewmodels/card_text.py"]
+C901 = ["slot_texts"]
+PLR0912 = ["slot_texts"]
+
+["app/views/dialog.py"]
+C901 = ["SettingDialog.setupUi"]
+
+["app/widgets/widget.py"]
+C901 = ["ContentItemWidget._applyProgress"]
+
+["core/engine/base.py"]
+C901 = ["BaseDownloader._monitor_loop", "BaseDownloader._requeue_failed", "BaseDownloader.run"]
+PLR0912 = ["BaseDownloader._requeue_failed", "BaseDownloader.run"]
+
+["core/engine/transport.py"]
+C901 = ["_request_error"]
+
+["core/media/fmp4.py"]
+C901 = ["_parse_init_segment", "_read_run", "_read_track_fragment", "read_media_segment"]
+PLR0912 = ["_parse_init_segment"]
+
+["core/media/hls.py"]
+C901 = ["parse_media_playlist"]
+PLR0912 = ["parse_media_playlist"]
+
+["core/media/mp4.py"]
+C901 = ["_parse_moov", "_read_pieces", "_sample_offsets", "_summarize"]
+PLR0912 = ["_sample_offsets", "_summarize"]
+
+["core/media/mpegts.py"]
+C901 = ["parse_ts"]
+PLR0912 = ["parse_ts"]
+
+["core/sections/fmp4_cut.py"]
+C901 = ["_cut"]
+PLR0912 = ["_cut"]
+
+["core/sections/hybrid.py"]
+C901 = ["_read_params"]
+PLR0912 = ["_read_params"]
+
+["core/sections/mp4_sizes.py"]
+C901 = ["LightTables._audio_samples", "LightTables._read", "_Track.keyframe_covering"]
+PLR0912 = ["LightTables._audio_samples", "LightTables._read"]
+
+["core/sections/mp4_writer.py"]
+C901 = ["_place", "_video_trak"]
+PLR0912 = ["_place"]
+
+["core/sections/section_plan.py"]
+C901 = ["plan_sections"]
+PLR0912 = ["plan_sections"]
+
+["core/sections/selections.py"]
+C901 = ["validate_selections"]
+
+["core/sections/ts_cut.py"]
+C901 = ["_remux"]
+
+["core/services/download_service.py"]
+C901 = ["DownloadService._run_handle"]
+
+["core/sources/file_downloader.py"]
+C901 = ["FileDownloader._download_part", "FileDownloader._prepare_sections"]
+PLR0912 = ["FileDownloader._prepare_sections"]
+
+["core/sources/hls_aes_downloader.py"]
+C901 = ["HlsAesDownloader._cut_sections", "HlsAesDownloader._prepare_sections"]
+PLR0912 = ["HlsAesDownloader._prepare_sections"]
+
+["core/sources/m3u8_downloader.py"]
+C901 = ["M3U8Downloader._cut_sections", "M3U8Downloader._download_segment"]
+PLR0912 = ["M3U8Downloader._download_segment"]
+
+["core/utils/ffmpeg.py"]
+C901 = ["_run_reporting", "remux_through"]
+
+["scripts/capture_playback_debug.py"]
+C901 = ["main"]
+PLR0912 = ["main"]
+
+["scripts/headless_download.py"]
+C901 = ["main"]
+
+["scripts/summarize_download_log.py"]
+C901 = ["summarize"]
+PLR0912 = ["summarize"]
+
+["tests/bench/ui/test_card_resize_bench.py"]
+C901 = ["test_bench_resize"]
+PLR0912 = ["test_bench_resize"]
+
+["tests/support/scripted_server.py"]
+C901 = ["ScriptedServer._handler"]
+
+["tests/support/transport_bench_client.py"]
+C901 = ["run"]
