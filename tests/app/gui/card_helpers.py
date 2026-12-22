@@ -246,8 +246,8 @@ def hover_from_tests_only(monkeypatch: pytest.MonkeyPatch) -> None:
     호버를 재는 파일의 autouse 픽스처에서 부른다. `QTest`로 창에 합성 마우스 이벤트를 보내 누름 ·
     호버를 재는 테스트에는 쓰지 않는다 — 그 이벤트가 만드는 들어감도 막힌다.
     """
-    from app.widgets import view as view_module
-    from app.widgets.widget import ContentItemWidget
+    from app.widgets import card_list as view_module
+    from app.widgets.card import ContentItemWidget
 
     monkeypatch.setattr(view_module, "widget_under_pointer", lambda: None)
     original_enter = ContentItemWidget.enterEvent

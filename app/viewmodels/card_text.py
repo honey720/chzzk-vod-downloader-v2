@@ -1,6 +1,6 @@
 """목록 카드에 적는 글(상태 · 크기 · 구간 요약 · 경고)을 위젯 없이 만든다 (#545).
 
-카드 위젯(`app/widgets/widget.py`)과 카드 편집 창이 같은 함수를 쓴다. 함수는 `ContentItem`
+카드 위젯(`app/widgets/card.py`)과 카드 편집 창이 같은 함수를 쓴다. 함수는 `ContentItem`
 하나에서 글을 만들고 위젯 속성을 읽지 않는다 — 위젯 없이 테스트할 수 있다.
 
 번역 컨텍스트는 카드 위젯과 같은 `ContentItemWidget`이다. 글을 이 모듈로 옮겨도 `.ts`의
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QCoreApplication
 
 from app.viewmodels.clock_text import clock_text
-from app.viewmodels.data import (
+from app.viewmodels.content_item import (
     SECTION_CHECK_PENDING,
     SECTION_CHECK_UNVERIFIED,
     ContentItem,

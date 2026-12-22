@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.item_state import ItemState
 from app.viewmodels.name_template import card_file_name
 from core.models.download_state import DownloadState

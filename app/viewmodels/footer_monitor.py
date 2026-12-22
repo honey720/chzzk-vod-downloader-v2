@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.item_state import ItemState
 from core.models.download_state import DownloadState
 from core.models.events import DownloadCounters, ProgressEvent

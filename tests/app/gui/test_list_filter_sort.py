@@ -16,8 +16,8 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 import app.system.settings as settings
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
 from app.widgets.header_controls import ChoiceMenu
 from core.models.download_state import DownloadState
 from typing import Never
@@ -35,7 +35,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 @pytest.fixture

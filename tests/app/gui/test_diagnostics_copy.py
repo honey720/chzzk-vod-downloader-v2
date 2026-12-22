@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 import app.system.diagnostics as diagnostics
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 
 WAIT_MS = 5000  # 조건을 기다리는 한도(ms)
 GATE_SECONDS = 20.0  # 대역이 문을 기다리는 한도(초) — 테스트가 열지 못해도 스레드가 끝난다

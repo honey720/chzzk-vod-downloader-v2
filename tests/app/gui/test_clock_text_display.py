@@ -9,8 +9,8 @@ import pytest
 from pytestqt.qtbot import QtBot
 from PySide6.QtWidgets import QApplication
 
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui import test_footer_bar as footer
 from tests.app.gui.test_footer_bar import _environment, answers  # noqa: F401 — 같은 환경 · 확인 창 대역

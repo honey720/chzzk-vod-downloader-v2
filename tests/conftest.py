@@ -277,7 +277,7 @@ def _no_network_attempts(network_guard, request) -> Iterator[None]:
 
 # ============ 전역 설정 격리 (#199 · #475) ============
 # 개별 테스트가 앱 데이터 폴더(설정 DB · logs/)를 각자 격리하지 않으면
-# app.views.mainWindow.VodDownloader 등 앱 계층을 실배선으로 태우는
+# app.views.main_window.VodDownloader 등 앱 계층을 실배선으로 태우는
 # 테스트가 실유저 설정을 조용히 덮어쓴다(#475 전에는 config.json, 지금은 설정 DB) — #150이 만든 경로 찾기
 # 로깅 테스트가 그 배선을 탔는데, #166이 같은 지점("입력 확정"·"창 닫기")에
 # 실제 저장까지 발동하는 보존 로직을 얹으면서 오염이 시작됐다. #166은

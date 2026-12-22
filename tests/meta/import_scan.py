@@ -52,7 +52,7 @@ def core_source_files() -> list[Path]:
 
 
 def describe(site: ImportSite) -> str:
-    """위반 보고용 한 줄 — `core/x.py:12: app.viewmodels.data`."""
+    """위반 보고용 한 줄 — `core/x.py:12: app.viewmodels.content_item`."""
     return (
         f"{site.file.resolve().relative_to(CORE_DIR.parent).as_posix()}:{site.lineno}: {site.name}"
     )

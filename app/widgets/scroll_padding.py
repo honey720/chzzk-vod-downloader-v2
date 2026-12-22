@@ -5,7 +5,7 @@
 폭과 자리가 바의 유무와 무관해진다 — 바가 보이는 동안 오른쪽 여백에서 바의 폭을 빼고, 숨으면
 되돌린다.
 
-메인 카드 목록(``app/widgets/view.py``)과 구간 편집 창의 구간 목록
+메인 카드 목록(``app/widgets/card_list.py``)과 구간 편집 창의 구간 목록
 (``app/views/section_dialog.py``)이 함께 쓴다.
 """
 

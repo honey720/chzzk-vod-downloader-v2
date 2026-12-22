@@ -19,7 +19,7 @@ import re
 from datetime import date
 
 from app.system.settings import DEFAULT_FILE_NAME_TEMPLATE
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.chzzk.url_parser import extract_content_no
 from core.models.download_state import DownloadState
 from core.utils.paths import (

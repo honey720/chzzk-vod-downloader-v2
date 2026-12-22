@@ -31,7 +31,7 @@ import pytest
 import requests
 from PySide6.QtCore import QObject, QTimer
 
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from core.chzzk.playback_tracks import StreamSelectionError
 from core.engine.base import DiskSpaceError, FileSizeLimitError, PostprocessError
@@ -324,7 +324,7 @@ class TestStart:
         assert wired.submission["content"].stream == StreamKey(720, 1280, 30.0, 2692000)
 
     def test_start_reflects_running_without_calling_content(self, wired) -> None:
-        """시작은 content를 부르지 않는다 — 카드의 시작 반영은 mainWindow가 따로 한다."""
+        """시작은 content를 부르지 않는다 — 카드의 시작 반영은 main_window가 따로 한다."""
         item = _make_item()
         wired.start(item)
         wired.pump()
@@ -370,7 +370,7 @@ class TestControls:
         assert item.post_process is False
         assert (
             wired.vm.isDownloading() is True
-        )  # mainWindow.stopDownload가 이어서 removeThreads를 부른다
+        )  # main_window.stopDownload가 이어서 removeThreads를 부른다
 
     def test_cleanup_after_stop_waits_once_and_keeps_slot(self, wired) -> None:
         """정상 종료 워커: wait 1회(유한 timeout), abandon 없음, 참조 정리."""

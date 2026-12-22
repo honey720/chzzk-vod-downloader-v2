@@ -17,8 +17,8 @@ import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
 import CVDv2 as main_module
 from app.viewmodels.card_order import FILTER_KEYS
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.filter_pick import pick_status
 
@@ -53,7 +53,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr(content_viewmodel_module, "FetchJob", _IdleFetchJob)
 
 

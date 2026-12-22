@@ -8,7 +8,7 @@ progress·fileSize·delete)에 `Ignored` 정책 라벨이 둘 이상 + `Expandin
 빈 문자열만 그려지는 회귀가 났다(오너 실기 확인).
 
 **왜 기존 테스트(583개)가 못 잡았는가 — 이게 이 파일의 존재 이유다.**
-`app/widgets/widget.py`(`ContentItemWidget`)를 직접 겨냥한 테스트가 지금까지
+`app/widgets/card.py`(`ContentItemWidget`)를 직접 겨냥한 테스트가 지금까지
 하나도 없었다 — `test_failure_display.py`·`test_content_manager.py` 등은
 전부 `widget.statusLabel.text()`로 검증하는데, `ElidingLabel.text()`는
 *의도적으로* 화면에 그려지는 값이 아니라 논리적 원문 전체를 돌려주도록
@@ -24,10 +24,10 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.widgets.eliding_label import ElidingLabel
 from app.widgets.status_row import TextPart
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from app.viewmodels.item_state import ItemState
 from tests.app.gui.card_helpers import unfold
@@ -62,11 +62,11 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     # 테스트 아이템의 기본 경로를 전역 설정 경로로 등록한다(#245) — 실제
-    # 앱은 시작 시 mainWindow가 밀어 넣는 값이라, 안 넣으면 모든 카드가
+    # 앱은 시작 시 main_window가 밀어 넣는 값이라, 안 넣으면 모든 카드가
     # "전역과 다른 경로"로 판정돼 경로 라벨이 떠서 3행 슬롯을 밀어낸다.
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/Users/user/Downloads")
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/Users/user/Downloads")
 
 
 def _make_item(content_type="video", title="제목", channel="채널") -> ContentItem:

@@ -39,8 +39,8 @@ from PySide6.QtCore import QObject, QThreadPool, Signal
 from app.viewmodels.card_order import CardOrder
 from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
-from app.viewmodels.data import SECTION_CHECK_PENDING, ContentItem
-from app.viewmodels.model import ContentListModel
+from app.viewmodels.content_item import SECTION_CHECK_PENDING, ContentItem
+from app.viewmodels.content_list_model import ContentListModel
 from app.viewmodels.name_template import (
     AS_IS_TEMPLATE,
     added_today,
@@ -68,7 +68,7 @@ _WRITE_PROBE_TIMEOUT_S = 5.0
 
 UNDO_LIMIT = 50  # 되살릴 수 있는 지우기 수(#561) — 한 번에 여러 장을 지웠어도 하나로 센다(설계 §6 C4, 프로토 50)
 # 엔진이 쥔 카드의 상태(#561) — 받는 중(자르는 중 · 합치는 중 포함) · 일시정지. 지울 때 엔진을 멈추고, 되살리면 대기다.
-# 목록의 BUSY_STATES(app/widgets/widget.py)와 같은 값 — 뷰모델은 위젯 모듈을 import하지 않는다
+# 목록의 BUSY_STATES(app/widgets/card.py)와 같은 값 — 뷰모델은 위젯 모듈을 import하지 않는다
 WORKING_STATES = (DownloadState.RUNNING, DownloadState.PAUSED)
 # 카드의 속도 · 남은 시간 글을 바꾸는 간격(초) — 진행 통지가 0.25초마다 와도 이 글은 1초에 한 번만
 # 바꾼다(읽기 쉽게, 오너 2026-11-10). 진행률 · 받은 크기 · 막대는 통지마다 바뀐다 (#557)

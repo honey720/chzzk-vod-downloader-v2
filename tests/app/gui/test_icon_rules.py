@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.theme as theme
-import app.widgets.contentItemWidget as card_face
+import app.widgets.card_parts as card_face
 from app.widgets import icons
 
 REPO = Path(__file__).resolve().parents[3]

@@ -39,12 +39,12 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-import app.widgets.view as view_module
+import app.widgets.card_list as view_module
 from app.system.free_space import FreeSpaceProbe
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.widgets.status_row import RowPart
-from app.widgets.widget import CARD_BUTTON_NAMES
-from app.viewmodels.data import ContentItem
+from app.widgets.card import CARD_BUTTON_NAMES
+from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import shown
 from typing import Never
@@ -103,7 +103,7 @@ def _theme_sandbox(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Itera
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     # 하단바 여유 공간을 두 장면에서 같게 고정한다 — 실제 디스크를 장면마다 비동기로 재면 값(0.1GB 단위)이나
     # 측정이 끝나는 시점이 갈려 하단바만 다른 화소가 났다(#531). 하단바는 비교 범위에 그대로 둔다
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)

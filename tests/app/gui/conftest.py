@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QWidget
 from app.download.child_transport import ENGINE_PROCESS_ENV
 from app.viewmodels import download_viewmodel
 from app.widgets import tip_bubble
-from app.widgets import view as view_module
+from app.widgets import card_list as view_module
 from tests.app.gui.mouse_buttons import release_left_by
 from tests.app.gui.pointer_moves import PointerMoves
 from tests.app.gui.window_off_cursor import (

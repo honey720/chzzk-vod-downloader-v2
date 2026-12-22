@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPush
 import app.theme as theme
 from app.viewmodels import card_display
 from app.widgets.icons import IconButton
-from app.widgets.view import is_delete_key
+from app.widgets.card_list import is_delete_key
 
 FADE_MS = 90  # 나타남 · 사라짐 시간(ms) — 프로토 TIP_FADE_MS
 SHADOW_ALPHA = 0.05  # 그림자 가장 안쪽 한 겹의 불투명도 — 말풍선과 같다(tip_bubble)

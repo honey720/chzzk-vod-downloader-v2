@@ -12,8 +12,8 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QVBoxLayout, Q
 from pytestqt.qtbot import QtBot
 
 import app.viewmodels.card_display as card_display
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.tip_bubble import ErrorTip
 from tests.app.gui.error_tip_helpers import PressCounter, bubble_point_over, click_window_at_global

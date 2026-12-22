@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from typing import Never
@@ -64,8 +64,8 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
 
 
 def _pump() -> None:

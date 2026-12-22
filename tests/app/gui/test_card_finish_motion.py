@@ -14,8 +14,8 @@ from PySide6.QtWidgets import QApplication
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.widgets.contentItemWidget import CardFace
-from app.widgets.widget import (
+from app.widgets.card_parts import CardFace
+from app.widgets.card import (
     BAR_FADE_MS,
     FAIL_MOTION_MS,
     FINISH_MOTION_MS,
@@ -72,8 +72,8 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *a: object, **k: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", DEFAULT_DIR)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", DEFAULT_DIR)
 
 
 @pytest.fixture(autouse=True)

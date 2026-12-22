@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 import pytest
 from PySide6.QtGui import QAction
 
-import app.views.mainWindow as mw_mod
+import app.views.main_window as mw_mod
 import app.system.settings as settings_mod
 import app.viewmodels.save_location as save_location_mod
 from app.widgets.header_controls import ChoiceMenu
@@ -33,7 +33,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.network._session", _FailingSession())
 
 

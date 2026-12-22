@@ -1,6 +1,6 @@
 """창 셸(창 최소폭 바닥·창 전체 좌우 스크롤 안전망·오버레이 좌표) 게이트 (#249).
 
-구조(app/views/mainWindow.py · setupUi):
+구조(app/views/main_window.py · setupUi):
 
     VodDownloader
     └ windowScrollArea   창 폭이 콘텐츠 최소폭보다 좁을 때만 좌우 스크롤 — 평소엔 안 보인다
@@ -35,10 +35,10 @@ from PySide6.QtWidgets import QApplication, QScrollArea
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.views.mainWindow import VodDownloader
-from app.viewmodels.data import ContentItem
+from app.views.main_window import VodDownloader
+from app.viewmodels.content_item import ContentItem
 from app.widgets.footer_bar import ICON_GAP, SPEED_SAMPLE
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
@@ -79,7 +79,7 @@ def no_network(monkeypatch) -> None:
             """GET 요청은 금지 — 호출 자체가 테스트 실패다."""
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 #: 테스트가 주입하는 화면 논리폭 — 초기 폭(× 0.25)이 콘텐츠 최소보다 작은 쪽과 큰 쪽.
@@ -509,7 +509,7 @@ class TestInitialSizeRule:
                 """어느 점에도 화면이 없다고 답한다 — 주 화면 경로로 떨어진다."""
                 return None
 
-        import app.views.mainWindow as module
+        import app.views.main_window as module
 
         monkeypatch.setattr(module, "QApplication", _App)
         win = _window()

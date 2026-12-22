@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 import app.theme as theme
-import app.widgets.view as view_module
+import app.widgets.card_list as view_module
 import CVDv2 as main_module
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from app.views.section_dialog import SectionDeleteButton
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다

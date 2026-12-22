@@ -15,9 +15,9 @@ from pytestqt.qtbot import QtBot
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.app.gui.active_wait import activate_and_wait
@@ -765,7 +765,7 @@ class TestSettingsGear:
     @pytest.fixture
     def opened(self, monkeypatch: pytest.MonkeyPatch) -> list:
         """설정 창 `exec_`를 가로채 연 창을 모은다(실제 모달을 띄우지 않는다)."""
-        import app.views.mainWindow as main_window_module
+        import app.views.main_window as main_window_module
 
         seen: list = []
         monkeypatch.setattr(
@@ -804,11 +804,11 @@ class TestSettingsGear:
     def test_main_window_module_holds_no_key_sequence_object(self) -> None:
         """메인 창 모듈의 모듈 수준 이름 가운데 QKeySequence 객체가 없어야 한다(앱 객체 전에 import된다, #611).
 
-        app.views.mainWindow의 모듈 전역 값 -> QKeySequence 인스턴스 0개, 단축키 글 SETTINGS_KEYS == "Ctrl+,"
+        app.views.main_window의 모듈 전역 값 -> QKeySequence 인스턴스 0개, 단축키 글 SETTINGS_KEYS == "Ctrl+,"
         """
         from PySide6.QtGui import QKeySequence
 
-        import app.views.mainWindow as main_window_module
+        import app.views.main_window as main_window_module
 
         made = [
             name

@@ -23,7 +23,7 @@ from functools import total_ordering
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from app.system import settings
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.item_state import ItemState
 from core.models.download_state import DownloadState
 

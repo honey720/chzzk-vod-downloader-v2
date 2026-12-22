@@ -16,9 +16,9 @@ import app.system.settings as settings_module
 import CVDv2 as main_module
 import app.theme as theme
 from app.download.logger import DownloadLogger
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
+from app.widgets.card import ContentItemWidget
 from core.media.dash import parse_dash_manifest
 from core.chzzk.playback_tracks import list_streams, playback_tracks
 from core.models.content import StreamKey
@@ -58,8 +58,8 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
 
 
 def _item(reps: list, content_type: str = "m3u8") -> ContentItem:

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox
 import app.theme as theme
 import CVDv2 as main_module
 from app.system import settings
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.active_wait import activate_and_wait
@@ -25,7 +25,7 @@ from tests.app.gui.active_wait import activate_and_wait
 
 def test_open_logs_folder_uses_desktop_services(qapp) -> None:
     dialog = SettingDialog()
-    with patch("app.views.dialog.QDesktopServices.openUrl", return_value=True) as m:
+    with patch("app.views.settings_dialog.QDesktopServices.openUrl", return_value=True) as m:
         dialog.openLogsFolder()
 
     assert m.call_count == 1
@@ -36,8 +36,8 @@ def test_open_logs_folder_uses_desktop_services(qapp) -> None:
 
 def test_open_logs_folder_warns_on_failure(qapp) -> None:
     dialog = SettingDialog()
-    with patch("app.views.dialog.QDesktopServices.openUrl", return_value=False):
-        with patch("app.views.dialog.QMessageBox.warning") as warn:
+    with patch("app.views.settings_dialog.QDesktopServices.openUrl", return_value=False):
+        with patch("app.views.settings_dialog.QMessageBox.warning") as warn:
             dialog.openLogsFolder()
 
     assert warn.called

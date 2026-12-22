@@ -20,9 +20,9 @@ from app.widgets.focus_ring import FocusRing, watch_dialog_buttons
 from app.widgets.narrow_steps import RETURN_SLACK
 from app.widgets.overlay_scrollbar import OverlayScrollBar
 from app.widgets.step_scroll import StepScroller
-from app.widgets.widget import BUSY_STATES, ContentItemWidget
+from app.widgets.card import BUSY_STATES, ContentItemWidget
 from app.viewmodels import card_display, card_text
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 
 # 카드 높이(px) — 안쪽 여백 위아래 + 세 줄(16 · 18 · 20) + 줄 사이 둘 = 행 80, 그 밑 구분선 1 = 81(설계 §13).
 # 구분선은 카드 면의 아래 테두리다(style.qss `#contentFrame`)
@@ -321,15 +321,15 @@ class ContentListView(QScrollArea):
     fetchRequested = Signal(str)
     # 상태별 조작(#245) — 카드의 ⏸/↻ 를 아이템과 함께 상위로 중계한다.
     # deleteRequest와 같은 패턴: 위젯은 자기 아이템을 모르는 무인자 시그널만
-    # 내고, 뷰가 아이템을 붙여 앱 계층(mainWindow)으로 올린다.
+    # 내고, 뷰가 아이템을 붙여 앱 계층(main_window)으로 올린다.
     pauseRequested = Signal(object)
     retryRequested = Signal(object)
-    # 받는 중 카드의 ✕에서 「멈추고 지우기」를 골랐다 (#550) — 엔진을 멈추는 쪽(mainWindow)이 받는다
+    # 받는 중 카드의 ✕에서 「멈추고 지우기」를 골랐다 (#550) — 엔진을 멈추는 쪽(main_window)이 받는다
     stopAndDeleteRequested = Signal(object)
     editRequested = Signal(object)  # 대기 카드의 ✎ · 더블 클릭 — 카드 편집 창 (#545)
     sectionEditRequested = Signal(object)  # 대기 카드의 ✂ — 구간 창을 바로 연다 (#599)
     # 선택 지우기(#561) — 여러 장을 한 번에(되돌리기 한 번에 함께 되살아난다). 받는 중 카드가 섞였으면 엔진을
-    # 멈추는 쪽(mainWindow)이 받는 stopAndRemoveRequested, 아니면 removeRequested
+    # 멈추는 쪽(main_window)이 받는 stopAndRemoveRequested, 아니면 removeRequested
     removeRequested = Signal(list)
     stopAndRemoveRequested = Signal(list)
     selectionChanged = Signal()  # 고른 카드 · 보이는 카드가 바뀌었다 — 선택 줄의 수 · 체크박스

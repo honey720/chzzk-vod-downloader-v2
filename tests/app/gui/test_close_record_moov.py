@@ -14,9 +14,9 @@ import pytest
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication
 
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import fill_file_name
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from core.models.content_spec import stream_spec
 from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters

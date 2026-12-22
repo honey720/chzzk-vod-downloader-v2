@@ -1,7 +1,7 @@
 """구간 창 행 호버 — 포인터가 있는 행의 바탕 · 다시 맞추기 · 끄는 동안 끔 (#586).
 
 실제 포인터를 옮기지 않는다. 들어감 · 나감은 창(QWindow)에 보내는 합성 포인터 이동이나 행에 보내는
-들어감 이벤트로 만들고, 행을 다시 만든 뒤의 「포인터 밑 위젯」은 `app.widgets.view.widget_under_pointer`
+들어감 이벤트로 만들고, 행을 다시 만든 뒤의 「포인터 밑 위젯」은 `app.widgets.card_list.widget_under_pointer`
 대역으로 정한다(#575 방식). 기대 색은 theme 토큰이다.
 """
 
@@ -19,7 +19,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.theme as theme
-import app.widgets.view as view_module
+import app.widgets.card_list as view_module
 import CVDv2 as main_module
 from app.views.section_dialog import SectionEditDialog, SectionRow
 from tests.app.gui.section_reorder import (

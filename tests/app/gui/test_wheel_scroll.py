@@ -17,8 +17,8 @@ from PySide6.QtWidgets import QApplication, QScrollArea, QScrollBar, QWidget
 
 import app.viewmodels.card_display as card_display
 import app.widgets.step_scroll as step_scroll
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from app.views.section_dialog import SectionEditDialog
 from tests.app.gui.test_section_dialog_c5 import _editor, _keep_windows  # noqa: F401
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다

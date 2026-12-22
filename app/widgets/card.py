@@ -44,9 +44,9 @@ from app.section_input.basis import SECTION_CONTENT_TYPES
 from app.system.thread_handoff import MainCall
 from app.viewmodels import card_display, card_text
 from app.viewmodels.card_text import short_time  # noqa: F401 — 바깥(footer_bar · 테스트)이 이 자리에서 import한다
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import card_file_name
-from app.widgets.contentItemWidget import HoverShade, Ui_ContentItemWidget
+from app.widgets.card_parts import HoverShade, Ui_ContentItemWidget
 from app.widgets.focus_ring import HANDOVER
 from app.widgets.narrow_steps import RETURN_SLACK, step_level
 from app.widgets.tip_bubble import install_tips
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # 전역 설정의 다운로드 경로 — 카드는 자기 경로가 이 값과 **다를 때만**
 # 3행에 경로를 표시한다(#245 — 같은 값을 카드마다 반복 표시하는 것이
 # 정보 과다의 큰 몫이었다. 다르다는 것 자체가 정보다).
-# app/views/mainWindow.py가 시작 시·경로 변경 시 밀어 넣는다.
+# app/views/main_window.py가 시작 시·경로 변경 시 밀어 넣는다.
 # 모듈 전역을 호출 시점에 조회하므로 테스트에서 monkeypatch 가능하다.
 _global_download_path = ""
 
@@ -164,7 +164,7 @@ def status_icon_name(icon: str) -> str:
     return names.get(icon, "")
 
 
-# 카드 버튼 전부 — 왼쪽부터의 자리 차례(contentItemWidget.py가 이 차례로 놓는다)
+# 카드 버튼 전부 — 왼쪽부터의 자리 차례(card_parts.py가 이 차례로 놓는다)
 CARD_BUTTON_NAMES = (
     "editButton",
     "sectionButton",
@@ -789,7 +789,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     def setIndex(self, index: int) -> None:
         """카드의 정렬 순번을 갱신한다 (#235 → #244 재설계로 표시는 제거).
 
-        순번 자체는 삭제 후 재번호매김(#235, `app/widgets/view.py::_renumberAll`)이 이
+        순번 자체는 삭제 후 재번호매김(#235, `app/widgets/card_list.py::_renumberAll`)이 이
         메서드로 계속 유지한다 — 표시가 없어도 위젯·모델 행의 대응이 어긋나지 않게 하는 값이다.
         """
         self.index = index
@@ -1660,7 +1660,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     def requestSectionEdit(self) -> None:
         """구간 창을 청한다 — 구간을 받을 수 있는 대기 카드에서만 (#599). ✂가 부른다.
 
-        구간이 없는 대기 카드도 청한다 — 구간을 처음 넣는 길이다. 창을 여는 쪽(mainWindow)이 같은 검사를
+        구간이 없는 대기 카드도 청한다 — 구간을 처음 넣는 길이다. 창을 여는 쪽(main_window)이 같은 검사를
         한 번 더 한다(`VodDownloader.onCardSectionEdit`).
         """
         if self.item.downloadState != DownloadState.WAITING:

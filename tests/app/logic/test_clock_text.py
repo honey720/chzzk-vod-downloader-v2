@@ -6,7 +6,7 @@ import pytest
 
 from app.viewmodels.clock_text import clock_text
 from app.viewmodels.download_viewmodel import _file_progress_args, _segment_progress_args
-from app.widgets.widget import short_time
+from app.widgets.card import short_time
 from core.models.download_data import DownloadData
 from core.models.events import ProgressEvent
 

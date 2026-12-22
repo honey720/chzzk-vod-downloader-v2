@@ -17,11 +17,11 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractSlider, QApplication, QWidget
 
 import app.viewmodels.card_display as card_display
-from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import SECTION_CHECK_UNVERIFIED, ContentItem
+from app.views.main_window import VodDownloader
 from app.widgets import step_scroll, tip_bubble
 from app.widgets.status_row import RowPart
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from tests.app.gui import card_helpers

@@ -105,7 +105,7 @@ def test_scanner_sees_imports_inside_functions(tmp_path) -> None:
     """순회가 함수 안 지연 import를 본다 — 모듈 상단만 보면 `def f(): import app`이 새어 나간다."""
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "import os\n\ndef f():\n    from app.viewmodels import data\n    import tests\n",
+        "import os\n\ndef f():\n    from app.viewmodels import content_item\n    import tests\n",
         encoding="utf-8",
     )
     tops = sorted(site.top_level for site in iter_imports(probe))

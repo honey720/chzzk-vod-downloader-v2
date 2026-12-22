@@ -21,10 +21,10 @@ from PySide6.QtWidgets import QAbstractButton, QApplication
 import CVDv2 as main_module
 import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
-import app.views.mainWindow as main_window_module
+import app.views.main_window as main_window_module
 import config.config as config
-from app.views.mainWindow import VodDownloader, window_title
-from app.viewmodels.data import ContentItem
+from app.views.main_window import VodDownloader, window_title
+from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
@@ -66,7 +66,7 @@ def no_network(monkeypatch) -> None:
             """GET 요청은 금지 — 호출 자체가 테스트 실패다."""
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 def _make_item(i: int) -> ContentItem:

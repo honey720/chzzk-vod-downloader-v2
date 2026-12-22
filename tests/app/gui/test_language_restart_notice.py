@@ -12,9 +12,9 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QDialogButtonBox, Q
 from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
-from app.views.dialog import ATTACHED_GAP, COLUMN_GAP, SettingDialog
-import app.views.mainWindow as main_window_module
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import ATTACHED_GAP, COLUMN_GAP, SettingDialog
+import app.views.main_window as main_window_module
+from app.views.main_window import VodDownloader
 from tests.app.gui.error_tip_helpers import (
     PressCounter,
     bubble_point_over,

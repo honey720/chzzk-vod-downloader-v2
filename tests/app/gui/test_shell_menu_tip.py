@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels

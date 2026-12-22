@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterator
 import pytest
 from PySide6.QtCore import Qt
 
-import app.views.mainWindow as mw_mod
+import app.views.main_window as mw_mod
 from core.chzzk import metadata_service
 from core.chzzk.metadata_service import MetadataError
 from typing import Never
@@ -54,7 +54,7 @@ def no_network(monkeypatch) -> None:
             """GET 요청(썸네일·API) 차단."""
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.network._session", _FailingSession())
 
 

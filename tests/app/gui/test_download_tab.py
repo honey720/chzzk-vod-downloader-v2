@@ -26,8 +26,8 @@ import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
 import app.viewmodels.save_location as save_location_module
 import CVDv2 as main_module
-from app.views.dialog import TAB_KEYS, SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import TAB_KEYS, SettingDialog
+from app.views.main_window import VodDownloader
 from app.widgets.favorite_list import NO_SELECTION
 from app.widgets.header_controls import ChoiceMenu
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
@@ -669,7 +669,7 @@ def fetch_streams(monkeypatch: pytest.MonkeyPatch) -> None:
             raise RuntimeError("network disabled in tests")
 
     monkeypatch.setattr(content_viewmodel_module, "FetchJob", _StreamsFetchJob)
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 def _register(qtbot: QtBot, win: VodDownloader, number: int) -> tuple[int, str]:

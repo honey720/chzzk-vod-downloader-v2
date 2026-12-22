@@ -16,8 +16,8 @@ from PySide6.QtTest import QTest
 
 import app.theme as theme
 from app.viewmodels import card_display
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from app.widgets.select_bar import SelectCheck
 from tests.app.gui.test_section_editor import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _destroy_windows,

@@ -31,10 +31,10 @@ import CVDv2 as main_module
 from app.download.logger import DownloadLogger
 from app.section_input.basis import SectionBasis
 from app.viewmodels import card_text
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import fill_file_name
-from app.views import mainWindow as mw_mod
-from app.views.mainWindow import VodDownloader
+from app.views import main_window as mw_mod
+from app.views.main_window import VodDownloader
 from app.views.section_dialog import SectionEditDialog
 from app.widgets.eliding_label import ElidingLabel
 from core.media.representations import StreamEntry
@@ -80,7 +80,7 @@ def _no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
 
 
@@ -2365,7 +2365,7 @@ def test_escape_cancels_the_window(qtbot, tmp_path, basis) -> None:
 @pytest.fixture
 def opened(monkeypatch) -> list[tuple[str, str] | str]:
     """폴더 열기가 OS에 넘기는 것을 적어 둔다 — 탐색기 · 파일 관리자를 실제로 띄우지 않는다."""
-    import app.widgets.widget as widget_module
+    import app.widgets.card as widget_module
 
     calls: list = []
 

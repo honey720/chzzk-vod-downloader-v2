@@ -14,9 +14,9 @@ from PySide6.QtWidgets import QApplication
 import app.theme as theme
 import CVDv2 as main_module
 from app.download.logger import DownloadLogger
-from app.viewmodels.data import ContentItem
-from app.views import mainWindow as mw_mod
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views import main_window as mw_mod
+from app.views.main_window import VodDownloader
 from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
@@ -51,7 +51,7 @@ def _environment(qapp, monkeypatch) -> Iterator[None]:
     def no_network() -> Never:
         raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", no_network)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", no_network)
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(mw_mod.QMessageBox, "warning", lambda *a, **k: None)
     monkeypatch.setattr(mw_mod.QMessageBox, "information", lambda *a, **k: None)

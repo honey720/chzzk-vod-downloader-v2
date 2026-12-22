@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 import app.theme as theme
 from app.viewmodels.save_location import SaveLocations, folder_name
-from app.widgets.widget import abbreviate_path, path_display_parts
+from app.widgets.card import abbreviate_path, path_display_parts
 from app.widgets.icons import STROKE, action_pixmap
 from app.widgets.tip_bubble import hide_tip, show_tip
 

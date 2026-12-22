@@ -1,6 +1,6 @@
 """`ContentListView`(#226) 단위 테스트 — QScrollArea+QVBoxLayout 직접 삽입.
 
-`app/viewmodels/model.py`+`app/widgets/view.py`를 직접 겨냥한 전용 테스트가 지금까지
+`app/viewmodels/content_list_model.py`+`app/widgets/card_list.py`를 직접 겨냥한 전용 테스트가 지금까지
 없었다(기존엔 `ContentManager`를 통해서만 간접 검증됐다). `setIndexWidget()`을
 버리면서 새로 생긴 계약(삽입 위치, 삭제 시 생명주기, 오버레이 상태 전이)을
 여기서 고정한다.
@@ -11,10 +11,10 @@ from collections.abc import Iterator
 import pytest
 from PySide6.QtCore import Qt
 
-from app.viewmodels.data import ContentItem
-from app.viewmodels.model import ContentListModel
+from app.viewmodels.content_item import ContentItem
+from app.viewmodels.content_list_model import ContentListModel
 from app.viewmodels.name_template import fill_file_name
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import shown
 from typing import Never
@@ -30,7 +30,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 def _make_item(title="제목", download_path=".") -> ContentItem:
@@ -234,7 +234,7 @@ class TestStateActionSignalsAreWired:
     """카드 상태별 조작(#245 — ⏸ 일시정지·↻ 재시도)이 실배선으로 뷰까지
     올라오는지. 핸들러 직접 호출이 아니라 실제 버튼 클릭 → 위젯 시그널 →
     뷰 릴레이(아이템 부착)의 전체 체인을 탄다 — deleteRequest와 같은 패턴.
-    mainWindow 쪽 처리(onCardPause/onCardRetry)는 전역 다운로드 상태에
+    main_window 쪽 처리(onCardPause/onCardRetry)는 전역 다운로드 상태에
     묶여 있어 여기서는 뷰 경계까지를 고정한다.
     """
 
@@ -280,7 +280,7 @@ class TestCardNumberingFollowsPosition:
 
     **대기 방식 — 왜 `processEvents()` 한 번으로 안 끝내는가.** 재번호매김은
     `QTimer.singleShot(0, ...)`으로 다음 이벤트 루프 턴에 돈다(일괄 삭제를
-    한 번으로 누르는 배치 장치, `app/widgets/view.py::_scheduleRenumber` 참고).
+    한 번으로 누르는 배치 장치, `app/widgets/card_list.py::_scheduleRenumber` 참고).
     `processEvents()` 한 번으로 그 0ms 타이머가 항상 잡히는지는 이 프로세스
     안에서 2000회 스트레스로는 한 번도 놓치지 않았지만 — 그건 이 머신의
     이벤트 디스패처가 그렇다는 증거일 뿐, 다른 OS·부하가 걸린 CI 러너에서도
@@ -402,7 +402,7 @@ class TestCardNumberingFollowsPosition:
 
     def test_insertion_only_touches_the_new_widgets_setData(self, view, qapp, monkeypatch) -> None:
         """기존 카드가 삽입 때문에 다시 그려지면 안 된다 — 새 카드 자기 몫만."""
-        from app.widgets.widget import ContentItemWidget
+        from app.widgets.card import ContentItemWidget
 
         v, model = view
         for i in range(20):

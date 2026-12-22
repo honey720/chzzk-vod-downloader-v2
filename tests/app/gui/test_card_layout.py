@@ -32,8 +32,8 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import map_to, resize_to, shown, text_need
 from typing import Never
@@ -43,7 +43,7 @@ from tests.app.gui.window_resize import resize_synced
 #: 발견된 조건).
 WIDTHS = (560, 900, 1600)
 
-#: 각 줄 QHBoxLayout의 setSpacing 고정값(app/widgets/contentItemWidget.py — cardRowSpacing).
+#: 각 줄 QHBoxLayout의 setSpacing 고정값(app/widgets/card_parts.py — cardRowSpacing).
 FIXED_SPACING = 4
 
 #: 기본 위치와 다른 긴 저장 위치 — 3줄에 저장 위치가 보이는 카드를 만든다.
@@ -70,11 +70,11 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     # 테스트 아이템의 기본 경로를 전역 설정 경로로 등록한다(#245) — 실제
-    # 앱은 시작 시 mainWindow가 밀어 넣는 값이라, 안 넣으면 모든 카드가
+    # 앱은 시작 시 main_window가 밀어 넣는 값이라, 안 넣으면 모든 카드가
     # "전역과 다른 경로"로 판정돼 3줄에 저장 위치가 뜬다.
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
 
 
 def _make_item(reps=("1080", "720", "144"), path="C:/dl") -> ContentItem:
@@ -650,13 +650,13 @@ class TestPathVisibilityRule:
 
 class TestPathAbbreviationAndTooltip:
     """카드의 저장 위치 글은 마지막 폴더 이름, 전문은 툴팁(#550). 축약 규칙
-    (`abbreviate_path`)은 헤더바 · 편집 창이 쓴다 — app/widgets/widget.py 참고."""
+    (`abbreviate_path`)은 헤더바 · 편집 창이 쓴다 — app/widgets/card.py 참고."""
 
     HOME = "C:/Users/me"
 
     @staticmethod
     def _abbr(path, home) -> str:
-        from app.widgets.widget import abbreviate_path
+        from app.widgets.card import abbreviate_path
 
         return abbreviate_path(path, home=home)
 
@@ -717,7 +717,7 @@ class TestPathAbbreviationAndTooltip:
         ],
     )
     def test_display_parts(self, path, expected) -> None:
-        from app.widgets.widget import path_display_parts
+        from app.widgets.card import path_display_parts
 
         assert path_display_parts(path, home="C:/Users/me") == expected
 

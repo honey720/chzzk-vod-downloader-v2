@@ -16,10 +16,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QStyle
 
 import app.views.card_edit_dialog as dialog_mod
-import app.widgets.view as view_module
-from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
+import app.widgets.card_list as view_module
+from app.viewmodels.content_item import SECTION_CHECK_UNVERIFIED, ContentItem
 from app.views.card_edit_dialog import CardEditDialog
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.header_controls import ChoiceMenu
 from core.models.download_state import DownloadState
@@ -172,7 +172,7 @@ class TestOpening:
 
         상태 다섯 -> 대기만 편집 창(완료 카드의 폴더 열기 경고는 기록만 한다)
         """
-        monkeypatch.setattr("app.widgets.widget.QMessageBox.warning", lambda *args: None)
+        monkeypatch.setattr("app.widgets.card.QMessageBox.warning", lambda *args: None)
         item = _make_item(str(tmp_path))
         item.downloadState = state
         win = _window(tmp_path, item)
@@ -550,7 +550,7 @@ class TestResolution:
                 assert gate.wait(5), "크기 조회 대역의 문이 열리지 않았다"
                 return _Response()
 
-        monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _GatedSession())
+        monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _GatedSession())
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
@@ -1136,7 +1136,7 @@ class TestSectionButtonPlace:
         """
         from fractions import Fraction
 
-        from app.viewmodels.data import SECTION_CHECK_PENDING
+        from app.viewmodels.content_item import SECTION_CHECK_PENDING
 
         item = _with_sections(_make_item(str(tmp_path)), 2)
         item.section_refit_fps = Fraction(30)

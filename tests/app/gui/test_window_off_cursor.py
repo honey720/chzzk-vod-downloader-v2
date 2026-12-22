@@ -12,10 +12,10 @@ from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
-from app.viewmodels.data import ContentItem
-from app.viewmodels.model import ContentListModel
-from app.widgets import view as view_module
-from app.widgets.view import ContentListView
+from app.viewmodels.content_item import ContentItem
+from app.viewmodels.content_list_model import ContentListModel
+from app.widgets import card_list as view_module
+from app.widgets.card_list import ContentListView
 from tests.app.gui import window_off_cursor
 from tests.app.gui.card_helpers import enter
 from tests.app.gui.window_off_cursor import (

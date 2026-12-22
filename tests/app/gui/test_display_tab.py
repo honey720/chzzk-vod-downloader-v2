@@ -19,10 +19,10 @@ import app.system.motion_preference as motion_preference
 import app.theme as theme
 import CVDv2 as main_module
 from app.viewmodels import card_display
-from app.viewmodels.data import ContentItem
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.settings_db import read_settings, write_rows
@@ -66,7 +66,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 @pytest.fixture

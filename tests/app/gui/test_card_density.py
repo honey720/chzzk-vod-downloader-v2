@@ -1,7 +1,7 @@
 """카드 목록 밀도 회귀 게이트 (#239 실측 근거, #244 카드 압축의 완료 조건).
 
 오너가 확정한 수치 목표: 창 높이 1000px에서 카드 ≥6개, 750px에서 ≥4개가
-보여야 한다. 실제 `app.views.mainWindow.VodDownloader`(헤더·목록·하단
+보여야 한다. 실제 `app.views.main_window.VodDownloader`(헤더·목록·하단
 바를 갖춘 실제 창)를 생성해 실제 리사이즈·실제 레이아웃 결과로 잰다 —
 카드 sizeHint()나 QSS 상수로 계산한 값이 아니라, 목록 뷰포트에 실제로
 들어간 위젯 지오메트리를 직접 본다.
@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QApplication
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.views.mainWindow import VodDownloader
-from app.viewmodels.data import ContentItem
+from app.views.main_window import VodDownloader
+from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from typing import Never
 
@@ -50,7 +50,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 def _make_item(i: int) -> ContentItem:

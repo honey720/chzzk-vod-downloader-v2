@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 import app.theme as theme
 from app.section_input.basis import SECTION_CONTENT_TYPES
 from app.viewmodels import card_text
-from app.viewmodels.data import SECTION_CHECK_UNVERIFIED, ContentItem
+from app.viewmodels.content_item import SECTION_CHECK_UNVERIFIED, ContentItem
 from app.viewmodels.name_template import ensure_file_name, usable_file_name
 from app.viewmodels.section_edit import SectionEditViewModel, keep_section_head
 from app.views.section_dialog import SectionEditDialog
@@ -49,7 +49,7 @@ from app.widgets.dialog_rules import clear_focus_on_blank, press_for_enter
 from app.widgets.focus_ring import mark_key_focus, opened_by_keyboard, watch_dialog_buttons
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
-from app.widgets.widget import path_display_parts
+from app.widgets.card import path_display_parts
 from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)

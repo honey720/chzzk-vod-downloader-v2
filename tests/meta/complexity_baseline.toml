@@ -17,10 +17,10 @@ PLR0912 = ["EngineClient._deliver_to", "EngineClient._transport_ended"]
 C901 = ["slot_texts"]
 PLR0912 = ["slot_texts"]
 
-["app/views/dialog.py"]
+["app/views/settings_dialog.py"]
 C901 = ["SettingDialog.setupUi"]
 
-["app/widgets/widget.py"]
+["app/widgets/card.py"]
 C901 = ["ContentItemWidget._applyProgress"]
 
 ["core/engine/base.py"]

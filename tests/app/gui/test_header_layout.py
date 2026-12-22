@@ -22,8 +22,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.window_resize import resize_synced
 

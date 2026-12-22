@@ -1,6 +1,6 @@
 """엔진 프로세스를 띄우지 못한 첫 제출 — 그 카드는 실패하고 다음 카드가 이어서 받는다 (#825).
 
-mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 세운다. 뷰모델은
+main_window와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 세운다. 뷰모델은
 제품의 엔진 대리(``EngineClient``)를 쓰고, 전송 공장은 첫 호출에서 ``Popen``처럼 ``OSError``를 낸
 뒤 둘째 호출부터 같은 프로세스 전송을 만든다. 호스트 아래의 ``DownloadService``만 대역이다.
 """
@@ -15,9 +15,9 @@ from app.download.child_transport import ENGINE_PROCESS_ENV, ChildProcessTranspo
 from app.download.engine_client import EngineClient, EngineTransport, InProcessTransport
 from app.viewmodels import download_viewmodel
 from app.viewmodels.content_viewmodel import ContentViewModel
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from tests.app.gui.test_section_card import WindowHarness
 
@@ -35,7 +35,7 @@ def _no_widget_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 class _Handle:

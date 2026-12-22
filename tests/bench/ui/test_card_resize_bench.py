@@ -33,11 +33,11 @@ from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QStyleFactory, Q
 import CVDv2 as main_module
 import app.theme as theme
 import app.widgets.eliding_label as eliding_module
-import app.widgets.view as view_module
+import app.widgets.card_list as view_module
 from app.system import window_resize
-from app.views.mainWindow import VodDownloader
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.views.main_window import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
@@ -104,7 +104,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *a: object, **k: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 @pytest.fixture(autouse=True)

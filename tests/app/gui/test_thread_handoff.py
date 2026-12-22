@@ -21,8 +21,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 import app.system.free_space as free_space_module
 import app.viewmodels.section_edit as sev
 from app.system.free_space import FreeSpaceProbe
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 
@@ -83,8 +83,8 @@ class _Response:
 @pytest.fixture
 def parked(monkeypatch) -> _Parked:
     fake = _Parked()
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: fake)
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: fake)
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
     return fake
 
 

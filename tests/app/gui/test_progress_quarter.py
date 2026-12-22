@@ -7,7 +7,7 @@
 import pytest
 
 import app.viewmodels.content_viewmodel as content_viewmodel
-import app.widgets.widget as widget_module
+import app.widgets.card as widget_module
 from app.viewmodels import card_display, card_text
 from app.viewmodels.download_viewmodel import _file_progress_args, _segment_progress_args
 from app.viewmodels.staged_progress import StagedProgress

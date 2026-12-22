@@ -19,9 +19,9 @@ import app.theme as theme
 import CVDv2 as main_module
 from app.download.logger import DownloadLogger
 from app.section_input.basis import SectionBasis
-from app.viewmodels.data import ContentItem
-from app.views import mainWindow as mw_mod
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views import main_window as mw_mod
+from app.views.main_window import VodDownloader
 from app.views.section_dialog import SectionEditDialog
 from core.media.representations import StreamEntry
 from core.engine.base import PostprocessError
@@ -56,7 +56,7 @@ def _environment(qapp, monkeypatch) -> Iterator[None]:
     def no_network() -> Never:
         raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", no_network)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", no_network)
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(
         section_basis,

@@ -16,10 +16,10 @@ from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel
 
-import app.widgets.widget as widget_module
+import app.widgets.card as widget_module
 from app.system.thread_handoff import MainCall
-from app.viewmodels.data import ContentItem
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.widgets.card import ContentItemWidget
 
 THUMB = "https://img.invalid/thumb.jpg"  # 썸네일 주소
 AVATAR = "https://img.invalid/channel.png"  # 채널 이미지 주소
@@ -137,7 +137,7 @@ def _error_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [
         r
         for r in caplog.records
-        if r.name == "app.widgets.widget"
+        if r.name == "app.widgets.card"
         and r.levelno == logging.ERROR
         and r.getMessage().startswith("Error loading image from")
     ]

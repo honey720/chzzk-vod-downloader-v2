@@ -1,12 +1,12 @@
 """다운로드 실패의 카드 표시·배치 계속 검증 (#134) — 실배선 통과.
 
 핸들러 직접 호출 테스트는 시그널 연결·객체 수명을 검증하지 못한 전례가
-있다 (#125). 여기서는 mainWindow와 동일한 배선을 최소 하네스로 재현해, 엔진
+있다 (#125). 여기서는 main_window와 동일한 배선을 최소 하네스로 재현해, 엔진
 실패 콜백 → DownloadViewModel(다운로드 이벤트를 content에 직결, #170) →
 ContentManager.fail → 뷰/위젯 갱신 → 배치 계속까지를 실제 시그널 체인으로
 지나간다. 다운로드 실행은 페이크 서비스로 대체한다 (실네트워크 없음).
 
-배선 경유는 제품과 같아야 한다 (#259 B0): 구 하네스는 #170 이전 mainWindow
+배선 경유는 제품과 같아야 한다 (#259 B0): 구 하네스는 #170 이전 main_window
 처럼 failed/finished Signal을 손으로 ContentManager에 이었는데, 제품은 그
 연결을 DownloadViewModel이 맡는다. 하네스가 viewmodel을 건너뛰면 그 층의
 회귀는 여기서 안 잡힌다.
@@ -20,10 +20,10 @@ from PySide6.QtCore import QObject
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.content_viewmodel import ContentViewModel
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.engine.base import PostprocessError
 from core.models.download_state import DownloadState
 from core.services.download_service import DownloadHandle, DownloadService
@@ -62,7 +62,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 class FakeHandle:
@@ -123,10 +123,10 @@ def quiet_download_logger(monkeypatch) -> None:
 
 
 class WindowHarness(QObject):
-    """mainWindow의 다운로드 배선만 재현한 최소 하네스.
+    """main_window의 다운로드 배선만 재현한 최소 하네스.
 
     다운로드 이벤트(진행·완료·실패)의 content 연결은 제품처럼 DownloadViewModel이
-    맡는다(#170). 하네스는 mainWindow.startDownload(카드 상태 갱신 → 시작)와
+    맡는다(#170). 하네스는 main_window.startDownload(카드 상태 갱신 → 시작)와
     downloadRequested 연결만 재현하며, 바운드 메서드로 연결한다 (순수 콜러블
     연결의 수명 함정 — CLAUDE 규칙).
     """
@@ -139,7 +139,7 @@ class WindowHarness(QObject):
         manager.downloadRequested.connect(self.startDownload)
 
     def startDownload(self, item: ContentItem) -> None:
-        # mainWindow.startDownload와 동일: 카드 상태 갱신 → 다운로드 시작
+        # main_window.startDownload와 동일: 카드 상태 갱신 → 다운로드 시작
         self.started.append(item)
         self.manager.start(item)
         self.viewmodel.start(item)

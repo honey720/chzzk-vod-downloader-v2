@@ -16,7 +16,7 @@ DB가 아니거나 손상된 파일은 `cvdv2.db.broken`으로 비켜 두고 새
 
 연결은 부를 때마다 열고 닫는다 — 쿠키는 다운로드 워커 스레드에서도 읽으므로(`load_cookies`)
 연결을 스레드 사이에 나누지 않는다. 쓰기는 메인 스레드뿐이다(설정 창 · 메인 창).
-이 모듈은 Qt를 모른다 — 창 기하의 `QRect` 변환은 호출부(app/views/mainWindow.py)가 한다.
+이 모듈은 Qt를 모른다 — 창 기하의 `QRect` 변환은 호출부(app/views/main_window.py)가 한다.
 """
 
 import contextlib
@@ -296,7 +296,7 @@ def _one_of(choices: tuple[str, ...]) -> Callable[[object], str]:
     return normalize
 
 
-#: 쿠키 이름 — 설정 창(app/views/dialog.py)이 이 두 값을 쓰고 `load_cookies`가 이 둘을 조립한다.
+#: 쿠키 이름 — 설정 창(app/views/settings_dialog.py)이 이 두 값을 쓰고 `load_cookies`가 이 둘을 조립한다.
 COOKIE_NAMES = ("NID_AUT", "NID_SES")
 
 
@@ -329,7 +329,7 @@ def parse_saved_window(saved: object) -> tuple[tuple[int, int, int, int], bool] 
     원하는 형태가 아니면 `None`(= 기록 없음, 첫 실행)이다. 통과 조건:
     dict · x/y/width/height가 bool 아닌 정수(또는 정수값 float) · 유한(NaN·무한 아님) ·
     32비트 int 범위 안 · width/height 양수 · maximized는 없거나 bool.
-    순수 파이썬 값만 돌려준다 — `QRect` 변환은 호출부(app/views/mainWindow.py)가 한다(#257).
+    순수 파이썬 값만 돌려준다 — `QRect` 변환은 호출부(app/views/main_window.py)가 한다(#257).
     """
     if not isinstance(saved, dict):
         return None
@@ -444,7 +444,7 @@ def _name_template(value: object) -> str:
 #: 설정 키 표 — 새 키는 여기 한 줄로 끝난다. DB 버전은 키가 아니라 `PRAGMA user_version`이다.
 SCHEMA: tuple[Setting, ...] = (
     Setting("cookies", {name: "" for name in COOKIE_NAMES}, _cookies),
-    # 다운로드 완료 후 동작 — 설정 창(app/views/dialog.py)의 세 항목
+    # 다운로드 완료 후 동작 — 설정 창(app/views/settings_dialog.py)의 세 항목
     Setting("afterDownload", "none", _one_of(("none", "sleep", "shutdown"))),
     # 다운로드 끝 OS 알림 — 거짓이면 작업 표시줄 깜빡임 · 트레이 알림을 띄우지 않는다(#649)
     Setting("finishNotice", True, _boolean),
@@ -469,7 +469,7 @@ SCHEMA: tuple[Setting, ...] = (
     # 목록 정렬 — SORT_ORDERS 중 하나(#495). 보이는 순서이자 다운로드 차례다
     Setting("sortOrder", "added:asc", _one_of(SORT_ORDERS)),
     # 마지막 창 크기·위치·최대화 상태 (#253). 빈 값 = 기록 없음(첫 실행) → 초기 크기 규칙
-    # (app/views/mainWindow.py). 채워지면 {"x","y","width","height","maximized"}.
+    # (app/views/main_window.py). 채워지면 {"x","y","width","height","maximized"}.
     Setting("window", {}, _window),
     # 카드 화면(#554 — 설계 §12.1). 설정 창 화면 탭이 고른다(#645) — 애니메이션은 일반 탭(#649).
     # 키 이름은 app/viewmodels/card_display.py 한 곳에서 쓴다

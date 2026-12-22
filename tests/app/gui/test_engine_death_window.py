@@ -21,12 +21,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import app.download.engine_client as client_module
-import app.views.mainWindow as mw_mod
+import app.views.main_window as mw_mod
 from app.download.engine_client import EngineClient, EngineTransport, InProcessTransport
 from app.viewmodels import download_viewmodel
 from app.viewmodels.card_text import slot_texts
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
 from core.models.download_state import DownloadState
 from core.models.engine_wire import EndedNotice, HeartbeatNotice, StopCommand, decode, encode
 from tests.app.gui import test_footer_bar as footer

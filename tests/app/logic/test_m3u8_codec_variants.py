@@ -12,7 +12,7 @@ import app.download.resolvers as resolvers
 import app.network as network
 import app.section_input.basis as section_basis
 from app.network import NetworkManager
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.models.content import Content, ContentType, StreamKey, VideoInfo
 from tests.mocks.mock_http import MockResponse
 

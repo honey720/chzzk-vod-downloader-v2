@@ -9,7 +9,7 @@ from fractions import Fraction
 import pytest
 
 from app.viewmodels import card_text
-from app.viewmodels.data import SECTION_CHECK_PENDING, SECTION_CHECK_UNVERIFIED, ContentItem
+from app.viewmodels.content_item import SECTION_CHECK_PENDING, SECTION_CHECK_UNVERIFIED, ContentItem
 from app.viewmodels.item_state import ItemState
 from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState

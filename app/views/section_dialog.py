@@ -99,7 +99,7 @@ from app.widgets.scroll_padding import ScrollBarPadding
 from app.widgets.step_scroll import StepScroller
 from app.widgets.tip_bubble import close_floats_if_left, install_tips
 from app.widgets.timecode_edit import TimecodeEdit, TimePointEdit
-from app.widgets import view as _pointer  # widget_under_pointer — 테스트가 그 모듈에서 갈아 끼운다
+from app.widgets import card_list as _pointer  # widget_under_pointer — 테스트가 그 모듈에서 바꾼다
 
 # 칸의 폭을 재는 본보기 글자 — 칸에 깔리는 글자 그대로다
 _CLOCK_SAMPLE = "00:00:00"

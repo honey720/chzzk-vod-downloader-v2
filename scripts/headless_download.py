@@ -51,7 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.system import settings  # noqa: E402
 import app.section_input.basis as section_basis  # noqa: E402
 from app.system.log_setup import setup_logging  # noqa: E402
-from app.viewmodels.data import ContentItem  # noqa: E402
+from app.viewmodels.content_item import ContentItem  # noqa: E402
 from app.network import NetworkManager  # noqa: E402
 from fractions import Fraction  # noqa: E402
 

@@ -28,12 +28,12 @@ from app.download.logger import DownloadLogger
 from app.network import NetworkManager
 from app.viewmodels import card_text
 from app.viewmodels.card_order import CardOrder
-from app.viewmodels.data import ContentItem
-from app.viewmodels.model import ContentListModel
+from app.viewmodels.content_item import ContentItem
+from app.viewmodels.content_list_model import ContentListModel
 from app.views.card_edit_dialog import CardEditDialog
-from app.views.mainWindow import VodDownloader
-from app.widgets.view import ContentListView
-from app.widgets.widget import STILL_STEP_MS, STOP_MOTION_MS, TICK_MOTION_MS, ContentItemWidget
+from app.views.main_window import VodDownloader
+from app.widgets.card_list import ContentListView
+from app.widgets.card import STILL_STEP_MS, STOP_MOTION_MS, TICK_MOTION_MS, ContentItemWidget
 from core.engine.base import PROGRESS_SECONDS
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
@@ -85,8 +85,8 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", DEFAULT_DIR)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", DEFAULT_DIR)
 
 
 @pytest.fixture(autouse=True)
@@ -1290,7 +1290,7 @@ class TestBarTickMotion:
         """
         _display(animations=False)
         clock = [0.0]
-        monkeypatch.setattr("app.widgets.widget._now_ms", lambda: clock[0])
+        monkeypatch.setattr("app.widgets.card._now_ms", lambda: clock[0])
         item = _item(DownloadState.RUNNING)
         item.download_progress = 40
         card = _card(item)
@@ -1691,7 +1691,7 @@ class TestChannelDefaultImage:
             def start(self) -> None:
                 self._run()
 
-        monkeypatch.setattr("app.widgets.widget.threading", type("T", (), {"Thread": _Inline}))
+        monkeypatch.setattr("app.widgets.card.threading", type("T", (), {"Thread": _Inline}))
         item = _item()
         item.channel_image_url = "https://images.invalid/channel.png"
         card = _card(item)

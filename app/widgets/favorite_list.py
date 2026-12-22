@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 import app.theme as theme
 from app.widgets.eliding_label import ElidingLabel, PathLabel
-from app.widgets.widget import path_display_parts
+from app.widgets.card import path_display_parts
 
 NO_SELECTION = -1  # 고른 줄이 없다(목록이 비었을 때)
 MIN_CHARS = 24  # 목록 최소폭(평균 글자 폭 단위) — 짧은 별칭 하나와 접은 경로 끝이 함께 보이는 폭
