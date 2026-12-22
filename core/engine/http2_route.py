@@ -1,0 +1,155 @@
+"""다운로드 한 번의 세그먼트 요청을 HTTP/2 풀로 보내고, 안 되면 HTTP/1.1로 넘긴다 (#867).
+
+엔진(``core/engine/base.py``)이 작업자를 돌리는 동안만 ``segment_route()``를 연다. 작업자는
+``transport.watching(route)`` 안에서 돌아 ``get_thread_session()``이 이 전송을 돌려준다. 준비 단계의
+요청(크기 조회 · 플레이리스트 · 초기화 세그먼트)은 작업자 밖이라 지금처럼 스레드별 전송으로 간다.
+
+기본은 꺼짐이다. 환경 변수 ``CVDV2_HTTP2=1``로 켠다. 꺼져 있으면 풀을 만들지 않는다.
+
+남은 요청을 스레드별 전송(HTTP/1.1)으로 넘기는 때:
+
+- 서버가 HTTP/2를 하지 않는다 — 풀이 판정한다
+- 바이트를 받던 연결이 ``MAX_ANSWERED_STALLS``번 멎어 연결을 바꿨다
+- 풀이 내부 예외로 끝났다
+
+넘긴 뒤에는 그 다운로드가 끝날 때까지 돌아가지 않는다. 다음 다운로드는 다시 HTTP/2로 시작한다. 끊긴
+요청은 엔진의 멎음 재요청 경로를 타므로 다운로드가 실패하지 않고, 받아 둔 조각도 그대로 쓴다.
+"""
+
+import logging
+import os
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from typing import Protocol
+
+from core.engine.multiplex import (
+    STALL_SECONDS,
+    VERDICT_H1,
+    CurlMultiplexPool,
+    http2_supported,
+)
+from core.engine.transport import (
+    CANCEL_BROKEN,
+    REQUESTS_TRANSPORT,
+    TRANSPORT_ENV,
+    TransferCancelled,
+    TransportResponse,
+    own_transport,
+)
+from core.models.download_state import DownloadState
+
+logger = logging.getLogger(__name__)
+
+HTTP2_ENV = (
+    "CVDV2_HTTP2"  # 이 환경 변수가 "1"이면 세그먼트를 HTTP/2로 받는다 — 실행을 시작할 때 읽는다
+)
+
+# 받던 연결이 이 횟수만큼 멎으면 HTTP/1.1로 넘긴다. 한두 번은 회선이 잠깐 끊긴 것일 수 있다. 멎음 한
+# 번이 10초(multiplex.STALL_SECONDS)라 세 번이면 30초를 잃는다 — 더 기다리지 않는다. 바이트를 한 번도
+# 못 받은 연결은 세지 않는다 — 회선이 끊긴 것이고, HTTP/1.1로 바꿔도 같으므로 엔진의 회선 끊김
+# 판정에 맡긴다
+MAX_ANSWERED_STALLS = 3
+
+
+class _HasState(Protocol):
+    @property
+    def state(self) -> DownloadState: ...
+
+
+class SegmentRoute:
+    """풀을 먼저 쓰고, 풀을 쓸 수 없게 되면 부른 스레드의 전송으로 보내는 ``Transport``."""
+
+    def __init__(self, pool: CurlMultiplexPool) -> None:
+        self._pool = pool
+
+    def switch_reason(self) -> str | None:
+        """남은 요청을 HTTP/1.1로 보내는 까닭. HTTP/2로 받고 있으면 None."""
+        if self._pool.broken:
+            return "pool failed"
+        if self._pool.answered_stalls >= MAX_ANSWERED_STALLS:
+            return f"connection stalled {self._pool.answered_stalls} times"
+        if self._pool.verdict == VERDICT_H1:
+            return "server answered HTTP/1.1"
+        return None
+
+    def get(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        stream: bool = False,
+        timeout: float | None = None,
+    ) -> TransportResponse:
+        """GET을 보낸다 — ``Transport.get``과 같다.
+
+        응답을 돌려주기 전에 풀이 예외로 끝나면 그 요청을 곧바로 스레드별 전송으로 다시 보낸다.
+        """
+        if self.switch_reason() is None:
+            try:
+                return self._pool.get(url, headers=headers, stream=stream, timeout=timeout)
+            except TransferCancelled as exc:
+                if exc.reason != CANCEL_BROKEN:
+                    raise
+        return own_transport().get(url, headers=headers, stream=stream, timeout=timeout)
+
+    def head(self, url: str, *, timeout: float | None = None) -> TransportResponse:
+        """HEAD를 보낸다 — 세그먼트 요청이 아니므로 스레드별 전송으로 보낸다."""
+        return own_transport().head(url, timeout=timeout)
+
+    def close(self) -> None:
+        """풀을 닫는다. 작업자가 모두 끝난 뒤에 부른다."""
+        self._pool.close()
+
+    def summary(self) -> str:
+        """다운로드 끝 요약 한 줄 — 주소는 넣지 않는다."""
+        return (
+            f"HTTP/2 - Protocol: {self._pool.protocol or 'unknown'}"
+            f" - Reconnects: {self._pool.replacements}"
+            f" - Longest stall: {self._pool.longest_stall:.2f}s"
+            f" - Switched to HTTP/1.1: {self.switch_reason() or 'no'}"
+        )
+
+
+def http2_enabled() -> bool:
+    """HTTP/2로 받도록 켰는지. requests 전송을 고르면 켜도 쓰지 않는다 — HTTP/2를 하지 못한다."""
+    if os.environ.get(TRANSPORT_ENV, "").strip().lower() == REQUESTS_TRANSPORT:
+        return False
+    return os.environ.get(HTTP2_ENV, "").strip() == "1"
+
+
+def _open(model: _HasState) -> SegmentRoute | None:
+    if not http2_enabled():
+        return None
+    if not http2_supported():
+        logger.warning("HTTP/2: this pycurl cannot multiplex — per-thread connections")
+        return None
+    try:
+        pool = CurlMultiplexPool(
+            stall_seconds=STALL_SECONDS, on_hold=lambda: model.state == DownloadState.PAUSED
+        )
+    except Exception:
+        # 풀은 선택 기능이다 — 만들지 못해도 다운로드는 지금 전송으로 받는다
+        logger.exception("HTTP/2: pool could not start — per-thread connections")
+        return None
+    return SegmentRoute(pool)
+
+
+@contextmanager
+def segment_route(
+    model: _HasState, log: Callable[[str, str], None]
+) -> Iterator[SegmentRoute | None]:
+    """작업자를 돌리는 동안 쓸 HTTP/2 전송을 연다. 껐거나 쓸 수 없으면 None을 넘긴다.
+
+    작업자가 모두 끝난 뒤에 나가야 한다 — 나가면서 풀을 닫고 다운로드 로그에 요약 한 줄을 남긴다.
+
+    Args:
+        model: 다운로드 상태를 읽을 모델 — 일시정지 동안은 연결 멎음으로 세지 않는다
+        log: 다운로드 로거의 메서드 이름과 글을 받아 남기는 함수
+    """
+    route = _open(model)
+    try:
+        yield route
+    finally:
+        if route is not None:
+            route.close()
+            log("info", route.summary())

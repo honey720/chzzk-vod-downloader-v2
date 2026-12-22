@@ -70,7 +70,7 @@ from dataclasses import dataclass
 
 import requests
 
-from core.engine import transport
+from core.engine import http2_route, transport
 from core.engine.segment_space import SectionUse, SegmentSpace, check_space
 from core.engine.thread_control import (
     EVAL_FILL,
@@ -666,6 +666,7 @@ class BaseDownloader(ABC):
         # 슬롯 → 그 작업자가 지금 받는 항목의 전송 감시 (#396) — 관측 루프가 멎은 요청을 취소하고,
         # 중지하면 실행 루프가 모두 취소한다
         self._watches: dict[int, transport.TransferWatch] = {}
+        self._route: transport.Transport | None = None  # 작업자의 HTTP/2 전송 — 껐으면 None (#814)
         # 이번 실행을 실패로 끝내기로 정했는가 — 락 안에서 한 번만 정하고, 정한 뒤에는 새로
         # 꺼내지도 다시 알리지도 않는다 (#329)
         self._fatal_claimed = False
@@ -809,7 +810,7 @@ class BaseDownloader(ABC):
         실행 루프가 모두 취소한다. 감시를 둔 뒤에 중지를 한 번 더 본다 — 실행 루프가 취소를 돈
         다음에 둔 감시도 중지로 끊기게 한다.
         """
-        with transport.watching() as watch:
+        with transport.watching(self._route) as watch:
             self._watches[part_num] = watch
             try:
                 if self.state == DownloadState.WAITING:
@@ -1564,9 +1565,10 @@ class BaseDownloader(ABC):
             # 진행률 배열이 준비된 뒤에 관측을 시작한다
             monitor.start()
 
-            with ThreadPoolExecutor(
-                max_workers=self.s.max_threads, thread_name_prefix=self.worker_pool_prefix
-            ) as executor:
+            with (
+                http2_route.segment_route(self.model, self._log_if_supported) as self._route,
+                ThreadPoolExecutor(self.s.max_threads, self.worker_pool_prefix) as executor,
+            ):
                 self.s.remaining_ranges = self._initial_queue(items)
                 # 재사용 시 초기화 필수
                 with self.lock:
@@ -1966,10 +1968,9 @@ class BaseDownloader(ABC):
             return  # 중지로 끊긴 요청 — 실패가 아니다
         if requeue.stalled_for is not None:
             # 엔진이 멎은 요청을 끊었다 — 실패 줄("download failed")과 따로 남긴다 (#396)
-            self.logger.warning(
-                f"Part {requeue.part_num} received no data for {requeue.stalled_for:.1f}s "
-                "— cancelled, will retry"
-            )
+            quiet = f"received no data for {requeue.stalled_for:.1f}s"
+            cause = quiet if requeue.stalled_for else "lost the HTTP/2 pool"
+            self.logger.warning(f"Part {requeue.part_num} {cause} — cancelled, will retry")
             return
         if requeue.failure is not None:
             self._announce_failure(requeue.failure, requeue.reason)

@@ -1,0 +1,494 @@
+"""엔진에 연결한 HTTP/2 전송 — 켜고 끄기 · 이어받기 · HTTP/1.1 전환 · 요약 줄 (#867).
+
+``FileDownloader``를 루프백 HTTPS 서버(``tests/support/h2_server.py``)에 붙여 ``run()``으로 받는다. 연결
+멎음 판정(``STALL_SECONDS``)은 테스트마다 줄인다. 준비 단계의 HEAD는 스레드별 전송으로 가므로 서버가
+본 첫 연결은 늘 HTTP/1.1이다.
+"""
+
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+import requests
+
+import core.engine.base as base_module
+import core.engine.http2_route as route_module
+from core.engine.base import NetworkLostError
+from core.engine.http2_route import HTTP2_ENV, SegmentRoute, segment_route
+from core.engine.multiplex import CurlMultiplexPool, MultiplexResponse
+from core.engine.transport import (
+    CANCEL_STALL,
+    TRANSPORT_ENV,
+    CurlResponse,
+    CurlTransport,
+    TransferCancelled,
+    get_thread_session,
+    watching,
+)
+from core.models.download_data import DownloadData
+from core.models.download_state import DownloadState
+from tests.core.engine.test_stall_cancel import FINISH_TIMEOUT, Rig
+from tests.support.h2_server import H2TestServer, pattern_bytes
+from tests.support.scripted_server import isolate_loopback
+from tests.support.tls_segment_server import make_certificate
+
+pytest.importorskip("h2")
+
+SIZE = 4 << 20  # 해상도 144 → 파트 1MB → 4파트
+CONTENT = pattern_bytes(0, SIZE - 1)
+STALL = 0.5  # 줄인 연결 멎음 판정(초)
+STALL_AFTER = 600 * 1024  # 연결이 멎기 전에 보내는 본문(바이트) — 네 파트 모두 받다 만다
+IO_THREAD = "cvdv2-http2-io"  # 풀의 I/O 스레드 이름
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """루프백 서버용 자기 서명 인증서 · 키."""
+    return make_certificate(tmp_path_factory.mktemp("routecert"))
+
+
+@pytest.fixture(autouse=True)
+def _http2_on(monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]) -> None:
+    """HTTP/2를 켜고 루프백 서버 인증서를 믿게 한다. 연결 멎음 판정은 STALL초로 줄인다."""
+    isolate_loopback(monkeypatch)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(certificate[0]))
+    monkeypatch.setenv(HTTP2_ENV, "1")
+    monkeypatch.setattr(route_module, "STALL_SECONDS", STALL)
+
+
+def _serve(certificate: tuple[Path, Path], **options: object) -> H2TestServer:
+    return H2TestServer(*certificate, size=SIZE, **options)  # type: ignore[arg-type]
+
+
+class RouteRig(Rig):
+    """``Rig``에 다운로드 로그의 정보 줄(``info``)을 모으는 자리를 더한 것."""
+
+    def __init__(self, tmp_path: Path, server: H2TestServer) -> None:
+        super().__init__(tmp_path, server, CONTENT)  # type: ignore[arg-type]
+        self.infos: list[str] = []
+        self.logger.info = self.infos.append  # type: ignore[attr-defined]
+
+    def summaries(self) -> list[str]:
+        """다운로드 로그의 HTTP/2 요약 줄."""
+        return [line for line in self.infos if line.startswith("HTTP/2 - ")]
+
+
+def _download(tmp_path: Path, server: H2TestServer) -> RouteRig:
+    """받기를 끝까지 돌리고 산출물이 원본과 같은지 본다."""
+    rig = RouteRig(tmp_path, server)
+    rig.start()
+    rig.finish()
+    assert rig.output.read_bytes() == CONTENT
+    assert rig.failures == []
+    return rig
+
+
+def _io_threads() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == IO_THREAD]
+
+
+# ================================================================ 켜고 끄기
+
+
+@pytest.mark.parametrize(
+    ("http2", "transport"), [(None, None), ("", None), ("0", None), ("1", "requests")]
+)
+def test_no_pool_is_made_unless_switched_on(
+    monkeypatch: pytest.MonkeyPatch, http2: str | None, transport: str | None
+) -> None:
+    """켜지 않았거나 requests 전송을 골랐으면 풀을 만들지 않고 요약 줄도 남기지 않아야 한다.
+
+    CVDV2_HTTP2 없음 · "" · "0", "1"과 CVDV2_HTTP_TRANSPORT=requests
+    -> segment_route가 None을 넘김, CurlMultiplexPool 생성 0번, 로그 0줄
+    """
+    for name, value in ((HTTP2_ENV, http2), (TRANSPORT_ENV, transport)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    made: list[object] = []
+    monkeypatch.setattr(route_module, "CurlMultiplexPool", lambda **options: made.append(options))
+    logged: list[tuple[str, str]] = []
+    model = DownloadData("", "", "", 144, "video").model
+
+    with segment_route(model, lambda name, text: logged.append((name, text))) as route:
+        assert route is None
+
+    assert made == []
+    assert logged == []
+
+
+def test_a_download_switched_off_uses_only_thread_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """켜지 않으면 HTTP/2를 하는 서버에서도 HTTP/1.1 연결로만 받아야 한다.
+
+    CVDV2_HTTP2 없음, ALPN h2 · http/1.1 서버
+    -> 서버가 본 연결이 모두 http/1.1, 요약 줄 0
+    """
+    monkeypatch.delenv(HTTP2_ENV)
+    with _serve(certificate) as server:
+        rig = _download(tmp_path, server)
+        connections = set(server.log.connections)
+
+    assert connections == {"http/1.1"}
+    assert rig.summaries() == []
+
+
+def test_a_download_switched_on_receives_every_part_on_one_http2_connection(
+    tmp_path: Path, certificate: tuple[Path, Path]
+) -> None:
+    """켜면 준비 요청은 HTTP/1.1, 파트는 모두 HTTP/2 연결 하나로 받고 끝에 풀을 닫아야 한다.
+
+    CVDV2_HTTP2=1, 4파트
+    -> 서버가 본 연결 ["http/1.1", "h2"], 요약 줄 1개(h2 · 연결 바꿈 0 · 전환 no), I/O 스레드 0개
+    """
+    with _serve(certificate) as server:
+        rig = _download(tmp_path, server)
+        connections = list(server.log.connections)
+
+    assert connections == ["http/1.1", "h2"]
+    (summary,) = rig.summaries()
+    assert summary.startswith("HTTP/2 - Protocol: h2 - Reconnects: 0 - Longest stall: ")
+    assert summary.endswith(" - Switched to HTTP/1.1: no")
+    assert "127.0.0.1" not in summary
+    assert _io_threads() == []
+
+
+def test_the_route_is_seen_only_inside_the_block_that_watches_it() -> None:
+    """전송을 걸고 지켜보는 블록 안에서만 get_thread_session()이 그 전송을 돌려줘야 한다.
+
+    watching(route) 안 · 안쪽 watching() · 나간 뒤
+    -> route · CurlTransport · CurlTransport
+    """
+    with segment_route(DownloadData("", "", "", 144, "video").model, lambda *_: None) as route:
+        with watching(route):
+            assert get_thread_session() is route
+            with watching():
+                assert isinstance(get_thread_session(), CurlTransport)
+        assert isinstance(get_thread_session(), CurlTransport)
+
+
+# ================================================================ HTTP/1.1로 넘기기
+
+
+def test_a_server_without_http2_is_received_over_thread_connections(
+    tmp_path: Path, certificate: tuple[Path, Path]
+) -> None:
+    """서버가 HTTP/1.1만 하면 스레드별 연결로 끝까지 받고 까닭을 요약 줄에 남겨야 한다.
+
+    CVDV2_HTTP2=1, ALPN http/1.1만 내는 서버
+    -> 산출물 = 원본, 요약 줄의 프로토콜 h1 · 까닭 "server answered HTTP/1.1"
+    """
+    with _serve(certificate, h2=False) as server:
+        rig = _download(tmp_path, server)
+
+    (summary,) = rig.summaries()
+    assert "Protocol: h1 " in summary
+    assert summary.endswith("Switched to HTTP/1.1: server answered HTTP/1.1")
+
+
+def test_one_stalled_connection_is_replaced_and_the_download_stays_on_http2(
+    tmp_path: Path, certificate: tuple[Path, Path]
+) -> None:
+    """연결이 한 번 멎으면 새 HTTP/2 연결로 바꿔 받은 곳부터 이어받아야 한다.
+
+    첫 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5
+    -> 서버가 본 연결 ["http/1.1", "h2", "h2"], 연결 바꿈 1 · 전환 no, 버린 바이트 0, 실패 수 0,
+       가장 긴 멎음 0.5초 이상
+    """
+    with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+        rig = _download(tmp_path, server)
+        connections = list(server.log.connections)
+
+    assert connections == ["http/1.1", "h2", "h2"]
+    (summary,) = rig.summaries()
+    assert "Reconnects: 1 " in summary
+    assert summary.endswith("Switched to HTTP/1.1: no")
+    assert float(summary.split("Longest stall: ")[1].split("s")[0]) >= STALL
+    assert rig.data.discarded_bytes == 0
+    assert rig.data.failed_threads == 0
+    assert rig.stall_warnings()
+
+
+def test_three_stalled_connections_move_the_rest_to_http1_and_the_next_download_starts_on_http2(
+    tmp_path: Path, certificate: tuple[Path, Path]
+) -> None:
+    """받던 연결이 세 번 멎으면 남은 요청을 HTTP/1.1로 받고, 다음 다운로드는 HTTP/2로 시작해야 한다.
+
+    모든 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5
+    -> HTTP/2 연결 3개 뒤로는 http/1.1만, 산출물 = 원본, 실패 0, 버린 바이트 0, 까닭 "connection
+       stalled 3 times". 같은 서버의 다음 다운로드가 HTTP/2 연결을 다시 맺음
+    """
+    with _serve(
+        certificate, stall_after=STALL_AFTER, mute_stalled=True, stall_connections=99
+    ) as server:
+        rig = _download(tmp_path, server)
+        first = list(server.log.connections)
+        again = _download(tmp_path, server)
+        second = server.log.connections[len(first) :]
+
+    assert first[:4] == ["http/1.1", "h2", "h2", "h2"]
+    assert len(first) > 4
+    assert set(first[4:]) == {"http/1.1"}
+    assert rig.summaries()[0].endswith("Switched to HTTP/1.1: connection stalled 3 times")
+    assert rig.data.discarded_bytes == 0
+    assert rig.data.failed_threads == 0
+    assert second[:2] == ["http/1.1", "h2"]
+    assert len(again.summaries()) == 1
+
+
+def _break_when_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """받던 연결이 0.1초 조용하면 I/O 스레드가 예외로 끝나게 한다."""
+
+    def broken(pool: CurlMultiplexPool) -> None:
+        if pool._answered and pool._active and time.monotonic() - pool._heard > 0.1:
+            raise RuntimeError("injected")
+
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", broken)
+
+
+def test_a_pool_that_breaks_mid_download_hands_its_parts_to_http1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """받는 중에 풀이 예외로 끝나면 받다 만 파트를 HTTP/1.1로 이어받아 완료해야 한다.
+
+    HTTP/2 연결이 600KB 뒤 멎고 0.1초 뒤 I/O 스레드가 RuntimeError
+    -> 산출물 = 원본, 실패 0, 버린 바이트 0, "lost the HTTP/2 pool" 경고, 까닭 "pool failed",
+       HTTP/2 연결 1개
+    """
+    _break_when_quiet(monkeypatch)
+    with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+        rig = _download(tmp_path, server)
+        connections = list(server.log.connections)
+
+    assert connections.count("h2") == 1
+    assert any("lost the HTTP/2 pool" in line for line in rig.logger.warnings)
+    assert rig.summaries()[0].endswith("Switched to HTTP/1.1: pool failed")
+    assert rig.data.discarded_bytes == 0
+    assert _io_threads() == []
+
+
+def test_a_request_sent_as_the_pool_breaks_is_answered_over_http1(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """응답 머리를 받기 전에 풀이 예외로 끝나면 그 요청이 곧바로 HTTP/1.1로 다시 가야 한다.
+
+    명령을 꺼내는 자리에서 I/O 스레드가 RuntimeError
+    -> 200, 응답이 CurlResponse(풀 응답 아님), 까닭 "pool failed"
+    """
+
+    def broken(pool: CurlMultiplexPool) -> None:
+        if not pool._commands.empty():
+            raise RuntimeError("injected")
+
+    monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", broken)
+    with _serve(certificate) as server:
+        route = SegmentRoute(CurlMultiplexPool())
+        response = route.get(server.url(), timeout=5)
+        route.close()
+
+    assert response.status_code == 200
+    assert type(response) is CurlResponse
+    assert response.content == CONTENT
+    assert route.switch_reason() == "pool failed"
+
+
+def test_a_pool_that_cannot_start_leaves_the_download_on_thread_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """풀을 만들지 못하면 다운로드가 실패하지 않고 스레드별 연결로 받아야 한다.
+
+    CurlMultiplexPool 생성이 RuntimeError
+    -> 산출물 = 원본, 서버가 본 연결이 모두 http/1.1
+    """
+
+    def refuse(**_options: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(route_module, "CurlMultiplexPool", refuse)
+    with _serve(certificate) as server:
+        _download(tmp_path, server)
+        connections = set(server.log.connections)
+
+    assert connections == {"http/1.1"}
+
+
+def test_a_dead_link_ends_as_network_lost_without_moving_to_http1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """회선이 끊겨 새 연결이 답하지 않으면 전환하지 않고 회선 끊김으로 끝나야 한다.
+
+    HEAD 뒤의 연결은 TCP만 맺고 답하지 않음, STALL_SECONDS=0.3, _STALLED_LOST_SECONDS=2.0
+    -> 실패 1개 NetworkLostError, 연결 바꿈 4번 이상, 전환 no
+    """
+    monkeypatch.setattr(route_module, "STALL_SECONDS", 0.3)
+    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 2.0)
+    with _serve(certificate, dead_after=1) as server:
+        rig = RouteRig(tmp_path, server)
+        rig.start()
+        assert rig.thread is not None
+        rig.thread.join(FINISH_TIMEOUT)
+
+    assert [type(failure) for failure in rig.failures] == [NetworkLostError]
+    (summary,) = rig.summaries()
+    assert int(summary.split("Reconnects: ")[1].split()[0]) >= 4
+    assert summary.endswith("Switched to HTTP/1.1: no")
+
+
+# ================================================================ 다시 판정 · 멎음 시계
+
+
+def _get_until_cut(get: Callable[..., object], url: str) -> requests.RequestException | None:
+    """본문을 끝까지 읽는다 — 끊기면 그 예외를, 다 받으면 None을 돌려준다."""
+    try:
+        response = get(url, stream=True, timeout=10)
+        for _chunk in response.iter_content(8192):  # type: ignore[attr-defined]
+            pass
+    except requests.RequestException as exc:
+        return exc
+    return None
+
+
+def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
+    certificate: tuple[Path, Path],
+) -> None:
+    """바꾼 연결이 HTTP/1.1로 협상되면 판정이 h1로 바뀌고 그 뒤 요청은 스레드별 전송으로 가야 한다.
+
+    첫 연결은 HTTP/2로 600KB 뒤 멎음, 그 뒤 연결은 http/1.1만
+    -> 첫 GET은 TransferCancelled(stall), 둘째 GET은 풀 응답 200, 셋째 GET은 CurlResponse
+    """
+    pool = CurlMultiplexPool(stall_seconds=STALL)
+    try:
+        with _serve(
+            certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_connections=1
+        ) as server:
+            cut = _get_until_cut(pool.get, server.url())
+            second = pool.get(server.url(), timeout=10)
+            third = pool.get(server.url(), timeout=10)
+    finally:
+        pool.close()
+
+    assert isinstance(cut, TransferCancelled)
+    assert cut.reason == CANCEL_STALL
+    assert isinstance(second, MultiplexResponse)
+    assert type(third) is CurlResponse
+    assert second.content == third.content == CONTENT
+
+
+def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
+    certificate: tuple[Path, Path],
+) -> None:
+    """멎은 연결에 새 요청이 계속 붙어도 멎음 판정 시간에 연결을 바꿔야 한다.
+
+    stall_seconds=1.0, 연결이 600KB 뒤 멎음, 그 뒤 0.3초마다 새 GET
+    -> 멎은 뒤 2초 안에 연결 바꿈 1번
+    """
+    pool = CurlMultiplexPool(stall_seconds=1.0)
+    threads: list[threading.Thread] = []
+    try:
+        with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+            deadline = time.monotonic() + 3.0
+            while pool.replacements == 0 and time.monotonic() < deadline:
+                thread = threading.Thread(
+                    target=_get_until_cut, args=(pool.get, server.url()), daemon=True
+                )
+                thread.start()
+                threads.append(thread)
+                time.sleep(0.3)
+            replaced = pool.replacements
+            pool.close()
+            for thread in threads:
+                thread.join(FINISH_TIMEOUT)
+    finally:
+        pool.close()
+
+    assert replaced == 1
+
+
+# ================================================================ 일시정지 · 중지
+
+
+def test_a_paused_download_is_not_counted_as_a_stalled_connection(
+    certificate: tuple[Path, Path],
+) -> None:
+    """다운로드가 일시정지 중이면 멎음 판정 시간이 지나도 연결을 바꾸지 않고, 재개하면 새로 세야 한다.
+
+    /hold(16KB 뒤 멈춘 스트림)를 읽는 중 일시정지 2초, STALL_SECONDS=0.5, 그 뒤 재개
+    -> 일시정지 동안 연결 바꿈 0 · 가장 긴 멎음 0.5초 미만, 재개 뒤 TransferCancelled(stall)
+    """
+    model = DownloadData("", "", "", 144, "video").model
+    model.start()
+    cuts: list[BaseException | None] = []
+    with _serve(certificate) as server, segment_route(model, lambda *_: None) as route:
+        assert route is not None
+        assert model.pause() is True
+        reader = threading.Thread(
+            target=lambda: cuts.append(_get_until_cut(route.get, server.url("/hold"))),
+            daemon=True,
+        )
+        reader.start()
+        time.sleep(2.0)
+        while_paused = route._pool.replacements, route._pool.longest_stall
+        assert model.resume() is True
+        reader.join(FINISH_TIMEOUT)
+
+    assert while_paused[0] == 0
+    assert while_paused[1] < STALL
+    (cut,) = cuts
+    assert isinstance(cut, TransferCancelled)
+    assert cut.reason == CANCEL_STALL
+
+
+def test_a_download_paused_longer_than_the_stall_limit_finishes_on_the_same_connection(
+    tmp_path: Path, certificate: tuple[Path, Path]
+) -> None:
+    """멎음 판정보다 오래 일시정지했다가 재개해도 같은 HTTP/2 연결로 끝까지 받아야 한다.
+
+    본문을 조각마다 0.03초 쉬며 보냄, 받는 중 1.5초 일시정지, STALL_SECONDS=0.5
+    -> 산출물 = 원본, HTTP/2 연결 1개, 멎음 취소 줄 0, 상태 FINISHED
+    """
+    with _serve(certificate, pace=0.03) as server:
+        rig = RouteRig(tmp_path, server)
+        rig.start()
+        rig.wait_for_progress()
+        assert rig.data.model.pause() is True
+        time.sleep(1.5)
+        assert rig.data.model.resume() is True
+        rig.finish()
+        connections = list(server.log.connections)
+
+    assert rig.output.read_bytes() == CONTENT
+    assert connections == ["http/1.1", "h2"]
+    assert rig.stall_warnings() == []
+    assert rig.data.model.state is DownloadState.FINISHED
+
+
+def test_stopping_while_the_connection_is_stalled_returns_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """HTTP/2 연결이 멎어 있을 때 중지하면 곧바로 끝나고 I/O 스레드가 남지 않아야 한다.
+
+    STALL_SECONDS=30, 연결이 600KB 뒤 멎음, 받기 시작 1초 뒤 중지
+    -> 2초 안에 실행 끝남, 실패 0 · 실패 줄 0, 산출물 지움, I/O 스레드 0개
+    """
+    monkeypatch.setattr(route_module, "STALL_SECONDS", 30.0)
+    with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+        rig = RouteRig(tmp_path, server)
+        rig.start()
+        rig.wait_for_progress()
+        time.sleep(1.0)
+        stopped = time.monotonic()
+        rig.data.model.stop()
+        assert rig.thread is not None
+        rig.thread.join(10)
+        took = time.monotonic() - stopped
+
+    assert not rig.thread.is_alive()
+    assert took < 2.0
+    assert rig.failures == []
+    assert rig.logger.errors == []
+    assert not rig.output.exists()
+    assert _io_threads() == []
