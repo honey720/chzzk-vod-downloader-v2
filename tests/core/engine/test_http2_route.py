@@ -17,7 +17,12 @@ import requests
 import core.engine.base as base_module
 import core.engine.http2_route as route_module
 from core.engine.base import NetworkLostError
-from core.engine.http2_route import HTTP2_ENV, SegmentRoute, segment_route
+from core.engine.http2_route import (
+    HTTP2_ENV,
+    MAX_ANSWERED_STALLS,
+    SegmentRoute,
+    segment_route,
+)
 from core.engine.multiplex import (
     VERDICT_H1,
     VERDICT_H2,
@@ -30,6 +35,8 @@ from core.engine.transport import (
     CurlResponse,
     CurlTransport,
     TransferCancelled,
+    TransferWatch,
+    TransportResponse,
     get_thread_session,
     watching,
 )
@@ -458,6 +465,227 @@ def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
         pool.close()
 
     assert replaced == 1
+
+
+# ================================================================ 엔진이 풀보다 먼저 취소한 멎음
+
+
+class _StalledGet:
+    """감시를 건 스레드에서 GET 하나를 읽는다 — 엔진의 관측 루프 대신 테스트가 멎음 취소를 건다."""
+
+    def __init__(self, pool: CurlMultiplexPool, url: str) -> None:
+        self._pool = pool
+        self._url = url
+        self._watching = threading.Event()
+        self._watch: TransferWatch | None = None
+        self.cut: requests.RequestException | None = None
+        self.stalls_when_cut = -1  # 취소가 작업자에게 올라온 순간 풀이 센 멎음 수
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        with watching() as self._watch:
+            self._watching.set()
+            self.cut = _get_until_cut(self._pool.get, self._url)
+            self.stalls_when_cut = self._pool.answered_stalls
+
+    def cancel_when_stalled(self, limit: float) -> None:
+        """멎은 시간이 limit초가 되면 엔진처럼 취소하고 작업자가 돌아오기를 기다린다."""
+        assert self._watching.wait(FINISH_TIMEOUT)
+        assert self._watch is not None
+        deadline = time.monotonic() + FINISH_TIMEOUT
+        while not self._watch.cancel_if_stalled(limit):
+            assert time.monotonic() < deadline, "요청이 멎지 않음"
+            time.sleep(0.005)
+        self.join()
+        assert isinstance(self.cut, TransferCancelled)
+        assert self.cut.reason == CANCEL_STALL
+
+    def join(self) -> None:
+        self._thread.join(FINISH_TIMEOUT)
+        assert not self._thread.is_alive()
+
+
+def test_stalls_the_engine_cancels_first_still_move_the_rest_to_http1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """멎을 때마다 엔진이 풀보다 먼저 취소해도 세 번째 멎음 뒤 HTTP/1.1로 받아야 한다.
+
+    1파트, 모든 HTTP/2 연결이 머리만 보내고 멎음, STALL_SECONDS · _STALL_CANCEL_SECONDS=0.5,
+    풀의 판정만 0.5초 늦춤, _STALLED_LOST_SECONDS=1.8(세 번째 취소보다 먼저 지난다)
+    -> 산출물 = 원본, 실패 0, HTTP/2 연결 3개, 까닭 "connection stalled 3 times"
+    """
+    judge = CurlMultiplexPool._watch_stall
+
+    def late(pool: CurlMultiplexPool) -> None:
+        if pool._active and time.monotonic() - pool._heard < STALL + 0.5:
+            return
+        judge(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", late)
+    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 1.8)
+    monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", STALL)
+    with _serve(certificate, size=1 << 20, stall_after=0, stall_connections=99) as server:
+        rig = _download(tmp_path, server)
+        connections = list(server.log.connections)
+
+    assert connections.count("h2") == 3
+    assert rig.summaries()[0].endswith("Switched to HTTP/1.1: connection stalled 3 times")
+
+
+def test_a_stall_the_engine_cancels_is_counted_before_the_worker_returns(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """엔진이 마지막 스트림을 멎음으로 취소하면 작업자가 돌아오기 전에 풀이 한 번 세야 한다.
+
+    답한 적 있는 연결, stall_seconds=5, /silent를 0.3초 멎음에 취소, 명령 처리를 0.05초 늦춤
+    -> 작업자에게 취소가 올라온 순간 멎음 1 · 연결 바꿈 1, 0.3초 뒤에도 그대로
+    """
+    apply = CurlMultiplexPool._apply_commands
+
+    def slow(pool: CurlMultiplexPool) -> None:
+        if not pool._commands.empty():
+            time.sleep(0.05)
+        apply(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", slow)
+    pool = CurlMultiplexPool(stall_seconds=5.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            stalled = _StalledGet(pool, server.url("/silent"))
+            stalled.cancel_when_stalled(0.3)
+            time.sleep(0.3)
+            counted = pool.answered_stalls, pool.replacements
+    finally:
+        pool.close()
+
+    assert stalled.stalls_when_cut == 1
+    assert counted == (1, 1)
+
+
+def test_an_idle_connection_gives_a_new_request_the_whole_stall_time(
+    certificate: tuple[Path, Path],
+) -> None:
+    """요청을 다 받고 쉬던 연결에 새 요청이 붙으면 그때부터 멎음 시간을 세야 한다.
+
+    stall_seconds=1.0, 200 응답 뒤 1.5초 쉼, 그 뒤 /silent
+    -> 붙은 뒤 0.5초까지 연결 바꿈 0, 멎음 취소까지 1.0초 이상
+    """
+    pool = CurlMultiplexPool(stall_seconds=1.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            time.sleep(1.5)
+            sent = time.monotonic()
+            silent = _StalledGet(pool, server.url("/silent"))
+            time.sleep(0.5)
+            early = pool.replacements
+            silent.join()
+            took = time.monotonic() - sent
+    finally:
+        pool.close()
+
+    assert early == 0
+    assert isinstance(silent.cut, TransferCancelled)
+    assert took >= 1.0
+    assert pool.answered_stalls == 1
+
+
+def test_a_cancelled_stream_on_an_answering_connection_carries_only_the_quiet_time(
+    certificate: tuple[Path, Path],
+) -> None:
+    """다른 스트림이 받던 연결에서 하나만 멎어 취소되면 세지 않고, 조용했던 시간만 이어 세야 한다.
+
+    stall_seconds=2.0, /silent가 붙고 0.3초 뒤 200 응답, 1.6초 멎음에 취소(연결은 약 1.3초 조용),
+    2.5초 쉰 뒤 새 /silent
+    -> 취소 뒤와 쉰 뒤 연결 바꿈 0, 새 요청은 0.3초 이상 1.5초 미만에 멎음으로 끝남
+    """
+    pool = CurlMultiplexPool(stall_seconds=2.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            first = _StalledGet(pool, server.url("/silent"))
+            time.sleep(0.3)
+            pool.get(server.url("/status/200"), timeout=10)
+            first.cancel_when_stalled(1.6)
+            time.sleep(2.5)
+            while_idle = pool.replacements
+            sent = time.monotonic()
+            _StalledGet(pool, server.url("/silent")).join()
+            took = time.monotonic() - sent
+    finally:
+        pool.close()
+
+    assert while_idle == 0
+    assert 0.3 <= took < 1.5
+    assert pool.answered_stalls == 1
+
+
+# ================================================================ 전환한 순간의 요청
+
+
+def test_an_http1_answer_after_the_pool_breaks_leaves_no_retry_grant(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """풀이 깨진 요청을 HTTP/1.1로 다시 보내 받았으면 회선 끊김 판정을 늦출 허가가 남지 않아야 한다.
+
+    명령을 꺼내는 자리에서 I/O 스레드가 RuntimeError, 전송 둘로 각각 서버 · 닫힌 포트에 GET
+    -> 200을 받은 전송의 허가 False, 연결에 실패한 전송의 허가 True
+    """
+
+    def broken(pool: CurlMultiplexPool) -> None:
+        if not pool._commands.empty():
+            raise RuntimeError("injected")
+
+    monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", broken)
+    with _serve(certificate) as server:
+        answered = SegmentRoute(CurlMultiplexPool())
+        status = answered.get(server.url(), timeout=5).status_code
+        answered.close()
+        url = server.url()
+    refused = SegmentRoute(CurlMultiplexPool())
+    with pytest.raises(requests.ConnectionError):
+        refused.get(url, timeout=5)
+    refused.close()
+
+    assert status == 200
+    assert answered.switch_reason() == refused.switch_reason() == "pool failed"
+    assert answered.grants_retry() is False
+    assert refused.grants_retry() is True
+
+
+def test_a_request_caught_by_the_third_stall_goes_to_http1(
+    certificate: tuple[Path, Path],
+) -> None:
+    """전환 여부를 확인한 직후 세 번째 멎음이 기록되면 그 요청은 HTTP/2로 나가지 않아야 한다.
+
+    HTTP/2로 200을 받은 뒤, 전환 확인과 풀 요청 사이에 멎음 3번을 기록
+    -> 응답이 CurlResponse, HTTP/2 연결이 받은 경로에 /blob 없음, 까닭 "connection stalled 3 times"
+    """
+    pool = CurlMultiplexPool()
+    route = SegmentRoute(pool)
+    send = pool.get
+    reasons: list[str | None] = []
+
+    def third_stall_first(url: str, **options: object) -> TransportResponse:
+        reasons.append(route.switch_reason())
+        pool.answered_stalls = MAX_ANSWERED_STALLS
+        return send(url, **options)  # type: ignore[arg-type]
+
+    with _serve(certificate) as server:
+        first = route.get(server.url("/status/200"), timeout=5)
+        pool.get = third_stall_first  # type: ignore[method-assign]
+        response = route.get(server.url(), timeout=5)
+        connections = list(server.log.connections)
+        route.close()
+
+    assert isinstance(first, MultiplexResponse)
+    assert reasons == [None]
+    assert type(response) is CurlResponse
+    assert response.content == CONTENT
+    assert connections == ["h2", "http/1.1"]
+    assert route.switch_reason() == "connection stalled 3 times"
 
 
 # ================================================================ 일시정지 · 중지

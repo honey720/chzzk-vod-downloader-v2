@@ -59,13 +59,15 @@ class SegmentRoute:
 
     def __init__(self, pool: CurlMultiplexPool) -> None:
         self._pool = pool
-        self._retry_granted = False  # grants_retry()가 참을 돌려준 적이 있다
+        self._pool.stall_limit = MAX_ANSWERED_STALLS
+        # 판정 시간을 다시 세 줄 일이 없다 — grants_retry()가 이미 참을 돌려줬거나 HTTP/1.1로 받았다
+        self._retry_settled = False
 
     def switch_reason(self) -> str | None:
         """남은 요청을 HTTP/1.1로 보내는 까닭. HTTP/2로 받고 있으면 None."""
         if self._pool.broken:
             return "pool failed"
-        if self._pool.answered_stalls >= MAX_ANSWERED_STALLS:
+        if self._pool.retired:
             return f"connection stalled {self._pool.answered_stalls} times"
         if self._pool.verdict == VERDICT_H1:
             return "server answered HTTP/1.1"
@@ -75,13 +77,12 @@ class SegmentRoute:
         """멎음 · 풀 예외로 막 넘겼으면 한 번만 참 — 엔진이 회선 끊김 판정의 시간을 다시 센다.
 
         세 번째 멎음은 회선 끊김 판정(30초)과 거의 같은 때 온다. 다시 세지 않으면 HTTP/1.1로 한 번도
-        요청하지 않고 다운로드가 실패한다. 엔진의 락 안에서 부른다.
+        요청하지 않고 다운로드가 실패한다. HTTP/1.1 응답을 받은 뒤에는 거짓이다 — 그 뒤의 멎음은
+        회선이 끊긴 것이라 판정을 늦추지 않는다. 엔진의 락 안에서 부른다.
         """
-        if self._retry_granted or not (
-            self._pool.broken or self._pool.answered_stalls >= MAX_ANSWERED_STALLS
-        ):
+        if self._retry_settled or not (self._pool.broken or self._pool.retired):
             return False
-        self._retry_granted = True
+        self._retry_settled = True
         return True
 
     def get(
@@ -94,7 +95,7 @@ class SegmentRoute:
     ) -> TransportResponse:
         """GET을 보낸다 — ``Transport.get``과 같다.
 
-        응답을 돌려주기 전에 풀이 예외로 끝나면 그 요청을 곧바로 스레드별 전송으로 다시 보낸다.
+        응답을 돌려주기 전에 풀이 예외로 끝나거나 요청을 거절하면 곧바로 스레드별 전송으로 다시 보낸다.
         """
         if self.switch_reason() is None:
             try:
@@ -102,7 +103,9 @@ class SegmentRoute:
             except TransferCancelled as exc:
                 if exc.reason != CANCEL_BROKEN:
                     raise
-        return own_transport().get(url, headers=headers, stream=stream, timeout=timeout)
+        response = own_transport().get(url, headers=headers, stream=stream, timeout=timeout)
+        self._retry_settled = True
+        return response
 
     def head(self, url: str, *, timeout: float | None = None) -> TransportResponse:
         """HEAD를 보낸다 — 세그먼트 요청이 아니므로 스레드별 전송으로 보낸다."""

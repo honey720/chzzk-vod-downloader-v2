@@ -52,7 +52,7 @@ REQUESTS_TRANSPORT = "requests"  # TRANSPORT_ENV에 넣으면 requests 구현을
 
 CANCEL_STALL = "stall"  # 받은 바이트 없이 정한 시간이 지나 엔진이 취소했다(#396)
 CANCEL_STOP = "stop"  # 다운로드를 중지해 엔진이 취소했다
-CANCEL_BROKEN = "broken"  # HTTP/2 풀이 예외로 끝났다 — 다시 요청하면 스레드별 전송으로 간다(#814)
+CANCEL_BROKEN = "broken"  # HTTP/2 풀을 더 쓸 수 없다 — 다시 요청하면 스레드별 전송으로 간다(#814)
 
 _PUMP_WAIT_SECONDS = 0.1  # 받을 것이 없을 때 소켓을 기다리는 한 번의 길이(초) — 취소를 보는 간격
 _IDLE_SLEEP_SECONDS = 0.01  # libcurl이 기다릴 소켓을 주지 않을 때 쉬는 시간(초) — 헛돌기 막기

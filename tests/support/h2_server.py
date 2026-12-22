@@ -15,6 +15,7 @@ HTTP/2 전송 풀(``core.engine.multiplex.CurlMultiplexPool``)을 진짜 다중�
 - ``/blob`` — 길이 ``size``의 무늬 본문. ``Range``를 따르면 206
 - ``/trickle`` — 같은 본문을 ``trickle_bytes``씩 ``trickle_gap``초마다 보낸다(느리게 흐르는 스트림)
 - ``/hold`` — 머리와 본문 조금만 보내고 그 스트림은 멈춘다
+- ``/silent`` — 그 스트림에는 아무것도 답하지 않는다(HTTP/2만). 다른 스트림은 그대로 답한다
 - ``/status/<코드>`` — 그 상태 코드와 짧은 본문
 - ``/redirect`` — ``/blob``으로 302
 
@@ -275,6 +276,8 @@ class _H2Connection:
         }
         path = headers.get(":path", "/")
         self.server.log.paths.append(path)
+        if path == "/silent":
+            return
         if path.startswith("/status/"):
             code = path.rsplit("/", 1)[1]
             body = f"status {code}".encode("ascii")
