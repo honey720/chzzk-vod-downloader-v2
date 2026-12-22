@@ -308,6 +308,7 @@ def test_the_http2_switch_reaches_the_engine_process(
     앱에 CVDV2_HTTP2=1 · 없음, 자식이 http2_enabled()를 찍음
     -> True · False
     """
+    monkeypatch.delenv("CVDV2_HTTP_TRANSPORT", raising=False)
     if value is None:
         monkeypatch.delenv("CVDV2_HTTP2", raising=False)
     else:
