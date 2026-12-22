@@ -15,10 +15,14 @@ HTTP/2 전송 풀(``core.engine.multiplex.CurlMultiplexPool``)을 진짜 다중�
 - ``/blob`` — 길이 ``size``의 무늬 본문. ``Range``를 따르면 206
 - ``/trickle`` — 같은 본문을 ``trickle_bytes``씩 ``trickle_gap``초마다 보낸다(느리게 흐르는 스트림)
 - ``/hold`` — 머리와 본문 조금만 보내고 그 스트림은 멈춘다
+- ``/silent`` — 그 스트림에는 아무것도 답하지 않는다(HTTP/2만). 다른 스트림은 그대로 답한다
 - ``/status/<코드>`` — 그 상태 코드와 짧은 본문
 - ``/redirect`` — ``/blob``으로 302
 
-``stall_after``를 주면 첫 연결이 그만큼 보낸 뒤 그 연결에서 더 보내지 않는다(연결 전체 멎음).
+``stall_after``를 주면 HTTP/2 연결 가운데 앞의 ``stall_connections``개가 그만큼 보낸 뒤 그 연결에서 본문을
+더 보내지 않는다(연결 전체 멎음). ``mute_stalled``면 멎은 연결이 새 요청의 머리도 답하지 않는다. ``h2_connections``를 주면 HTTP/2 연결을 그만큼 맺은 뒤의 연결은
+HTTP/1.1로만 협상한다. ``dead_after``를 주면 그 수를 넘는 연결은 TLS도 맺지 않고 잡아 둔다(회선 끊김).
+``pace``는 HTTP/2 본문을 스트림마다 한 조각씩 보낼 때마다 쉬는 시간(초)이다.
 """
 
 import socket
@@ -77,22 +81,39 @@ class H2TestServer:
         h2: bool = True,
         size: int = 4 << 20,
         stall_after: int | None = None,
+        stall_connections: int = 1,
+        mute_stalled: bool = False,
+        h2_connections: int | None = None,
+        dead_after: int | None = None,
+        pace: float = 0.0,
         trickle_bytes: int = 1024,
         trickle_gap: float = 0.2,
     ) -> None:
-        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self._context.load_cert_chain(str(cert), str(key))
-        self._context.set_alpn_protocols(["h2", "http/1.1"] if h2 else ["http/1.1"])
+        self._h1_context = self._tls(cert, key, ["http/1.1"])
+        self._context = self._tls(cert, key, ["h2", "http/1.1"]) if h2 else self._h1_context
         self.size = size
         self.stall_after = stall_after
+        self.stall_connections = stall_connections
+        self.mute_stalled = mute_stalled
+        self.h2_connections = h2_connections
+        self.dead_after = dead_after
+        self.pace = pace
         self.trickle_bytes = trickle_bytes
         self.trickle_gap = trickle_gap
         self.log = ServerLog()
         self.port = 0
+        self.accepted = 0  # TCP로 받은 연결 수
         self.stopping = threading.Event()  # 닫는 중 — 연결 스레드가 보고 끝낸다
         self._listener: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()  # 연결 수 · 스레드 목록을 스레드 사이에서 지킨다
+
+    @staticmethod
+    def _tls(cert: Path, key: Path, protocols: list[str]) -> ssl.SSLContext:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(key))
+        context.set_alpn_protocols(protocols)
+        return context
 
     def url(self, path: str = "/blob") -> str:
         """이 서버의 주소."""
@@ -136,15 +157,25 @@ class H2TestServer:
 
     def _serve(self, raw: socket.socket) -> None:
         raw.settimeout(_SEND_SECONDS)
+        with self._lock:
+            self.accepted += 1
+            dead = self.dead_after is not None and self.accepted > self.dead_after
+            made = self.log.connections.count("h2")
+        if dead:
+            self.stopping.wait()
+            raw.close()
+            return
+        used_up = self.h2_connections is not None and made >= self.h2_connections
+        context = self._h1_context if used_up else self._context
         try:
-            sock = self._context.wrap_socket(raw, server_side=True)
+            sock = context.wrap_socket(raw, server_side=True)
         except (ssl.SSLError, OSError):
             raw.close()
             return
         with self._lock:
             alpn = sock.selected_alpn_protocol() or ""
             self.log.connections.append(alpn)
-            number = len(self.log.connections)
+            number = self.log.connections.count("h2")
         sock.settimeout(_POLL_SECONDS)
         try:
             if alpn == "h2":
@@ -189,7 +220,8 @@ class H2TestServer:
                 f"HTTP/1.1 {status}\r\nContent-Length: {last - first + 1}\r\n"
                 f"Content-Range: bytes {first}-{last}/{self.size}\r\n\r\n"
             )
-            _send(sock, head_out.encode("ascii") + pattern_bytes(first, last))
+            body = b"" if lines[0].startswith("HEAD ") else pattern_bytes(first, last)
+            _send(sock, head_out.encode("ascii") + body)
 
 
 class _H2Connection:
@@ -201,7 +233,7 @@ class _H2Connection:
 
         self.server = server
         self.sock = sock
-        self.number = number  # 이 서버에서 몇 번째 연결인가(1부터)
+        self.number = number  # 이 서버에서 몇 번째 HTTP/2 연결인가(1부터)
         self.conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
         self.pending: dict[int, memoryview] = {}  # 스트림 → 아직 못 보낸 본문
         self.trickles: dict[int, list] = {}  # 느린 스트림 → [남은 본문, 다음에 보낼 시각]
@@ -234,6 +266,8 @@ class _H2Connection:
             self._flush()
 
     def _request(self, stream_id: int, raw: list[tuple[bytes | str, bytes | str]]) -> None:
+        if self.stalled and self.server.mute_stalled:
+            return
         headers = {
             (name.decode() if isinstance(name, bytes) else name): (
                 value.decode() if isinstance(value, bytes) else value
@@ -242,6 +276,8 @@ class _H2Connection:
         }
         path = headers.get(":path", "/")
         self.server.log.paths.append(path)
+        if path == "/silent":
+            return
         if path.startswith("/status/"):
             code = path.rsplit("/", 1)[1]
             body = f"status {code}".encode("ascii")
@@ -291,6 +327,9 @@ class _H2Connection:
                 del self.trickles[stream_id]
 
     def _pump(self) -> None:
+        if self.server.stall_after == 0 and self.number <= self.server.stall_connections:
+            self.stalled = True  # 응답 머리만 보내고 멎는다
+            self._flush()
         while not self.stalled:
             progressed = False
             for stream_id in list(self.pending):
@@ -311,10 +350,13 @@ class _H2Connection:
                 else:
                     self.pending[stream_id] = data[window:]
                 stall_after = self.server.stall_after
-                if stall_after is not None and self.number == 1 and self.sent >= stall_after:
+                stalls = stall_after is not None and self.number <= self.server.stall_connections
+                if stalls and self.sent >= stall_after:
                     self.stalled = True
                     break
             self._flush()
+            if progressed and self.server.pace:
+                time.sleep(self.server.pace)
             if not progressed:
                 return
 

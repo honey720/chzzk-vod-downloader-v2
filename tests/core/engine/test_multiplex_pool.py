@@ -648,10 +648,11 @@ def test_an_untrusted_certificate_raises_the_same_ssl_error_as_the_thread_transp
 ) -> None:
     """서버 인증서를 믿을 수 없으면 풀도 스레드 전송과 같은 SSLError를 던져야 한다.
 
-    REQUESTS_CA_BUNDLE 없음(certifi) · 자기 서명 인증서 서버
+    REQUESTS_CA_BUNDLE · CURL_CA_BUNDLE 없음(certifi) · 자기 서명 인증서 서버
     -> 풀 · CurlTransport 모두 requests.exceptions.SSLError
     """
     monkeypatch.delenv("REQUESTS_CA_BUNDLE")
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
     pool = pools()
     errors = []
     with _serve(certificate, h2=False) as server:

@@ -61,6 +61,12 @@ os.write(1, b"stray fd write\n")
 write_line(notices, '{"t":"heartbeat","rss":1}')
 """
 
+# HTTP/2를 켰는지를 엔진이 읽는 함수로 읽어 한 줄 찍는다
+_HTTP2_ECHO = (
+    "import sys; from core.engine.http2_route import http2_enabled;"
+    " sys.stdout.buffer.write(repr(http2_enabled()).encode() + b'\\n'); sys.stdout.flush()"
+)
+
 # 명령 한 줄을 바이트 그대로 받아 repr로 돌려준다
 _RAW_ECHO = (
     "import sys; sys.stdout.buffer.write(repr(sys.stdin.buffer.readline()).encode() + b'\\n');"
@@ -291,6 +297,31 @@ def test_command_lines_end_with_lf_only(tmp_path: Path) -> None:
         transport.close(timeout=WAIT)
 
     assert echoed.rstrip("\n").endswith("}\\n'"), echoed
+
+
+@pytest.mark.parametrize(("value", "enabled"), [("1", "True"), (None, "False")])
+def test_the_http2_switch_reaches_the_engine_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, enabled: str
+) -> None:
+    """앱 프로세스의 CVDV2_HTTP2 값이 띄운 엔진 프로세스에도 그대로 보여야 한다 (#867).
+
+    앱에 CVDV2_HTTP2=1 · 없음, 자식이 http2_enabled()를 찍음
+    -> True · False
+    """
+    monkeypatch.delenv("CVDV2_HTTP_TRANSPORT", raising=False)
+    if value is None:
+        monkeypatch.delenv("CVDV2_HTTP2", raising=False)
+    else:
+        monkeypatch.setenv("CVDV2_HTTP2", value)
+    transport = ChildProcessTransport.launch(
+        str(tmp_path), command=[sys.executable, "-c", _HTTP2_ECHO]
+    )
+    try:
+        echoed = _call_with_timeout(transport.process.stdout.readline).decode("ascii")
+    finally:
+        transport.close(timeout=WAIT)
+
+    assert echoed.strip() == enabled
 
 
 def test_engine_does_not_outlive_the_app(tmp_path: Path) -> None:

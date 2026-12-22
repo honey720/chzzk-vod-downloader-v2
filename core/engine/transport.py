@@ -52,6 +52,7 @@ REQUESTS_TRANSPORT = "requests"  # TRANSPORT_ENV에 넣으면 requests 구현을
 
 CANCEL_STALL = "stall"  # 받은 바이트 없이 정한 시간이 지나 엔진이 취소했다(#396)
 CANCEL_STOP = "stop"  # 다운로드를 중지해 엔진이 취소했다
+CANCEL_BROKEN = "broken"  # HTTP/2 풀을 더 쓸 수 없다 — 다시 요청하면 스레드별 전송으로 간다(#814)
 
 _PUMP_WAIT_SECONDS = 0.1  # 받을 것이 없을 때 소켓을 기다리는 한 번의 길이(초) — 취소를 보는 간격
 _IDLE_SLEEP_SECONDS = 0.01  # libcurl이 기다릴 소켓을 주지 않을 때 쉬는 시간(초) — 헛돌기 막기
@@ -72,7 +73,7 @@ class TransferCancelled(requests.ConnectionError):
 
     def __init__(self, reason: str, stalled_seconds: float = 0.0) -> None:
         super().__init__(f"전송 취소 — {reason}")
-        self.reason = reason  # CANCEL_STALL · CANCEL_STOP
+        self.reason = reason  # CANCEL_STALL · CANCEL_STOP · CANCEL_BROKEN
         self.stalled_seconds = stalled_seconds  # 취소할 때까지 받은 바이트 없이 지난 시간(초)
 
 
@@ -182,18 +183,19 @@ _watch_local = threading.local()
 
 
 @contextmanager
-def watching() -> Iterator[TransferWatch]:
+def watching(route: "Transport | None" = None) -> Iterator[TransferWatch]:
     """이 블록 안에서 호출한 스레드가 보내는 요청을 지켜볼 ``TransferWatch``를 건다 (#396).
 
     엔진이 워커의 항목 하나를 받는 동안 건다. 블록을 나가면 뗀다. 겹쳐 걸면 안쪽 것이 이긴다.
+    route를 주면 블록 안의 ``get_thread_session()``이 그 전송을 돌려준다(HTTP/2 세그먼트 전송, #814).
     """
-    previous = getattr(_watch_local, "watch", None)
+    previous = getattr(_watch_local, "watch", None), getattr(_watch_local, "route", None)
     watch = TransferWatch()
-    _watch_local.watch = watch
+    _watch_local.watch, _watch_local.route = watch, route
     try:
         yield watch
     finally:
-        _watch_local.watch = previous
+        _watch_local.watch, _watch_local.route = previous
 
 
 def _current_watch() -> TransferWatch | None:
@@ -959,16 +961,24 @@ _curl_local = threading.local()
 
 
 def get_thread_session() -> Transport:
-    """호출한 스레드의 전송을 돌려준다 — 다운로드 경로의 이음매다.
+    """호출한 스레드가 요청을 보낼 전송을 돌려준다 — 다운로드 경로의 이음매다.
+
+    엔진이 ``watching(route)``로 전송을 걸어 두었으면 그것이고, 아니면 ``own_transport()``다.
+    받기 모듈은 이 함수를 같은 이름으로 가져와 부른다. 테스트가 그 이름에 가짜 세션을 꽂으므로
+    이름을 바꾸지 않는다.
+    """
+    route = getattr(_watch_local, "route", None)
+    return own_transport() if route is None else route
+
+
+def own_transport() -> Transport:
+    """호출한 스레드 전용 전송을 돌려준다 — 걸어 둔 전송을 보지 않는다.
 
     기본은 그 스레드 전용 ``CurlTransport``다(#396 — 바깥에서 전송을 끊을 수 있다). 환경 변수
     ``CVDV2_HTTP_TRANSPORT``가 ``requests``면 그 스레드 전용 ``requests.Session``
     (``core.engine.session.get_thread_session``)을 감싼 ``RequestsTransport``를 돌려준다 —
     되돌리기 · 비교용이다. 두 구현 모두 같은 스레드의 requests 세션에 단 응답 hook(구간 입력의
     조회 시간 재기)을 부른다.
-
-    받기 모듈은 이 함수를 같은 이름으로 가져와 부른다. 테스트가 그 이름에 가짜 세션을 꽂으므로
-    이름을 바꾸지 않는다.
     """
     if os.environ.get(TRANSPORT_ENV, "").strip().lower() == REQUESTS_TRANSPORT:
         return RequestsTransport(requests_sessions.get_thread_session())
