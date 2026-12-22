@@ -354,11 +354,11 @@ def test_host_keeps_the_resume_records_moov_file_when_the_job_fails_without_a_re
     assert os.path.exists(moov.path)
 
 
-def test_host_removes_the_resume_records_moov_file_when_the_job_finishes(host, tmp_path) -> None:
-    """이어받기 기록의 moov 파일은 다시 받기가 끝나면 지워야 한다.
+def test_host_keeps_the_resume_records_moov_file_when_the_job_finishes(host, tmp_path) -> None:
+    """이어받기 기록의 moov 파일은 다시 받기가 완료돼도 호스트가 지우지 않아야 한다.
 
-    moov 파일을 가리키는 기록으로 다시 받기 제출 → finished → 워커 끝 (#819)
-    -> ended.how == "finished", moov 파일이 없다
+    moov 파일을 가리키는 기록으로 다시 받기 제출 → finished → 워커 끝 (#823)
+    -> ended.how == "finished", moov 파일이 그대로 있다
     """
     service, lines, commands = host
     data = _data(tmp_path)
@@ -370,7 +370,7 @@ def test_host_removes_the_resume_records_moov_file_when_the_job_finishes(host, t
     calls["on_done"]()
 
     assert _ended(lines, "job-1", attempt=2).how == "finished"
-    assert not os.path.exists(moov.path)
+    assert os.path.exists(moov.path)
 
 
 def test_host_keeps_the_resume_records_moov_file_when_the_job_fails_with_a_new_record(

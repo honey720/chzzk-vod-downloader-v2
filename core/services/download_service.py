@@ -539,13 +539,15 @@ class DownloadService:
 
         순서는 구 DownloadManager.finish와 동일하다:
         finish 전이 → 최종 진행 통지(emit_progress) → 완료 통지.
-        중단과의 레이스로 전이가 어긋나면 크래시 대신 경고 로그로 흡수한다.
+        중단과의 레이스로 전이가 어긋나면 크래시 대신 경고 로그로 흡수하고 완료를 알리지 않는다
+        (#823). 중단이 먼저 걸린 실행은 엔진이 이 뒤에 산출물을 지운다(run의 중단 정리) — 완료를
+        알리면 받는 쪽이 없는 파일을 완료로 보인다.
         """
         try:
             handle.data.model.finish()
         except InvalidStateTransitionError as e:
-            logger.warning("다운로드 완료 전이 무시: %s", e)
-        else:
-            if handle.engine is not None:
-                handle.engine.emit_progress()
+            logger.warning("다운로드 완료 전이 무시 — 중단으로 끝낸다: %s", e)
+            return
+        if handle.engine is not None:
+            handle.engine.emit_progress()
         handle._relay_finished()

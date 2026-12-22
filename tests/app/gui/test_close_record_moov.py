@@ -18,6 +18,7 @@ from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import fill_file_name
 from app.views.main_window import VodDownloader
 from core.models.content_spec import stream_spec
+from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters
 from core.models.plan import TimeRange
@@ -350,3 +351,30 @@ def test_closing_removes_the_moov_file_of_a_queued_late_record_of_an_attempt_tha
 
     assert event.isAccepted()
     assert not os.path.exists(late_path)
+
+
+@pytest.mark.usefixtures("answers")
+def test_closing_while_the_retry_finishes_removes_the_records_moov_file(tmp_path: Path) -> None:
+    """창을 닫으며 엔진 멈춤을 기다리는 사이 완료되면 카드가 완료가 되고 기록의 moov 파일이 없어야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작(받는 중) → 창 닫기 → 확인 창
+    예 → 핸들 wait 안에서 다른 스레드가 완료 통지 (#823)
+    -> 닫기 받아들임, 카드 FINISHED, moov 파일 없음
+    """
+    win, service = _window(tmp_path)
+    item = _card(win, tmp_path)
+    moov_path = _fail_keeping_moov(win, service, item)
+    again = _retry_and_start(win, service, item)
+
+    def finish_from_the_engine_thread() -> None:
+        engine = threading.Thread(target=again["on_finished_counters"], args=(DownloadCounters(),))
+        engine.start()
+        engine.join()
+
+    service.handles[-1].while_waiting = finish_from_the_engine_thread
+
+    event = _close(win)
+
+    assert event.isAccepted()
+    assert item.downloadState == DownloadState.FINISHED
+    assert not os.path.exists(moov_path)

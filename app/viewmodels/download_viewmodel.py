@@ -180,6 +180,9 @@ class DownloadViewModel(QObject):
         # 중지 · 정리로 마지막에 놓은 시도의 (번호, 카드) (#819) — 그 뒤에 도착한 그 시도의 실패
         # 기록은 카드에 싣지 않고, 그 기록의 moov 파일을 지운다(_dropLateRecord)
         self._released: tuple[int, ContentItem | None] | None = None
+        # 정리(removeThreads)가 큐에 남은 통지를 받는 동안만 드는, 방금 놓은 핸들 (#823). 이때 온
+        # 완료는 카드에 적는다. 정리가 끝난 뒤에 온 완료는 버린다
+        self._settling: object | None = None
         self._content = content
         # 이 뷰모델이 사는 스레드(메인)의 id — 상태 콜백이 어느 스레드에서 불렸는지 가린다 (#484).
         # 워커 스레드에서 Qt API(QThread.currentThread)를 부르지 않으려고 파이썬 스레드 id로 견준다
@@ -513,14 +516,17 @@ class DownloadViewModel(QObject):
 
         "준비 중" 타이머도 여기서 멈춘다 (#309) — 정리된 작업이나 지운 카드에 타이머가 닿지 않게.
 
-        상한 안에 끝났으면 큐에 남은 이 뷰모델의 통지를 여기서 받는다 (#819). 엔진은 끝나기 전에
-        실패 통지를 보낸다 — 정지를 기다리는 사이 새 기록과 함께 실패했으면 그 통지가 큐에 있다.
+        큐에 남은 이 뷰모델의 통지를 여기서 받는다 (#819). 엔진은 끝나기 전에 실패 통지를
+        보낸다 — 정지를 기다리는 사이 새 기록과 함께 실패했으면 그 통지가 큐에 있다.
         앱을 닫을 때는 이 뒤로 큐가 돌지 않아, 여기서 받지 않으면 그 기록의 moov 파일을 잃는다.
         핸들을 비운 뒤에 받으므로 기록은 카드에 실리지 않는다(_dropLateRecord).
+
+        큐에 완료 통지가 있으면 산출물이 다 만들어진 다운로드다 — 카드를 완료로 적는다
+        (_finishStopped, #823). 상한 안에 끝나지 않았어도 받는다 — 완료를 알린 엔진이 뒤정리를
+        하는 중일 수 있다.
         """
         self._endPreparing()
         handle = self.handle
-        ended = True
         # 엔진이 멈췄으면(응답 없음) 기다리지 않고 바로 놓는다 — 자식 엔진은 끝낸다 (#825)
         wait = 0.0 if self._engineUnresponsive() else _HANDLE_WAIT_TIMEOUT_S
         if self.item is not None:
@@ -532,14 +538,17 @@ class DownloadViewModel(QObject):
             )
             self._service.abandon(handle)
             self._unended.append((handle, self.item, self._attempt))
-            ended = False
         if handle is not None:
             self._released = (self._attempt, self.item)
         self.handle = None
         self.task = None
         self._endWork()
-        if handle is not None and ended:
-            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+        if handle is not None:
+            self._settling = handle
+            try:
+                QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+            finally:
+                self._settling = None
 
     # ============ 워커 스레드 콜백 (emit까지만 수행) ============
 
@@ -703,12 +712,45 @@ class DownloadViewModel(QObject):
         완료 전이·최종 진행 통지는 서비스가 이미 수행했다. 여기서는 소요 시간
         계산, 워커 종료 대기·참조 정리, 완료 Signal emit만 한다. 앞 시도의 완료는 버린다 —
         지금 시도의 핸들 · 카드를 끝내 버린다 (#410).
+
+        정지 · 정리와 겹치면 정리하는 동안 온 완료만 카드에 적는다(_finishStopped). 정리가 끝난 뒤에
+        온 완료는 버린다 — 카드는 이미 정지로 끝났고, 이어받기 기록과 그 moov 파일이 남아 있다 (#823).
         """
         if attempt != self._attempt:
             return
         if self.handle is None:
-            # 완료 직후 사용자가 중지·정리를 마친 경우 (구 finish의 task None 가드와 동일)
+            if self._settling is not None:
+                self._finishStopped(self._settling, counters)
             return
+        item = self.item
+        excluded = self._takeFinished(counters)
+        download_time = clock_text(self.handle.elapsed_seconds())
+        self.removeThreads()
+        if excluded:
+            self.failed.emit(item, self._outsideVideoMessage())
+        else:
+            self.finished.emit(item, download_time)
+
+    def _finishStopped(self, handle: object, counters: DownloadCounters | None) -> None:
+        """정지했지만 이미 완료된 다운로드를 카드에 완료로 적는다 (#823). 정리(removeThreads) 안에서 돈다.
+
+        finished · failed를 emit하지 않는다 — content가 그 통지로 다음 카드를 시작한다. 사용자가
+        정지했으므로 카드만 다시 그린다. 뺀 구간이 있으면 정지하지 않았을 때와 같이 일부 실패로 적는다.
+        """
+        item = self.item
+        if self._takeFinished(counters):
+            item.stateMessage = self._outsideVideoMessage()
+            item.setDownloadState(DownloadState.FAILED)
+        else:
+            item.download_time = clock_text(handle.elapsed_seconds())
+            item.setDownloadState(DownloadState.FINISHED)
+        self._content.model.notifyChanged(item)
+
+    def _takeFinished(self, counters: DownloadCounters | None) -> bool:
+        """완료하던 때의 값을 카드에 옮기고 이어받기 기록을 정리한다. 뺀 구간이 있었는지 돌려준다.
+
+        앞 기록의 moov 파일은 앱이 지운다 — 호스트는 앱이 완료를 받았는지 모르므로 남긴다 (#823).
+        """
         item = self.item
         if counters is not None:
             self._counters = counters  # 완료하던 때의 값 묶음 (#484)
@@ -720,6 +762,8 @@ class DownloadViewModel(QObject):
         self._endPreparing()
         log_process_memory("다운로드 끝")
         self._dropHead()
+        # 카드가 앞 기록을 놓는다 — 기록을 버리면 그 moov 파일의 경로를 잃으므로 먼저 지운다 (#818)
+        discard_record_moov(item.section_retry)
         if self._excluded:
             # 넘긴 구간은 모두 만들었지만 뺀 구간이 있다 (#309) — 일부 실패로 끝낸다. 넘긴
             # 구간을 모두 끝낸 것으로 적어 둔다: 재시도해도 뺀 구간은 다시 빠지고, 만든 파일은
@@ -733,16 +777,9 @@ class DownloadViewModel(QObject):
                     done=frozenset(range(len(spec.selections))),
                 ),
             )
-            self.removeThreads()
-            self.failed.emit(item, self._outsideVideoMessage())
-            return
-        # 모든 구간을 만들었다 — 이어받을 것이 없다. 구간 없이 받은 카드에 남은 옛 기록의 moov
-        # 파일도 지운다 — 기록을 버리면 그 경로를 잃는다 (#818)
-        discard_record_moov(item.section_retry)
-        item.section_retry = None
-        download_time = clock_text(self.handle.elapsed_seconds())
-        self.removeThreads()
-        self.finished.emit(item, download_time)
+            return True
+        item.section_retry = None  # 모든 구간을 만들었다 — 이어받을 것이 없다
+        return False
 
     def _engineUnresponsive(self) -> bool:
         """자식 엔진이 멈춘 것으로 보이는지 — heartbeat가 끊겼다 (#825)."""

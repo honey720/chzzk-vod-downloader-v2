@@ -218,7 +218,7 @@ class _Job:
     # 넘겨받은 moov 파일의 경로(#818) — 제출의 것과 이어받기 기록의 것. 끝날 때 지운다
     moov_files: tuple[str, ...] = ()
     kept_moov: str | None = None  # 실패 기록이 가리켜 남기는 moov 파일의 경로
-    # 이어받기 기록이 가리키는 moov 파일의 경로 — 앱 카드가 그 기록을 든다. 완료했을 때만 지운다 (#819)
+    # 이어받기 기록이 가리키는 moov 파일의 경로 — 앱 카드가 그 기록을 든다. 호스트는 지우지 않는다 (#823)
     resume_moov: str | None = None
 
 
@@ -700,11 +700,10 @@ def _resume_moov_path(command: SubmitCommand) -> str | None:
 def _kept_moov_paths(job: _Job) -> frozenset[str | None]:
     """시도가 끝날 때 지우지 않을 moov 파일 경로 (#819).
 
-    실패 기록이 가리키는 파일은 늘 남긴다. 이어받기 기록의 파일은 완료하지 않았으면 남긴다 — 앱 카드가
-    그 기록을 다음 다운로드에 다시 싣거나, 새 기록을 받으며 지운다.
+    실패 기록이 가리키는 파일과 이어받기 기록의 파일은 늘 남긴다. 이어받기 기록은 앱 카드가 든다 —
+    카드가 다음 다운로드에 다시 싣거나, 완료 · 새 기록을 받으며 지운다. 완료를 알렸어도 앱이 그 통지를
+    받았는지 호스트는 모른다 — 정지와 겹치면 앱은 완료를 버리고 기록을 계속 든다 (#823).
     """
-    if job.ended_by == "finished":
-        return frozenset({job.kept_moov})
     return frozenset({job.kept_moov, job.resume_moov})
 
 
