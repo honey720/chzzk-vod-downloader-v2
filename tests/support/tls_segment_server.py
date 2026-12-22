@@ -68,6 +68,53 @@ def _der_integer(value: int) -> bytes:
     return value.to_bytes(value.bit_length() // 8 + 1, "big")
 
 
+def _build_certificate(
+    subject: str, issuer: str, public: bytes, signer: RSA.RsaKey, serial: int, *extensions: bytes
+) -> bytes:
+    """X.509 v3 인증서를 DER로 만들고 signer로 서명한다. subject · issuer는 commonName이다."""
+    algorithm = _seq(_tlv(0x06, _OID_SHA256_RSA), _tlv(0x05, b""))
+    now = datetime.datetime.now(datetime.UTC)
+    validity = _seq(
+        _utc(now - datetime.timedelta(hours=1)), _utc(now + datetime.timedelta(days=_VALID_DAYS))
+    )
+    tbs = _seq(
+        _tlv(0xA0, _tlv(0x02, b"\x02")),  # 판 v3
+        _tlv(0x02, _der_integer(serial)),
+        algorithm,
+        _name(issuer),
+        validity,
+        _name(subject),
+        public,
+        _tlv(0xA3, _seq(*extensions)),
+    )
+    signature = pkcs1_15.new(signer).sign(SHA256.new(tbs))
+    return _seq(tbs, algorithm, _tlv(0x03, b"\x00" + signature))
+
+
+def _name(common: str) -> bytes:
+    return _seq(_tlv(0x31, _seq(_tlv(0x06, _OID_COMMON_NAME), _tlv(0x0C, common.encode("ascii")))))
+
+
+def _ca_extension() -> bytes:
+    """basicConstraints cA TRUE — 인증서를 신뢰 시작점으로 쓴다."""
+    return _seq(_tlv(0x06, _OID_BASIC_CONSTRAINTS), _tlv(0x04, _seq(_tlv(0x01, b"\xff"))))
+
+
+def _loopback_extension() -> bytes:
+    """subjectAltName IP 127.0.0.1."""
+    alt_name = _seq(_tlv(0x87, bytes([127, 0, 0, 1])))  # iPAddress
+    return _seq(_tlv(0x06, _OID_SUBJECT_ALT_NAME), _tlv(0x04, alt_name))
+
+
+def _random_serial() -> int:
+    return (int.from_bytes(os.urandom(8), "big") >> 1) or 1  # 일련번호는 양수여야 한다
+
+
+def _write_pem(path: Path, der: bytes) -> Path:
+    path.write_text(ssl.DER_cert_to_PEM_cert(der), encoding="ascii")
+    return path
+
+
 def make_certificate(directory: Path, serial: int | None = None) -> tuple[Path, Path]:
     """127.0.0.1용 자기 서명 인증서와 키를 directory에 PEM으로 쓴다.
 
@@ -78,40 +125,49 @@ def make_certificate(directory: Path, serial: int | None = None) -> tuple[Path, 
         (인증서 경로, 키 경로)
     """
     key = RSA.generate(_KEY_BITS)
-    algorithm = _seq(_tlv(0x06, _OID_SHA256_RSA), _tlv(0x05, b""))
-    name = _seq(_tlv(0x31, _seq(_tlv(0x06, _OID_COMMON_NAME), _tlv(0x0C, b"127.0.0.1"))))
-    now = datetime.datetime.now(datetime.UTC)
-    validity = _seq(
-        _utc(now - datetime.timedelta(hours=1)), _utc(now + datetime.timedelta(days=_VALID_DAYS))
-    )
-    alt_name = _seq(_tlv(0x87, bytes([127, 0, 0, 1])))  # iPAddress
-    ca = _seq(_tlv(0x01, b"\xff"))  # cA TRUE — 자기 서명 인증서를 신뢰 시작점으로 쓴다
-    extensions = _tlv(
-        0xA3,
-        _seq(
-            _seq(_tlv(0x06, _OID_BASIC_CONSTRAINTS), _tlv(0x04, ca)),
-            _seq(_tlv(0x06, _OID_SUBJECT_ALT_NAME), _tlv(0x04, alt_name)),
-        ),
-    )
-    if serial is None:
-        serial = (int.from_bytes(os.urandom(8), "big") >> 1) or 1  # 일련번호는 양수여야 한다
-    tbs = _seq(
-        _tlv(0xA0, _tlv(0x02, b"\x02")),  # 판 v3
-        _tlv(0x02, _der_integer(serial)),
-        algorithm,
-        name,
-        validity,
-        name,
+    der = _build_certificate(
+        "127.0.0.1",
+        "127.0.0.1",
         key.publickey().export_key("DER"),
-        extensions,
+        key,
+        _random_serial() if serial is None else serial,
+        _ca_extension(),
+        _loopback_extension(),
     )
-    signature = pkcs1_15.new(key).sign(SHA256.new(tbs))
-    der = _seq(tbs, algorithm, _tlv(0x03, b"\x00" + signature))
-    cert_path = directory / "segment-cert.pem"
+    cert_path = _write_pem(directory / "segment-cert.pem", der)
     key_path = directory / "segment-key.pem"
-    cert_path.write_text(ssl.DER_cert_to_PEM_cert(der), encoding="ascii")
     key_path.write_bytes(key.export_key("PEM", pkcs=8))
     return cert_path, key_path
+
+
+def make_issued_certificate(directory: Path) -> tuple[Path, Path, Path]:
+    """테스트 CA와, 그 CA가 서명한 127.0.0.1용 서버 인증서 · 키를 directory에 PEM으로 쓴다 (#847).
+
+    서버 인증서에 해지 목록 주소를 넣지 않는다. 해지를 조회하는 TLS(Windows Schannel 기본값)는 해지
+    상태를 알 수 없어 이 인증서를 거절한다. 자기 서명 인증서는 신뢰 시작점이라 해지를 조회하지 않는다.
+
+    Returns:
+        (CA 인증서 경로, 서버 인증서 경로, 서버 키 경로)
+    """
+    ca_key, key = RSA.generate(_KEY_BITS), RSA.generate(_KEY_BITS)
+    ca_name = "CVDv2 test CA"
+    ca_public = ca_key.publickey().export_key("DER")
+    ca = _build_certificate(ca_name, ca_name, ca_public, ca_key, _random_serial(), _ca_extension())
+    issued = _build_certificate(
+        "127.0.0.1",
+        ca_name,
+        key.publickey().export_key("DER"),
+        ca_key,
+        _random_serial(),
+        _loopback_extension(),
+    )
+    key_path = directory / "issued-key.pem"
+    key_path.write_bytes(key.export_key("PEM", pkcs=8))
+    return (
+        _write_pem(directory / "issuer-cert.pem", ca),
+        _write_pem(directory / "issued-cert.pem", issued),
+        key_path,
+    )
 
 
 def serve(cert: str, key: str, size: int, pace: float, ttfb: float) -> None:
