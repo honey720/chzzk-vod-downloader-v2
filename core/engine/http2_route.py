@@ -40,9 +40,7 @@ from core.models.download_state import DownloadState
 
 logger = logging.getLogger(__name__)
 
-HTTP2_ENV = (
-    "CVDV2_HTTP2"  # 이 환경 변수가 "1"이면 세그먼트를 HTTP/2로 받는다 — 실행을 시작할 때 읽는다
-)
+HTTP2_ENV = "CVDV2_HTTP2"  # "1"이면 세그먼트를 HTTP/2로 받는다 — 받기를 시작할 때 읽는다
 
 # 받던 연결이 이 횟수만큼 멎으면 HTTP/1.1로 넘긴다. 한두 번은 회선이 잠깐 끊긴 것일 수 있다. 멎음 한
 # 번이 10초(multiplex.STALL_SECONDS)라 세 번이면 30초를 잃는다 — 더 기다리지 않는다. 바이트를 한 번도

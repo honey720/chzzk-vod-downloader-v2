@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pycurl
 import pytest
 import requests
 
@@ -17,7 +18,12 @@ import core.engine.base as base_module
 import core.engine.http2_route as route_module
 from core.engine.base import NetworkLostError
 from core.engine.http2_route import HTTP2_ENV, SegmentRoute, segment_route
-from core.engine.multiplex import CurlMultiplexPool, MultiplexResponse
+from core.engine.multiplex import (
+    VERDICT_H1,
+    VERDICT_H2,
+    CurlMultiplexPool,
+    MultiplexResponse,
+)
 from core.engine.transport import (
     CANCEL_STALL,
     TRANSPORT_ENV,
@@ -358,7 +364,8 @@ def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
     """바꾼 연결이 HTTP/1.1로 협상되면 판정이 h1로 바뀌고 그 뒤 요청은 스레드별 전송으로 가야 한다.
 
     첫 연결은 HTTP/2로 600KB 뒤 멎음, 그 뒤 연결은 http/1.1만
-    -> 첫 GET은 TransferCancelled(stall), 둘째 GET은 풀 응답 200, 셋째 GET은 CurlResponse
+    -> 첫 GET은 TransferCancelled(stall)이고 판정이 없어짐, 둘째 GET은 풀 응답 200, 셋째 GET은
+       CurlResponse
     """
     pool = CurlMultiplexPool(stall_seconds=STALL)
     try:
@@ -366,6 +373,7 @@ def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
             certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_connections=1
         ) as server:
             cut = _get_until_cut(pool.get, server.url())
+            after_cut = pool.verdict
             second = pool.get(server.url(), timeout=10)
             third = pool.get(server.url(), timeout=10)
     finally:
@@ -373,9 +381,32 @@ def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
 
     assert isinstance(cut, TransferCancelled)
     assert cut.reason == CANCEL_STALL
+    assert after_cut is None
     assert isinstance(second, MultiplexResponse)
     assert type(third) is CurlResponse
     assert second.content == third.content == CONTENT
+
+
+def test_an_http1_answer_ends_the_http2_verdict_for_good() -> None:
+    """HTTP/2로 판정한 뒤 HTTP/1.1 응답이 오면 h1로 바뀌고 다시 h2로 돌아가지 않아야 한다.
+
+    응답 버전 HTTP/2 -> HTTP/1.1 -> HTTP/2(libcurl이 끊긴 연결을 스스로 다시 맺은 경우)
+    -> 판정 h2 · h1 · h1
+    """
+    pool = CurlMultiplexPool()
+    seen: list[str | None] = []
+    try:
+        for version in (
+            pycurl.CURL_HTTP_VERSION_2_0,
+            pycurl.CURL_HTTP_VERSION_1_1,
+            pycurl.CURL_HTTP_VERSION_2_0,
+        ):
+            pool._judge(version)
+            seen.append(pool.verdict)
+    finally:
+        pool.close()
+
+    assert seen == [VERDICT_H2, VERDICT_H1, VERDICT_H1]
 
 
 def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
