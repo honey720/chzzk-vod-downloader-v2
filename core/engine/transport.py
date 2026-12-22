@@ -503,6 +503,11 @@ def configure_easy(
     bundle = _ca_bundle()
     easy.setopt(pycurl.CAPATH if os.path.isdir(bundle) else pycurl.CAINFO, bundle)
     easy.setopt(pycurl.PROXY, _proxy_for(url))
+    # 인증서 해지 조회를 끈다(#847). Windows TLS(Schannel)는 해지 서버에 닿지 못하면 10초 넘게
+    # 기다린 뒤 연결을 거절한다. 잃는 것: 해지된 인증서를 거절하지 못한다. 체인 · 호스트 이름 확인은
+    # 그대로다. OpenSSL은 원래 해지를 조회하지 않아 이 옵션을 무시한다
+    easy.setopt(pycurl.SSL_OPTIONS, pycurl.SSLOPT_NO_REVOKE)
+    easy.setopt(pycurl.PROXY_SSL_OPTIONS, pycurl.SSLOPT_NO_REVOKE)  # https:// 프록시와 맺는 TLS
     easy.setopt(_SUPPRESS_CONNECT_HEADERS, 1)
 
 
