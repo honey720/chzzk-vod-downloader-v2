@@ -1,0 +1,28 @@
+# 파일 크기 기준 — 800줄이 넘는 app/ · core/ 파일의 줄 수 상한 (#859)
+#
+# tests/meta/test_file_size.py가 읽는다. 여기 없는 파일의 상한은 800줄이다.
+# 파일이 줄면 상한을 실제 줄 수로 내리고, 800줄 이하가 되면 그 줄을 지운다.
+# 상한을 올리거나 줄을 더하는 PR은 까닭을 본문에 적는다.
+
+[max_lines]
+"app/download/engine_client.py" = 968
+"app/system/settings.py" = 938
+"app/theme.py" = 1216
+"app/viewmodels/download_viewmodel.py" = 1357
+"app/viewmodels/section_edit.py" = 1507
+"app/views/dialog.py" = 1789
+"app/views/mainWindow.py" = 1838
+"app/views/section_dialog.py" = 1332
+"app/widgets/tip_bubble.py" = 851
+"app/widgets/view.py" = 1418
+"app/widgets/widget.py" = 1763
+"core/engine/base.py" = 2369
+"core/engine/transport.py" = 974
+"core/media/mp4.py" = 1369
+"core/models/engine_wire.py" = 1165
+"core/sections/hybrid.py" = 829
+"core/sections/mp4_writer.py" = 1072
+"core/sources/file_downloader.py" = 1275
+"core/sources/hls_aes_downloader.py" = 868
+"core/sources/m3u8_downloader.py" = 915
+"core/utils/ffmpeg.py" = 1245
