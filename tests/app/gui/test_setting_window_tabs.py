@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 from tests.qt_platform import NATIVE_SWITCH
 from tests.support import os_key_input
 from tests.support.settings_db import read_rows, read_settings, write_rows

@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from core.models.events import ProgressEvent
 from tests.app.gui.test_download_viewmodel_contract import Wired, _make_item

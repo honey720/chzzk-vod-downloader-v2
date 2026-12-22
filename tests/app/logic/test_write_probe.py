@@ -15,9 +15,9 @@ from collections.abc import Iterator
 import pytest
 
 import app.viewmodels.content_viewmodel as cvm_mod
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.content_viewmodel import ContentViewModel, probe_writable
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from typing import Never
 
@@ -33,7 +33,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 class TestProbeWritable:

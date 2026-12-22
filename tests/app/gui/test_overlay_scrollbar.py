@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.viewmodels.card_display as card_display
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.widgets import overlay_scrollbar, step_scroll
 from app.widgets.overlay_scrollbar import OverlayScrollBar
 from tests.app.gui import card_helpers

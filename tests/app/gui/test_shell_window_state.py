@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QApplication
 import app.system.settings as settings_module
 import CVDv2 as main_module
 import app.theme as theme
-from app.views.mainWindow import VodDownloader, clamp_to_available
+from app.views.main_window import VodDownloader, clamp_to_available
 from tests.app.gui.card_helpers import (
     drop_new_top_levels,
     resize_to,

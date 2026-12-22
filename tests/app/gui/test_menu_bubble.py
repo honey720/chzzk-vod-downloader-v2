@@ -16,10 +16,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 import app.theme as theme
 import app.widgets.os_notice as os_notice
 import CVDv2 as main_module
-from app.viewmodels.data import ContentItem
-from app.views import mainWindow as mw_mod
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views import main_window as mw_mod
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from app.widgets.icons import BUBBLE_FILL_TOKENS, BUBBLE_STATES, bubble_pixmap
 from core.models.download_state import DownloadState
 from tests.app.gui import test_footer_bar as footer

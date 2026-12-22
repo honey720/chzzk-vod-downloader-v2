@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Optional
 import config.config as config
 from app.system import settings
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.sections.timecode import format_milliseconds
 from core.utils.logging_setup import RedactingFormatter
 

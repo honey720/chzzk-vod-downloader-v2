@@ -20,12 +20,12 @@ import app.system.settings as settings_module
 import app.system.ui_language as ui_language
 import app.theme as theme
 import app.viewmodels.save_location as save_location_module
-import app.views.dialog as dialog_module
+import app.views.settings_dialog as dialog_module
 import CVDv2 as main_module
 from app.system.free_space import FreeSpaceProbe
 from app.viewmodels import card_display
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.portable_run import pose_as_release_build, set_portable
@@ -52,7 +52,7 @@ def sandbox(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)
     monkeypatch.setattr(FreeSpaceProbe, "value", lambda self, path: 10**12)
     before = snapshot_top_levels()

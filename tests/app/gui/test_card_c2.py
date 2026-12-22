@@ -16,12 +16,12 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 import CVDv2 as main_module
 import app.theme as theme
-import app.widgets.view as view_module
-from app.viewmodels.data import ContentItem
+import app.widgets.card_list as view_module
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.item_state import ItemState
-from app.viewmodels.model import ContentListModel
-from app.widgets.view import ContentListView
-from app.widgets.widget import CARD_BUTTON_NAMES, ContentItemWidget
+from app.viewmodels.content_list_model import ContentListModel
+from app.widgets.card_list import ContentListView
+from app.widgets.card import CARD_BUTTON_NAMES, ContentItemWidget
 from core.media.dash import parse_dash_manifest
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
@@ -76,8 +76,8 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", DEFAULT_DIR)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", DEFAULT_DIR)
 
 
 @pytest.fixture(autouse=True)
@@ -565,7 +565,7 @@ class TestStopAndDelete:
         """
         from types import SimpleNamespace
 
-        from app.views.mainWindow import VodDownloader
+        from app.views.main_window import VodDownloader
 
         item, other = _item(DownloadState.RUNNING), _item(DownloadState.RUNNING)
         calls: dict[str, list] = {"stop": [], "remove": []}
@@ -619,11 +619,11 @@ class TestActivate:
     def _record_open(self, monkeypatch) -> list:
         opened: list = []
         monkeypatch.setattr(
-            "app.widgets.widget.QProcess.startDetached",
+            "app.widgets.card.QProcess.startDetached",
             lambda program, args: opened.append(args[-1]) or True,
         )
         monkeypatch.setattr(
-            "app.widgets.widget.QDesktopServices.openUrl",
+            "app.widgets.card.QDesktopServices.openUrl",
             lambda url: opened.append(url.toLocalFile()) or True,
         )
         return opened
@@ -631,7 +631,7 @@ class TestActivate:
     def _record_warning(self, monkeypatch) -> list:
         warned: list = []
         monkeypatch.setattr(
-            "app.widgets.widget.QMessageBox.warning",
+            "app.widgets.card.QMessageBox.warning",
             lambda parent, title, text: warned.append(text),
         )
         return warned
@@ -853,7 +853,7 @@ class TestResolutionStaysOnTheCard:
 
     def _slow_card(self, monkeypatch) -> tuple[ContentItemWidget, _SlowSession]:
         session = _SlowSession()
-        monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: session)
+        monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: session)
         return _card(), session
 
     def test_a_pick_made_before_the_size_arrives_survives(self, qapp, qtbot, monkeypatch) -> None:

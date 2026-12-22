@@ -10,12 +10,12 @@
 "app/theme.py" = 1216
 "app/viewmodels/download_viewmodel.py" = 1357
 "app/viewmodels/section_edit.py" = 1507
-"app/views/dialog.py" = 1789
-"app/views/mainWindow.py" = 1838
+"app/views/settings_dialog.py" = 1789
+"app/views/main_window.py" = 1838
 "app/views/section_dialog.py" = 1332
 "app/widgets/tip_bubble.py" = 851
-"app/widgets/view.py" = 1418
-"app/widgets/widget.py" = 1763
+"app/widgets/card_list.py" = 1418
+"app/widgets/card.py" = 1763
 "core/engine/base.py" = 2369
 "core/engine/transport.py" = 979
 "core/media/mp4.py" = 1369

@@ -3,7 +3,7 @@
 Phase 3(#72~#75)에서 download/download.py·download_m3u8.py·monitor.py·
 monitor_m3u8.py·manager.py에 분산돼 있던 Qt 어댑터(콜백→Signal 변환)를
 download/qt_bridge.py 한 모듈로 수렴했고, #170에서 그 브리지를 소유하는 얇은
-viewmodel(이 클래스)이 mainWindow의 릴레이 슬롯 6개를 흡수했다. B1(#259)에서
+viewmodel(이 클래스)이 main_window의 릴레이 슬롯 6개를 흡수했다. B1(#259)에서
 브리지 자체를 이 클래스로 흡수해 층이 하나가 됐다 — 다운로드 경로의 Signal은
 이 모듈만 emit한다.
 
@@ -47,7 +47,7 @@ from app.system.platform_adapter import begin_background_work, end_background_wo
 from app.system.process_memory import log_process_memory
 from app.system.user_activity import user_interacting
 from app.viewmodels.clock_text import clock_text
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.footer_monitor import TransferReading, transfer_reading
 from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name
 from app.viewmodels.section_edit import take_section_head, watch_section_head
@@ -204,7 +204,7 @@ class DownloadViewModel(QObject):
         self._engineResponsive.connect(self._onEngineResponsive)
         if isinstance(self._service, EngineClient):
             self._service.watch(self._engineDied.emit, self._engineResponsive.emit)
-        # 구 mainWindow.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
+        # 구 main_window.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
         self.progress.connect(content.update_progress)
         self.paused.connect(content.pause)

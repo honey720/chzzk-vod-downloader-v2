@@ -23,7 +23,7 @@ from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.qt_platform import NATIVE_SWITCH
 from tests.support.settings_db import write_settings

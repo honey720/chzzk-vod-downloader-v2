@@ -8,7 +8,7 @@ import pytest
 
 import app.system.settings as settings_module
 import scripts.headless_download as headless
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import (
     ensure_file_name,
     fill_file_name,

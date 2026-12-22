@@ -31,9 +31,9 @@ from PySide6.QtWidgets import QApplication, QWidget
 import CVDv2 as main_module
 import app.theme as theme
 from app.widgets import icons
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.widgets.status_row import RowPart
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import hover_from_tests_only, map_to, unfold
 from typing import Never
@@ -59,8 +59,8 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
 
 
 @pytest.fixture(autouse=True)
@@ -613,7 +613,7 @@ class TestDrawnIconsAreSharedAndFontFree:
         -> 대기 카드의 보이는 pathIcon 아이콘 == "folder_outline"
         -> 호버한 완료 카드의 보이는 openDirectoryButton 아이콘 == "folder"
         """
-        monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/other")
+        monkeypatch.setattr("app.widgets.card._global_download_path", "C:/other")
         waiting = _make_widget(qapp, DownloadState.WAITING)
         finished = _make_widget(qapp, DownloadState.FINISHED)
         finished.setHovered(True)

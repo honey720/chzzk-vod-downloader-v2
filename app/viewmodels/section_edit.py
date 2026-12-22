@@ -29,7 +29,7 @@ from app.system.process_memory import log_process_memory
 from app.system.thread_handoff import start_job
 from app.section_input.basis import SectionBasis
 from app.system.user_activity import user_interacting
-from app.viewmodels.data import (
+from app.viewmodels.content_item import (
     SECTION_CHECK_PENDING,
     SECTION_CHECK_UNVERIFIED,
     ContentItem,

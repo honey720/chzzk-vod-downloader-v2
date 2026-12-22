@@ -4,7 +4,7 @@
 #227의 요구는 "색상값을 한 곳에서만 정의"다. 그런데 색이 필요한 곳이
 두 군데로 갈린다 — (a) 앱 전역 스타일시트(`resources/qss/style.qss`),
 (b) 카드 상태별 테두리처럼 파이썬이 런타임에 골라 적용해야 하는 값
-(`app/widgets/widget.py`). QSS 파일에 색을 직접 박으면 (b)가 파이썬 상수로
+(`app/widgets/card.py`). QSS 파일에 색을 직접 박으면 (b)가 파이썬 상수로
 복제되고, 파이썬에만 두면 QSS가 못 읽는다. 그래서 **정의는 여기 한 곳**
 (`DARK`)에 두고, `.qss`는 `@토큰` 자리표시자만 쓰는 "규칙 파일"로
 남긴다 — 로드 시점에 `load_stylesheet()`가 치환한다.
@@ -17,7 +17,7 @@
 
 그래서 이제 `LIGHT = {...}` 딕셔너리가 `DARK` 옆에 있고, `current_tokens()`가
 `set_color_scheme()`으로 설정된 값을 보고 고른다. `resources/qss/style.qss`와
-호출부(`CVDv2.py`, `app/widgets/widget.py`)는 토큰 *이름*만 알기 때문에 이 변경에
+호출부(`CVDv2.py`, `app/widgets/card.py`)는 토큰 *이름*만 알기 때문에 이 변경에
 손대지 않아도 됐다 — 설계했던 대로다. 실제 OS 감지는 `detect_color_scheme()`이
 한다(`CVDv2.py`가 시작 시점에 호출해 `set_color_scheme()`에 넘긴다). `current_tokens()`
 자체는 감지를 하지 않고 마지막으로 설정된 값만 본다 — 그래야 테스트가 실제
@@ -72,7 +72,7 @@ METRICS = {
     "sectionDeletePadX": 10,  # 구간 행 ✕ 상자 좌우 안쪽 여백(px) — 상자 폭 = 도형 한 변 + 2 × 이 값 + 테두리(#586)
     # ---- 카드 ----
     # 카드 행 안쪽 좌우 여백(px) — 창 바깥 좌우 여백(outerMargin)과 같아 썸네일 왼쪽 끝이 헤더 URL 칸 왼쪽 끝과 같은
-    # x다(설계 §13, #611). 오른쪽은 스크롤바가 보이면 그 폭만큼 줄어 글 끝이 바 안 내용 끝과 같은 x다(view.py)
+    # x다(설계 §13, #611). 오른쪽은 스크롤바가 보이면 그 폭만큼 줄어 글 끝이 바 안 내용 끝과 같은 x다(card_list.py)
     "cardPadding": 12,
     # 카드 행 안쪽 위아래 여백(px) — 행 80 = 9 + 세 줄(62) + 9, 그 밑 구분선 1(설계 §13, #611)
     "cardPadY": 9,
@@ -88,10 +88,10 @@ METRICS = {
     "cardRow2Height": 18,  # 카드 2줄(제목) 높이(px)
     "cardRow3Height": 20,  # 카드 3줄(상태 · 정보) 높이(px) — 설계 §11.3 「3줄 20」
     # 카드 사이(px) — 띠 목록이라 0이다. 행은 구분선(cardSeparator) 하나로 나눈다(설계 §13, #611). 카드 목록
-    # 위아래 여백도 이 값이다(app/widgets/view.py)
+    # 위아래 여백도 이 값이다(app/widgets/card_list.py)
     "cardGap": 0,
     # 카드 버튼 한 변(px) — 그림 칸 16(actionGlyph) 둘레 4씩. 1줄(16)보다 커서 상자 세로 가운데를 1줄 가운데에
-    # 맞춰 위아래로 4씩 넘친다 — 2줄 제목을 덮지 않는다(widget.py::_placeCardButtons, 176j)
+    # 맞춰 위아래로 4씩 넘친다 — 2줄 제목을 덮지 않는다(card.py::_placeCardButtons, 176j)
     "cardButton": 24,
     "cardStatusIcon": 16,  # 3줄 상태 원 아이콘 지름(px) — 메뉴 버블과 같은 그림
     # 고른 행 왼쪽 끝 강조색 세로 띠 폭(px) — 체크 원과 함께 고름을 알린다(바탕은 그대로, #611 176p). 카드 면과

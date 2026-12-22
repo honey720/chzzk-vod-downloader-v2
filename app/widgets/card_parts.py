@@ -538,7 +538,7 @@ class Ui_ContentItemWidget(object):
         self.bodyLayout.setColumnStretch(1, 1)
 
         # 썸네일 — 110×62(줄이기면 68×38). 세로 그림(클립)은 상자 안에서 비율을 지키고 남는 자리를
-        # 그림의 평균색으로 채운다(app/widgets/widget.py::_composeThumbnail)
+        # 그림의 평균색으로 채운다(app/widgets/card.py::_composeThumbnail)
         self.thumbnailLabel = CardThumbnail(self.contentFrame, self.compactThumbnail)
         self.thumbnailLabel.setObjectName("thumbnailLabel")
         self.thumbnailLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -555,7 +555,7 @@ class Ui_ContentItemWidget(object):
         self.topLayout.addWidget(self.channelImageLabel)
         self.channelNameLabel = ElidingLabel(self.topRow, tip_when_elided=True)
         self.channelNameLabel.setObjectName("channelNameLabel")
-        # 최소폭은 app/widgets/widget.py::_clampChannelMinWidth가 이름 길이에 맞춰 조인다. 최대폭은
+        # 최소폭은 app/widgets/card.py::_clampChannelMinWidth가 이름 길이에 맞춰 조인다. 최대폭은
         # 아주 긴 채널명이 날짜를 밀어내지 않게 한다
         self.channelNameLabel.setMinimumWidth(64)
         self.channelNameLabel.setMaximumWidth(150)
@@ -585,7 +585,7 @@ class Ui_ContentItemWidget(object):
 
         # ---- 3줄: 상태 원 아이콘 · 상태 글 ··· 저장 위치 · 정보 ----
         # 위젯 하나가 다섯 항목을 그린다(#232, app/widgets/status_row.py) — 아래 이름은 위젯이 아니라 그 항목이다.
-        # 무엇을 적을지는 app/widgets/widget.py::_fitRow3가 접는 단계로 정한다(#554)
+        # 무엇을 적을지는 app/widgets/card.py::_fitRow3가 접는 단계로 정한다(#554)
         self.statusRow = StatusRow(
             self.contentFrame, theme.METRICS["cardRow3Height"], gap, status_icon
         )
@@ -600,7 +600,7 @@ class Ui_ContentItemWidget(object):
         self.fileSizeLabel = self.statusRow.info  # 정보(해상도 · 크기 · 길이 · 구간)
         self._arrangeThumbnail()
 
-        # ---- 카드 버튼 — 1줄 오른쪽 끝에 겹쳐 놓는다(자리는 widget.py::_placeHover) ----
+        # ---- 카드 버튼 — 1줄 오른쪽 끝에 겹쳐 놓는다(자리는 card.py::_placeHover) ----
         # 덮개(hoverShade)는 버튼 밑의 1줄 글을 카드 바탕으로 덮는 그림이다 — 마우스를 받지 않아
         # 클릭은 밑으로 간다. 버튼 상자도 버튼 사이 빈자리는 마우스를 받지 않는다
         self.hoverShade = HoverShade(self.contentFrame)

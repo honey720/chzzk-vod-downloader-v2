@@ -15,14 +15,14 @@ from collections.abc import Iterator
 import pytest
 
 import app.viewmodels.content_viewmodel as cvm_mod
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.content_viewmodel import ContentViewModel
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from typing import TYPE_CHECKING, Never
 
 if TYPE_CHECKING:
-    from app.views.mainWindow import VodDownloader
+    from app.views.main_window import VodDownloader
 
 NBSP_SUFFIX = "없는\u00a0폴더"  # 존재하지 않는 + 공백 유사 문자 포함
 
@@ -38,7 +38,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 def _metadata(title: str) -> dict:
@@ -115,7 +115,7 @@ class TestDownloadGateLogging:
 class TestFetchGateLogging:
     @pytest.fixture
     def window(self, qapp, monkeypatch) -> "Iterator[tuple[VodDownloader, list[str]]]":
-        import app.views.mainWindow as mw_mod
+        import app.views.main_window as mw_mod
 
         # 팝업은 기록으로 대체한다 — offscreen에서 모달은 테스트를 멈춘다
         warnings = []
@@ -157,13 +157,17 @@ class TestFetchGateLogging:
         gone.rmdir()
         win.urlInput.setText("https://chzzk.naver.com/video/1")
 
-        with caplog.at_level("WARNING", logger="app.views.mainWindow"):
+        with caplog.at_level("WARNING", logger="app.views.main_window"):
             win.fetchButton.click()
 
         assert (
             win.registerError.text() == "Path does not exist."
         )  # 안내 글은 그대로, 자리는 오류 줄(#495)
         assert "조회 거부" in caplog.text
+        # at_level의 logger는 WARNING 이상을 거르지 않는다 — 로거 이름은 기록에서 본다(#863)
+        assert [r.name for r in caplog.records if "조회 거부" in r.getMessage()] == [
+            "app.views.main_window"
+        ]
         assert "\\xa0" in caplog.text
 
     def test_chosen_location_is_logged(self, window, qapp, tmp_path, caplog, monkeypatch) -> None:
@@ -172,7 +176,7 @@ class TestFetchGateLogging:
         chosen = tmp_path / "선택한 폴더"
         chosen.mkdir()
 
-        with caplog.at_level("INFO", logger="app.views.mainWindow"):
+        with caplog.at_level("INFO", logger="app.views.main_window"):
             self._find_folder(win, monkeypatch, chosen)
 
         assert win.saveLocations.current() == str(chosen)

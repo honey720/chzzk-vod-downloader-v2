@@ -30,7 +30,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
 
 import app.system.settings as settings
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 from tests.support.settings_db import read_rows, read_settings, write_rows
 
 AFTER_DOWNLOAD_CHOICES = {"none", "sleep", "shutdown"}

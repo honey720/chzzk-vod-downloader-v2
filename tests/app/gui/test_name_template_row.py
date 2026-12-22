@@ -18,9 +18,9 @@ from pytestqt.qtbot import QtBot
 
 import app.theme as theme
 import app.viewmodels.content_viewmodel as content_viewmodel_module
-from app.viewmodels.data import ContentItem
-from app.views.dialog import TAB_KEYS, SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.viewmodels.content_item import ContentItem
+from app.views.settings_dialog import TAB_KEYS, SettingDialog
+from app.views.main_window import VodDownloader
 from core.models.plan import TimeRange
 from core.utils.paths import release_output_paths
 from app.widgets import tip_bubble
@@ -526,7 +526,7 @@ def test_preview_shows_the_sample_dates_and_numbers(
     오늘 고정, "{live_date} {video_id} {resolution} {added_date}"
     -> 「{live} 10482937 1080p {today}.mp4」
     """
-    monkeypatch.setattr("app.views.dialog.date", _Day)
+    monkeypatch.setattr("app.views.settings_dialog.date", _Day)
     monkeypatch.setattr(_Day, "current", today)
     dialog = opened("{live_date} {video_id} {resolution} {added_date}")
     expected = f"{live} 10482937 1080p {today.isoformat()}.mp4"
@@ -777,7 +777,7 @@ def _started(monkeypatch: pytest.MonkeyPatch) -> list:
     """받기 시작을 엔진에 넘기지 않고 모은다 — 산출물 경로는 정해진 뒤다."""
     started: list = []
     monkeypatch.setattr(
-        "app.views.mainWindow.DownloadViewModel.start", lambda self, item: started.append(item)
+        "app.views.main_window.DownloadViewModel.start", lambda self, item: started.append(item)
     )
     return started
 

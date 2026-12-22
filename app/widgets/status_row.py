@@ -4,7 +4,7 @@
 창 폭을 바꿀 때 카드마다 안쪽 레이아웃이 다시 돈다. 여기서는 항목이 위젯이 아니라 값(`RowPart`)이고,
 자리 · 말줄임은 그리거나 물을 때 지금 폭으로 정한다. 줄의 크기는 글과 무관해서 레이아웃에 알릴 것이 없다.
 
-무엇을 적고 어느 단계로 접을지는 카드(`app/widgets/widget.py::_fitRow3`)가 정한다.
+무엇을 적고 어느 단계로 접을지는 카드(`app/widgets/card.py::_fitRow3`)가 정한다.
 """
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt

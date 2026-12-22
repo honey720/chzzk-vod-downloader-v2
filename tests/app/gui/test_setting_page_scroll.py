@@ -26,7 +26,7 @@ import app.theme as theme
 import app.widgets.overlay_scrollbar as overlay_scrollbar
 import app.widgets.step_scroll as step_scroll
 import CVDv2 as main_module
-from app.views.dialog import TAB_KEYS, SettingDialog
+from app.views.settings_dialog import TAB_KEYS, SettingDialog
 from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.support.settings_db import write_settings
 from tests.app.gui.active_wait import activate_and_wait

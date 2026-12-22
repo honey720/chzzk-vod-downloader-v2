@@ -1,6 +1,6 @@
 """엔진이 예약한 구간 파일 이름이 카드에 오는지 (#818).
 
-mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 세우고, 뷰모델은
+main_window와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 세우고, 뷰모델은
 제품의 엔진 대리(``EngineClient``)와 같은 프로세스 엔진 호스트를 그대로 쓴다. 호스트 아래의
 ``DownloadService``만 대역이다 — 테스트가 엔진처럼 콜백을 부른다. 대역은 이름의 예약을 풀지 않는다
 (다운로더 ``run``이 아직 돌고 있는 것과 같다). 실제 다운로드 · 네트워크는 없다.
@@ -19,10 +19,10 @@ import app.theme as theme
 from app.download.engine_client import EngineClient
 from app.download.logger import DownloadLogger
 from app.viewmodels.content_viewmodel import ContentViewModel
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.name_template import fill_file_name
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.content_spec import stream_spec
 from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
@@ -51,7 +51,7 @@ def _environment(qapp, monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
 
 
@@ -418,7 +418,7 @@ def test_stopping_a_retry_that_fails_with_a_new_record_keeps_the_cards_record_an
 
     구간 셋, `kept-moov.mp4`를 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 정지 → 엔진 대역이
     정지 명령을 받는 자리에서 `late-moov.mp4`를 가리키는 새 기록과 함께 실패 · 워커 끝 → 엔진 끝을
-    기다리고 정리(mainWindow.stopDownload와 같은 차례) (#819)
+    기다리고 정리(main_window.stopDownload와 같은 차례) (#819)
     -> 카드 기록의 moov 경로 == `kept-moov.mp4`, `kept-moov.mp4`가 있다
     """
     item = cards.add()
@@ -448,7 +448,7 @@ def test_stopping_a_retry_that_fails_with_a_new_record_removes_the_new_records_m
 
     구간 셋, `kept-moov.mp4`를 가리키는 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 정지 → 엔진 대역이
     정지 명령을 받는 자리에서 `late-moov.mp4`를 가리키는 새 기록과 함께 실패 · 워커 끝 → 엔진 끝을
-    기다리고 정리(mainWindow.stopDownload와 같은 차례) (#819)
+    기다리고 정리(main_window.stopDownload와 같은 차례) (#819)
     -> `late-moov.mp4`가 없다
     """
     item = cards.add()

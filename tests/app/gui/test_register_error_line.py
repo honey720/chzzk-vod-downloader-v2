@@ -24,8 +24,8 @@ from PySide6.QtWidgets import QApplication, QStyleFactory
 import app.theme as theme
 
 import app.viewmodels.content_viewmodel as content_viewmodel_module
-import app.views.mainWindow as mw_mod
-from app.views.mainWindow import VodDownloader
+import app.views.main_window as mw_mod
+from app.views.main_window import VodDownloader
 from tests.app.gui.card_helpers import hold_style
 from tests.app.gui.error_tip_helpers import PressCounter, click_bubble
 from tests.app.gui.active_wait import activate_and_wait

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 import app.system.settings as settings
 import CVDv2 as main
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 from tests.support.settings_db import write_settings
 
 KOREAN = {"ok": "확인", "save": "저장", "cancel": "취소", "yes": "예(&Y)", "no": "아니요(&N)"}
@@ -145,7 +145,7 @@ class TestKorean:
 
         10곳 = 설정 창 4(다운로드 탭 즐겨찾기 더하기 · 별칭 고치기 거부 경고 #646 포함) · 메인 창 4 ·
         카드 폴더 열기 2(받은 파일 없음 경고 #550 · 열기 실패).
-        목록의 「멈추고 지우기」 확인(`app/widgets/view.py`)은 정적 호출이 아니라 `QMessageBox`
+        목록의 「멈추고 지우기」 확인(`app/widgets/card_list.py`)은 정적 호출이 아니라 `QMessageBox`
         객체라 이 셈에 들지 않는다.
         """
         import re

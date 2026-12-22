@@ -12,7 +12,7 @@
 카드는 만들 때마다 설정을 읽지 않는다 — 1000장 목록이면 DB를 1000번 읽는다. 처음 읽은 값을 이
 모듈이 들고 있고(`current`), 값이 바뀌었으면 `refresh`로 다시 읽는다. 목록 전체가 같은 값을 쓰므로
 카드마다 모양이 섞이지 않는다. 설정 창 저장 · 앱이 다시 활성이 될 때 본 창이 `refresh`를 부르고 달라진
-값을 목록에 건다(`app/views/mainWindow.py` `applyCardDisplay`).
+값을 목록에 건다(`app/views/main_window.py` `applyCardDisplay`).
 """
 
 import logging

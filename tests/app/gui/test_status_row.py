@@ -13,10 +13,10 @@ from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 import CVDv2 as main_module
 import app.theme as theme
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.widgets import tip_bubble
 from app.widgets.status_row import RowPart
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from tests.app.gui.card_helpers import (
@@ -39,7 +39,7 @@ TIP_DELAY_MS = 40  # 글 툴팁 지연 대신 거는 값(ms)
 def _card_world(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """제품 QSS · 다크 테마로 놓고 기본 저장 위치를 "C:/dl"로 둔다 — 끝나면 앱 상태를 되돌린다."""
     hover_from_tests_only(monkeypatch)  # 호버한 카드는 폭이 바뀔 때마다 버튼 상자를 다시 놓는다
-    monkeypatch.setattr("app.widgets.widget._global_download_path", "C:/dl")
+    monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
     monkeypatch.setattr(tip_bubble, "TEXT_TIP_DELAY_MS", TIP_DELAY_MS)
     scheme = "light" if theme.current_tokens() is theme.LIGHT else "dark"
     before = qapp.palette(), qapp.styleSheet()

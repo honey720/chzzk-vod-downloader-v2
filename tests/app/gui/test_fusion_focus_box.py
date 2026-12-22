@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 import app.theme as theme
-import app.widgets.view as view_module
-from app.views.mainWindow import VodDownloader
+import app.widgets.card_list as view_module
+from app.views.main_window import VodDownloader
 from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_dialog_buttons import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _activate,

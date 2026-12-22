@@ -1,6 +1,6 @@
 """구간 다운로드의 카드 표시 — 합친 진행률 · 완료 구간 수 · 컷 단계 문구 · 일부 실패 (#309).
 
-mainWindow와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 최소
+main_window와 같은 배선(ContentViewModel ↔ ContentListView ↔ DownloadViewModel)을 최소
 하네스로 세우고, 엔진 자리는 서비스 대역이 맡는다. 테스트가 엔진처럼 공유 데이터
 (DownloadData)에 구간 상태를 적고 서비스에 등록된 콜백을 불러, 뷰모델 → content → 카드
 위젯까지 실제 시그널로 지나가게 한다. 실제 다운로드 · 네트워크는 없다.
@@ -31,14 +31,14 @@ import CVDv2 as main_module
 import app.theme as theme
 import app.viewmodels.card_display as card_display
 import app.viewmodels.download_viewmodel as download_viewmodel_module
-import app.widgets.widget as widget_module
+import app.widgets.card as widget_module
 from app.download.logger import DownloadLogger
 from app.viewmodels.content_viewmodel import ContentViewModel
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.name_template import fill_file_name
-from app.widgets.view import ContentListView
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card_list import ContentListView
+from app.widgets.card import ContentItemWidget
 from core.engine.base import PostprocessError
 from core.models.download_state import DownloadState
 from core.models.download_task import DownloadTaskModel
@@ -109,7 +109,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
 
 
 @pytest.fixture(autouse=True)
@@ -147,7 +147,7 @@ class FakeService:
 
 
 class WindowHarness(QObject):
-    """mainWindow의 다운로드 배선만 재현한 최소 하네스 — 바운드 메서드로 연결한다."""
+    """main_window의 다운로드 배선만 재현한 최소 하네스 — 바운드 메서드로 연결한다."""
 
     def __init__(self, manager: ContentViewModel, viewmodel: DownloadViewModel) -> None:
         super().__init__()
@@ -161,7 +161,7 @@ class WindowHarness(QObject):
         self.viewmodel.start(item)
 
     def retryCard(self, item: ContentItem) -> None:
-        """mainWindow.onCardRetry와 같은 일을 한다 — 끝낸 구간을 확인하고 카드를 대기로 되돌린다."""
+        """main_window.onCardRetry와 같은 일을 한다 — 끝낸 구간을 확인하고 카드를 대기로 되돌린다."""
         self.viewmodel.prepareRetry(item)
         item.stateMessage = ""
         item.downloadState = DownloadState.WAITING

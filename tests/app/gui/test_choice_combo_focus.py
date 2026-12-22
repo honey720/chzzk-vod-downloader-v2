@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QWidget
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.views.dialog import DISPLAY_KEYS, TAB_KEYS, SettingDialog
+from app.views.settings_dialog import DISPLAY_KEYS, TAB_KEYS, SettingDialog
 from app.widgets.choice_combo import ChoiceCombo
 from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.app.gui.test_card_edit_dialog import _open as open_edit_dialog

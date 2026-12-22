@@ -17,7 +17,7 @@ from app.viewmodels.clock_text import clock_text
 from app.viewmodels.footer_monitor import MonitorSnapshot
 from app.widgets.header_controls import text_width
 from app.widgets.icons import action_pixmap
-from app.widgets.widget import short_time
+from app.widgets.card import short_time
 
 MONITOR_KEYS = ("speed", "remain", "conn", "mem", "free")  # 모니터링 칸의 화면 차례
 # 이름 글 대신 아이콘을 두는 칸 — 뜻은 툴팁(설계 §2 「연결 · 메모리 · 여유에는 툴팁으로 뜻」, 프로토 11v, #536)

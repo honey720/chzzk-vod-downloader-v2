@@ -14,10 +14,10 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from app.viewmodels import card_display
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
-from app.widgets import contentItemWidget
-from app.widgets.widget import ContentItemWidget
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
+from app.widgets import card_parts
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 from tests.app.gui.test_card_c4 import (  # noqa: F401 — 픽스처는 이름으로 쓴다
     _add,
@@ -55,8 +55,8 @@ def animations() -> Iterator[Callable[[bool], None]]:
 @pytest.fixture
 def slow_band(monkeypatch: pytest.MonkeyPatch) -> None:
     """띠가 자라고 줄어드는 시간을 늘린다 — 도는 중의 띠 높이를 잴 수 있게."""
-    monkeypatch.setattr(contentItemWidget, "BAND_GROW_MS", GROW_MS)
-    monkeypatch.setattr(contentItemWidget, "BAND_SHRINK_MS", GROW_MS)
+    monkeypatch.setattr(card_parts, "BAND_GROW_MS", GROW_MS)
+    monkeypatch.setattr(card_parts, "BAND_SHRINK_MS", GROW_MS)
 
 
 @pytest.fixture

@@ -13,7 +13,7 @@ import requests
 import app.download.resolvers as resolvers
 import app.network as network
 from app.network import REQUEST_TIMEOUT, NetworkManager
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from core.media.representations import StreamEntry
 from core.chzzk.playback_tracks import STREAM_NOT_FOUND, StreamSelectionError
 from core.models.content import Content, ContentType, StreamKey, VideoInfo

@@ -20,10 +20,10 @@ import app.theme as theme
 import CVDv2 as main_module
 from app.download.logger import DownloadLogger
 from app.section_input.basis import SectionBasis
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.section_edit import keep_section_head, take_section_head
-from app.views import mainWindow as mw_mod
-from app.views.mainWindow import VodDownloader
+from app.views import main_window as mw_mod
+from app.views.main_window import VodDownloader
 from app.views.section_dialog import SectionEditDialog
 from core.media.representations import StreamEntry
 from core.models.download_state import DownloadState
@@ -86,7 +86,7 @@ def probe(qapp, monkeypatch) -> Iterator[_Probe]:
         raise RuntimeError("network disabled in tests")
 
     fake = _Probe()
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", no_network)
+    monkeypatch.setattr("app.widgets.card.get_thread_session", no_network)
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(section_basis, "probe_section_basis", fake)
     monkeypatch.setattr(mw_mod.QMessageBox, "warning", lambda *a, **k: None)

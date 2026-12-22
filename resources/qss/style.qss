@@ -62,7 +62,7 @@ QToolTip {
  * 하단바 위 선은 카드 행 사이 구분선과 같은 선이다(설계 §13, #611). 바 면(@barBg)은 카드 면에서 한 단계 다른 면이다
  * (#611 176i).
  * 안쪽 여백은 QSS padding이 아니라 레이아웃 마진(theme.METRICS["outerMargin"] · ["barPadY"],
- * app/views/mainWindow.py::_applyLayoutMetrics가 런타임에 건다)이 준다 — 바 안 내용 끝과
+ * app/views/main_window.py::_applyLayoutMetrics가 런타임에 건다)이 준다 — 바 안 내용 끝과
  * 카드 바깥 끝이 같은 두 선에 놓이게 하기 위해서다. */
 QFrame#headerFrame {
     background-color: @barBg;
@@ -129,7 +129,7 @@ QLabel#thumbnailLabel {
 
 /* 3줄(#245 · #550 · #232) — 위젯 하나(app/widgets/status_row.py)가 다섯 항목을 그린다. 글 크기는 줄 전체의
  * 것이고 색은 상태 글의 것이다(저장 위치 · 정보 글은 그리는 코드가 textMuted를 읽는다). `state` 동적 속성은
- * app/widgets/widget.py::applyStateStyle이 건다(진행바와 같은 패턴). */
+ * app/widgets/card.py::applyStateStyle이 건다(진행바와 같은 패턴). */
 #statusRow {
     font-size: @fontSizeMeta;
     color: @textMuted;
@@ -154,14 +154,14 @@ QLabel#thumbnailLabel {
     padding: 0px;
 }
 
-/* 카드 호버 — 바탕 반 단계(#550 · #611 176q). `hover`는 app/widgets/widget.py::setHovered가 심는다 — QSS
- * :hover는 목록이 바뀐 뒤 포인터 밑 카드를 다시 맞출 수 없다(app/widgets/view.py::_rehover) */
+/* 카드 호버 — 바탕 반 단계(#550 · #611 176q). `hover`는 app/widgets/card.py::setHovered가 심는다 — QSS
+ * :hover는 목록이 바뀐 뒤 포인터 밑 카드를 다시 맞출 수 없다(app/widgets/card_list.py::_rehover) */
 #contentFrame[hover="true"] {
     background-color: @cardHoverBg;
 }
 
 /* 완료 · 실패 카드 전체 색조(#554 — 설계 §12.1 카드 배치 · §8의 6). 색은 theme.py가 상태 색의 색상 ·
- * ΔE00 목표로 셈한다. `tint`는 app/widgets/widget.py::applyStateStyle이 심는다. 호버면 그 색조에서 반 단계 */
+ * ΔE00 목표로 셈한다. `tint`는 app/widgets/card.py::applyStateStyle이 심는다. 호버면 그 색조에서 반 단계 */
 #contentFrame[tint="finished"] {
     background-color: @cardTintFinished;
 }
@@ -180,7 +180,7 @@ QLabel#thumbnailLabel {
 
 /* 고른 행(선택 모드, #611 — 설계 §13): 카드 면(색조 카드면 색조 면)에서 한 단계인 중립 선택 면 — 강조색을
  * 섞지 않는다(Windows 11 목록 방식, #611 176q). 고름+호버도 선택 면 그대로다. 왼쪽 강조색 띠는 카드 면이
- * 그린다. `picked`는 app/widgets/contentItemWidget.py::CardFace.setSelected가 심는다. 속성 수가 같은 호버 ·
+ * 그린다. `picked`는 app/widgets/card_parts.py::CardFace.setSelected가 심는다. 속성 수가 같은 호버 ·
  * 색조 규칙보다 뒤에 두어 이기게 하고, 색조 카드는 속성 둘 규칙으로 중립 선택 규칙을 이긴다 */
 #contentFrame[picked="true"] {
     background-color: @cardSelectedBg;
@@ -234,7 +234,7 @@ QPushButton#menuDownloadButton {
 }
 
 /* 메뉴바 메뉴 버튼 모양(#529 — 설계 §11.3 · §11.7): 바 컨트롤 높이(@barControl)는 코드가 건다
- * (mainWindow._applyLayoutMetrics), 모서리는 컨트롤 반경. 위아래 여백은 0으로 두고 글을 높이 가운데에 둔다.
+ * (main_window._applyLayoutMetrics), 모서리는 컨트롤 반경. 위아래 여백은 0으로 두고 글을 높이 가운데에 둔다.
  * 호버 면 · 초점 테두리는 S3-3 */
 QPushButton[role="menu"] {
     border-radius: @controlRadius;
@@ -288,7 +288,7 @@ QPushButton[role="primary"]:disabled {
 }
 
 /* 아이콘 버튼(조작·삭제) — cardButton 정사각 고정이라 여백을 0으로 되돌려야
- * 도형이 안 잘린다. `role`은 app/widgets/contentItemWidget.py가 동적 속성으로 심는다. */
+ * 도형이 안 잘린다. `role`은 app/widgets/card_parts.py가 동적 속성으로 심는다. */
 QPushButton[role="icon"] {
     padding: 0px;
     background-color: transparent;
@@ -314,7 +314,7 @@ QPushButton[role="icon"][interactive="false"]:pressed {
 }
 
 /* 칩(#495 — 설정 창 탭 줄). 면 · 테두리 · 상태는 아래 셸 바 절(#536)이 칠한다 — 고른 칩 = 바 면,
- * 나머지 = 면 · 테두리 없는 글. `role`은 app/views/dialog.py가 심는다. */
+ * 나머지 = 면 · 테두리 없는 글. `role`은 app/views/settings_dialog.py가 심는다. */
 QPushButton[role="filter"] {
     padding: 2px 10px;
     font-size: @fontSizeMeta;
@@ -359,7 +359,7 @@ QDialog QPushButton[role="primary"][keyFocus="true"]:focus {
 }
 
 /* ---------- 설정 창 행 규칙 (#673) ----------
- * 탭 쪽 안 배치는 app/views/dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
+ * 탭 쪽 안 배치는 app/views/settings_dialog.py::_RowStack이 한다 — 행 48(위아래 8 + 컨트롤 32), 라벨 열 ↔ 칸 열 16. 여기는
  * 모양만: 묶음 머리글(왼쪽 · text · 16 굵게 · 면 · 선 없음), 묶음 띠(창 왼쪽 끝 ~ 오른쪽 끝 · 모서리 없음 · 카드 면 ·
  * 위아래 1px 선), 꺼진 옵션명. 행 사이 구분선 · 머리글 아랫줄은 없다 — 묶음 경계는 띠와 머리글 위 여백 24(코드)다.
  * 컨트롤 모서리는 6(controlRadius) — 선택 칸 · 입력 칸 · 즐겨찾기 목록 · 탭 쪽 버튼 · 이 창 대화상자 버튼. 높이 32는
@@ -435,7 +435,7 @@ QStackedWidget#settingsPages QLabel#languageNote {
 
 /* ---------- 셸 바 컨트롤 모양 · 상태 (#536 — 설계 §11.3 · §11.5 · §11.7) ----------
  * 메뉴바 · 헤더바 · 하단바 안의 컨트롤만 — 설정 창 · 편집 창은 설정 메뉴 단계에서 맞춘다.
- * 높이(@barControl)는 코드가 건다(mainWindow._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.
+ * 높이(@barControl)는 코드가 건다(main_window._applyBarControls). 모서리는 컨트롤 반경, 칩도 같다.
  * 누르면 바로 일이 일어나는 버튼(동작 버튼)은 한 규칙(설계 §13, #611): 평소 면 · 테두리 없음, 호버 = 면 barHover,
  * 눌림 = 면 barPressed(호버 면과 고른 면 사이, 176v), 고른 칩 · 켠 선택 버튼 = 면 barSelected(호버는 이 면에서 바 면 쪽으로 반 단계, 176v), 고른 메뉴 = 면 surfaceAlt
  * (테두리 없음), 키보드 초점 = 테두리 강조색.
@@ -919,7 +919,7 @@ QProgressBar::chunk {
 }
 
 /* 카드 하단 진행바(#244 재설계 · #611) — 행 아래끝(구분선 자리)에 겹치는 전체 폭 막대(진행분이 있을 때 — 진행 ·
- * 일시정지 — 보임; 자리는 app/widgets/widget.py::_placeProgressBar). 트랙은 그리지 않는다 — 구분선이 트랙이다
+ * 일시정지 — 보임; 자리는 app/widgets/card.py::_placeProgressBar). 트랙은 그리지 않는다 — 구분선이 트랙이다
  * (설계 §13). 일시정지에서는 [state="paused"]의 muted 색으로 "돌고 있지 않다"를 알린다. */
 #contentFrame QProgressBar {
     background-color: transparent;

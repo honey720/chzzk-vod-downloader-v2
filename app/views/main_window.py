@@ -41,14 +41,14 @@ from app.viewmodels.footer_monitor import MonitorSnapshot, RunResult, combine_re
 from app.viewmodels.menu_bubble import RESULT_STATES, MenuBubble
 from app.viewmodels.path_gates import check_fetch_path
 from app.viewmodels.save_location import SaveLocations, system_download_path
-from app.views.dialog import SettingDialog
+from app.views.settings_dialog import SettingDialog
 from app.views.card_edit_dialog import CardEditDialog
 from app.views.section_dialog import SectionEditDialog
 from app.viewmodels.section_edit import SectionEditViewModel
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.content_viewmodel import ContentViewModel
 import config.config as config
-from app.widgets import widget as content_widget
+from app.widgets import card as content_widget
 from app.widgets.footer_bar import DROP_ORDER, FooterMonitor, RunResultLabel
 from app.widgets.header_controls import BusyButton, SaveLocationButton, SortButton
 from app.widgets.icons import IconButton
@@ -60,7 +60,7 @@ from app.widgets.text_field import TextField
 from app.widgets.focus_ring import KeyFocusMarker, track_input
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips, shortcut_tip
 from app.widgets.os_notice import DownloadEndNotice
-from app.widgets.view import ContentListView
+from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 import app.theme as theme
@@ -594,7 +594,7 @@ class VodDownloader(QMainWindow):
         """
         # 바는 창 끝까지 붙는다 — 바깥 여백 0, 바 · 목록 사이 간격 0(바의 경계선 하나로만 나눈다). 바 안쪽
         # 여백은 세로 barPadY(설계 §11.2) · 가로 outerMargin이다. 가로는 목록 카드의 좌우 여백
-        # (app/widgets/view.py)과 같은 토큰 하나라 바 안 내용 끝과 카드 바깥 끝이 같은 두 선에 놓인다
+        # (app/widgets/card_list.py)과 같은 토큰 하나라 바 안 내용 끝과 카드 바깥 끝이 같은 두 선에 놓인다
         # (§11.1 — #536, 프로토 11b · 한 값만 바꿔도 함께 옮겨 간다, #561). 카드 목록은 창 좌우 끝까지
         # 가서 세로 스크롤바가 창 끝에 붙는다(v2.10.1). 메뉴 버튼 높이는 barControl(#529 — §11.3)
         pad_x, pad_y = theme.METRICS["outerMargin"], theme.METRICS["barPadY"]
@@ -1150,7 +1150,7 @@ class VodDownloader(QMainWindow):
         """창 키 — Ctrl/⌘+Z 되살리기 · 선택 모드의 Esc (#561).
 
         초점 위젯이 받지 않은 키가 여기로 올라온다 — 입력칸은 자기 Ctrl/⌘+Z · Esc를 먼저 받는다. 키는 단축키가 아니라
-        키 이벤트로 받는다(단축키는 창이 활성일 때만 돈다 — `app.widgets.view.is_delete_key`).
+        키 이벤트로 받는다(단축키는 창이 활성일 때만 돈다 — `app.widgets.card_list.is_delete_key`).
         """
         if event.matches(QKeySequence.StandardKey.Undo):
             event.accept()

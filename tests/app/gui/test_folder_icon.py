@@ -13,11 +13,11 @@ from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.system.settings as settings
-import app.widgets.widget as card_module
-from app.viewmodels.data import ContentItem
-from app.views.mainWindow import VodDownloader
+import app.widgets.card as card_module
+from app.viewmodels.content_item import ContentItem
+from app.views.main_window import VodDownloader
 from app.widgets import icons
-from app.widgets.widget import ContentItemWidget
+from app.widgets.card import ContentItemWidget
 from core.models.download_state import DownloadState
 
 GRIDS = (16, 20)  # 폴더가 그려지는 그림 칸 — 메뉴 줄 · 글 옆 · 카드 16, 아이콘만인 헤더 버튼 20(px)

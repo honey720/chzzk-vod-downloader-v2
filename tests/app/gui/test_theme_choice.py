@@ -20,11 +20,11 @@ from pytestqt.qtbot import QtBot
 
 import app.system.settings as settings_module
 import app.theme as theme
-import app.widgets.view as view_module
+import app.widgets.card_list as view_module
 import CVDv2 as main_module
 from app.system.free_space import FreeSpaceProbe
-from app.views.dialog import SettingDialog
-from app.views.mainWindow import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from app.views.main_window import VodDownloader
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.app.gui.test_theme_switch import (
     FIXED_FREE_BYTES,
@@ -243,7 +243,7 @@ def started(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cal
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.widget.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
     # 장면마다 같은 렌더 — 여유 공간 값 · 실제 포인터 위치를 고정한다(test_theme_switch와 같다)
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)
     monkeypatch.setattr(FreeSpaceProbe, "value", lambda self, path: FIXED_FREE_BYTES)
@@ -516,7 +516,7 @@ _START = textwrap.dedent(
     import runpy, sys
     sys.path.insert(0, {root!r})
     import app.theme as theme
-    import app.views.mainWindow as main_window
+    import app.views.main_window as main_window
     from PySide6.QtWidgets import QApplication
     from tests.support.settings_db import write_settings
 

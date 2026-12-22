@@ -13,9 +13,9 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
 
 import app.system.settings as settings
 import app.viewmodels.content_viewmodel as content_viewmodel_module
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.widgets.header_controls import ChoiceMenu
-from app.widgets.widget import abbreviate_path
+from app.widgets.card import abbreviate_path
 
 
 class _IdleFetchJob:
@@ -480,7 +480,7 @@ class TestRowsAndLimits:
         from PySide6.QtWidgets import QMenu
 
         from app.widgets.header_controls import fit_path
-        from app.widgets.widget import path_display_parts
+        from app.widgets.card import path_display_parts
         from tests.app.gui.test_header_layout import _font_whose_rounded_width_elides
 
         last = (

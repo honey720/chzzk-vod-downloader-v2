@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 import app.theme as theme
 import app.system.settings as settings
 import CVDv2 as main_module
-from app.views.dialog import TAB_KEYS, SettingDialog
+from app.views.settings_dialog import TAB_KEYS, SettingDialog
 from tests.support.settings_db import write_settings
 from tests.app.gui.window_resize import resize_synced
 

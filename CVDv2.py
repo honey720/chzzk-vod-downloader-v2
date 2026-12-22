@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import QTranslator, QLocale
 
-from app.views.mainWindow import VodDownloader
+from app.views.main_window import VodDownloader
 from app.system import settings
 import app.theme as theme
 from app.system.crash_diagnostics import crash_if_requested, install_crash_diagnostics

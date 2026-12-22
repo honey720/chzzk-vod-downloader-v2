@@ -10,7 +10,7 @@ from app.system import settings
 from app.system.diagnostics import DiagnosticsReader
 from app.system.ui_language import resolve_language
 from app.viewmodels import card_display
-from app.viewmodels.data import ContentItem
+from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import (
     DEFAULT_FILE_NAME_TEMPLATE,
     MAX_NAME_TEMPLATE,
@@ -33,7 +33,7 @@ from app.widgets.step_scroll import StepScroller
 from app.widgets.template_field import TemplateField
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
-from app.widgets.widget import path_display_parts
+from app.widgets.card import path_display_parts
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,

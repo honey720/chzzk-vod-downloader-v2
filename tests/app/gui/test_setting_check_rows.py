@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QWidget
 import app.system.settings as settings
 import app.theme as theme
 import CVDv2 as main_module
-from app.views.dialog import DISPLAY_KEYS, SettingDialog
+from app.views.settings_dialog import DISPLAY_KEYS, SettingDialog
 from tests.app.gui.card_helpers import tab_reaches_all_controls
 from tests.support.settings_db import write_settings
 from tests.app.gui.active_wait import activate_and_wait
