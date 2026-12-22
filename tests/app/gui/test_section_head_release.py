@@ -25,17 +25,18 @@ import time
 import types
 import weakref
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from pytestqt.qtbot import QtBot
 
 import app.system.process_memory as process_memory
 import app.theme as theme
 import app.viewmodels.section_edit as section_edit_module
 import core.media.mp4 as mp4_module
 import core.sources.file_downloader as fd_module
-import core.utils.ffmpeg as ffmpeg_module
 import core.sections.hybrid as cut_module
 import CVDv2 as main_module
 from app.download.logger import DownloadLogger
@@ -48,6 +49,7 @@ from core.models.download_state import DownloadState
 from core.utils.ffmpeg import get_ffmpeg_exe
 from tests.app.gui.section_input import enter_time
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
+from tests.support.held_ffmpeg import hold_until_suspended
 from tests.support.long_ffmpeg import (
     LONG_RUNNING,
     end_all,
@@ -574,12 +576,16 @@ def test_stopping_during_the_cut_does_not_make_the_app_give_up_waiting_for_the_w
 
 
 def test_pausing_during_the_cut_shows_paused_and_resuming_goes_back_to_cutting(
-    qtbot, window, monkeypatch
+    qtbot: QtBot,
+    window: tuple[VodDownloader, ContentItem],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """구간을 자르는 도중 일시정지하면 카드가 일시정지(아이콘 paused)로 서 있고, 재개하면 "Cutting"으로 돌아가 끝나야 한다.
 
-    경계 GOP를 다시 인코딩하는 ffmpeg를 띄우는 순간에 전역 버튼으로 일시정지(버튼이 눌릴 때까지 테스트가
-    그 ffmpeg를 세워 둔다) → 진행률이 선 뒤 0.8초 지켜봄 → 다시 눌러 재개
+    머리를 다시 인코딩하는 ffmpeg를 붙잡아 둔 채 띄우고 전역 버튼으로 일시정지. 앱의 멈추기가 성공하면
+    놓아준다(#865) → 진행률이 선 뒤 0.8초 지켜봄 → 다시 눌러 재개
+    -> 버튼을 누른 뒤 5초 안에 앱의 멈추기가 성공한다
     -> 일시정지 중: 카드 PAUSED, 상태 아이콘 paused, 상태 문구가 진행률 「N%」(구간 둘 이상이면 「 · 끝낸/전체」)
        뿐이고 "Cutting"이 없다(「Paused」는 아이콘 — inbox 177), 진행률이 0.8초 동안 그대로다,
        그 ffmpeg가 살아 있다, 카드가 완료되지 않았다
@@ -588,19 +594,16 @@ def test_pausing_during_the_cut_shows_paused_and_resuming_goes_back_to_cutting(
     """
     win, item = window
     _give_section(qtbot, win, item)
-    reached, pressed = threading.Event(), threading.Event()
-    audio = []
+    reached, pressed, suspended = threading.Event(), threading.Event(), threading.Event()
+    head: list[subprocess.Popen] = []
 
-    def on_launch(command, process) -> None:
-        if str(command[-1]).endswith(("_head.mp4", "_tail.mp4", "_whole.mp4")):
-            audio.append(process)
-            # 버튼이 눌릴 때까지 막 뜬 ffmpeg를 세워 둔다 — 짧은 단계가 그사이 끝나지 않게.
-            # 풀고 돌아가면 제품이 띄운 직후의 확인에서 일시정지를 보고 멈춘다
-            ffmpeg_module._set_suspended(process, True)
+    def on_launch(command: list[str], process: subprocess.Popen) -> None:
+        if str(command[-1]).endswith("0_head.mp4"):
+            head.append(process)
             reached.set()
-            pressed.wait(30)
-            ffmpeg_module._set_suspended(process, False)
+            pressed.wait(30)  # 돌아가면 제품이 띄운 직후의 확인에서 일시정지를 보고 멈춘다
 
+    hold_until_suspended(monkeypatch, "0_head.mp4", tmp_path / "gate", suspended.set)
     processes = record_processes(monkeypatch, on_launch)
     card = win.listView.widgetFor(item)
     try:
@@ -608,13 +611,14 @@ def test_pausing_during_the_cut_shows_paused_and_resuming_goes_back_to_cutting(
         qtbot.waitUntil(reached.is_set, timeout=FINISH_TIMEOUT)
         win.downloadButton.click()  # 일시정지
         pressed.set()
+        qtbot.waitUntil(suspended.is_set, timeout=5_000)
         _pump()
         _wait_until_progress_stands(qtbot, item)
         first = (item.downloadState, card.statusLabel.text(), item.download_progress)
         paused_icon = card.statusIcon.state()
         qtbot.wait(800)
         second = (item.downloadState, card.statusLabel.text(), item.download_progress)
-        alive = audio[0].poll() is None
+        alive = head[0].poll() is None
 
         win.downloadButton.click()  # 재개
         _pump()
