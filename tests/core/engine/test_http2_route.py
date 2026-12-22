@@ -16,7 +16,7 @@ import requests
 
 import core.engine.base as base_module
 import core.engine.http2_route as route_module
-import core.engine.multiplex as multiplex_module
+import core.engine.multiplex_response as response_module
 from core.engine.base import NetworkLostError
 from core.engine.http2_route import (
     HTTP2_ENV,
@@ -585,14 +585,13 @@ def test_a_stall_is_counted_even_when_the_worker_stops_waiting_for_the_count(
     try:
         with _serve(certificate) as server:
             pool.get(server.url("/status/200"), timeout=10)
-            monkeypatch.setattr(multiplex_module, "_JOIN_SECONDS", 0.0)
+            monkeypatch.setattr(response_module, "_JOIN_SECONDS", 0.0)
             stalled = _StalledGet(pool, server.url("/silent"))
             stalled.cancel_when_stalled(0.3)
             time.sleep(0.6)
             counted = pool.answered_stalls
     finally:
         pool.close()
-        pool._thread.join(FINISH_TIMEOUT)  # 한도를 0으로 줄여 close()가 기다리지 않는다
 
     assert stalled.stalls_when_cut == 0
     assert counted == 1
