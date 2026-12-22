@@ -13,14 +13,17 @@
 - 배압(backpressure, 받는 쪽이 느릴 때 보내는 쪽을 멈추는 것): 스트림 버퍼가 높은 수위를 넘으면 그
   스트림만 ``WRITEFUNC_PAUSE``로 멈추고, 작업자가 꺼내 낮은 수위 아래로 내려가면 재개한다. HTTP/2 흐름
   제어는 스트림마다라 다른 스트림은 계속 받는다
-- 연결 멎음: 일시정지가 아닌 스트림이 모두 ``stall_seconds`` 동안 바이트를 못 받으면 multi handle을
+- 연결 멎음: 받을 스트림이 있는데 연결이 ``stall_seconds`` 동안 바이트를 못 받으면 multi handle을
   새로 만든다(새 연결). 붙어 있던 스트림은 ``TransferCancelled(CANCEL_STALL)``로 끝나 엔진의 멎음
-  재요청 경로를 그대로 탄다
+  재요청 경로를 그대로 탄다. 새 연결의 첫 응답으로 프로토콜을 다시 판정한다
+- 내부 예외: I/O 스레드가 예외로 끝나면 스트림과 그 뒤 요청이 ``TransferCancelled(CANCEL_BROKEN)``로
+  끝난다 — 중지 취소와 달리 엔진이 구간을 다시 넣는다
 
-엔진 연결(다운로드마다 풀 만들기 · 세그먼트 요청만 풀로 보내기 · 켜고 끄기)은 다음 단계에서 한다.
+다운로드마다 풀을 만들고 HTTP/1.1로 넘기는 일은 ``core/engine/http2_route.py``가 한다.
 """
 
 import logging
+import math
 import queue
 import threading
 import time
@@ -31,6 +34,7 @@ import requests
 
 from core.engine.transport import (
     _PUMP_WAIT_SECONDS,
+    CANCEL_BROKEN,
     CANCEL_STALL,
     CANCEL_STOP,
     CurlResponse,
@@ -42,7 +46,7 @@ from core.engine.transport import (
     _report_missing_pycurl,
     _request_error,
     configure_easy,
-    get_thread_session,
+    own_transport,
 )
 
 if TYPE_CHECKING:
@@ -107,7 +111,6 @@ class MultiplexResponse(CurlResponse):
         self._want = 0  # 기다리는 작업자가 버퍼에 채워지기를 바라는 바이트 — 안 기다리면 0
         self._settled = False  # 응답 머리 뒤 최종 주소 · 프로토콜을 읽었다
         self._settle_queued = False  # I/O 스레드의 읽기 목록에 올렸다
-        self._last_byte = time.monotonic()  # 마지막으로 바이트(머리 포함)를 받은 시각 — I/O 스레드
         self._http_version = 0  # libcurl INFO_HTTP_VERSION 값
         self.peak_buffered = 0  # 버퍼가 가장 많이 찼을 때의 바이트 — 배압을 재는 값
 
@@ -120,7 +123,7 @@ class MultiplexResponse(CurlResponse):
 
     def _on_header(self, line: bytes) -> None:
         with self._cond:
-            self._last_byte = time.monotonic()
+            self._pool._hear()
             super()._on_header(line)
             if self._headers_ready and not self._settle_queued:
                 self._settle_queued = True
@@ -138,7 +141,7 @@ class MultiplexResponse(CurlResponse):
                 self._paused = True
                 # libcurl이 이 조각을 들고 있다가 재개하면 다시 넘긴다
                 return self._pool._pause_code
-            self._last_byte = time.monotonic()
+            self._pool._hear()
             if self._watch is not None:
                 self._watch._progress()
             self._chunks.append(data)
@@ -163,8 +166,7 @@ class MultiplexResponse(CurlResponse):
             self._http_version = version
             self._settled = True
             self._cond.notify_all()
-        if self._probe:
-            self._pool._judge(version)
+        self._pool._judge(version)
 
     def _finish_on_io(self, easy: "pycurl.Curl", code: int, message: str) -> None:
         """전송이 끝났을 때 I/O 스레드가 부른다 — 오류면 예외로 바꿔 둔다."""
@@ -337,7 +339,8 @@ class CurlMultiplexPool:
         stall_seconds: float = STALL_SECONDS,
         high_water: int = HIGH_WATER,
         low_water: int = LOW_WATER,
-        fallback: Callable[[], Transport] = get_thread_session,
+        fallback: Callable[[], Transport] = own_transport,
+        on_hold: Callable[[], bool] = lambda: False,
     ) -> None:
         """pycurl을 불러와 I/O 스레드를 띄운다.
 
@@ -346,6 +349,7 @@ class CurlMultiplexPool:
             high_water: 스트림을 멈추는 버퍼 바이트
             low_water: 멈춘 스트림을 다시 받는 버퍼 바이트(high_water보다 작게)
             fallback: 판정이 「h1」일 때 · HEAD에 쓸 전송을 돌려주는 함수. 부른 스레드의 것을 돌려준다
+            on_hold: 다운로드가 일시정지 중인가 — 참인 동안은 연결 멎음으로 세지 않는다
 
         Raises:
             requests.ConnectionError: pycurl을 불러올 수 없을 때 — ``CurlTransport``와 같다
@@ -369,6 +373,13 @@ class CurlMultiplexPool:
         self._verdict: str | None = None  # VERDICT_H2 · VERDICT_H1 · 아직 모름
         self._probing = False  # 판정할 첫 요청이 나가 있다
         self._replacements = 0  # 연결 멎음으로 multi handle을 바꾼 횟수
+        self._on_hold = on_hold
+        self._heard = time.monotonic()  # 연결이 마지막으로 바이트를 받은(받을 것이 생긴) 시각
+        self._answered = False  # 지금 연결이 바이트를 받은 적이 있다
+        self.answered_stalls = 0  # 그 가운데 바이트를 받던 연결이 멎은 것 — 닿지 못한 연결은 뺀다
+        self.longest_stall = 0.0  # 받을 스트림이 있는데 아무것도 받지 못한 가장 긴 시간(초)
+        self.broken = False  # I/O 스레드가 예외로 끝났다
+        self.protocol: str | None = None  # 마지막으로 정한 판정 — 연결을 바꿔 판정을 거둬도 남는다
         self._unsettled: list[
             MultiplexResponse
         ] = []  # 머리를 받고 주소 · 프로토콜을 아직 안 읽은 응답
@@ -442,7 +453,7 @@ class CurlMultiplexPool:
             with self._state:
                 while True:
                     if self._closed or self._closing.is_set():
-                        raise requests.ConnectionError("HTTP/2 pool is closed")
+                        raise self._refusal()
                     if self._verdict is not None:
                         return False
                     if not self._probing:
@@ -479,6 +490,9 @@ class CurlMultiplexPool:
             # 새 연결을 맺기 전에 다중화할 수 있는 연결을 기다린다 — 동시에 나간 요청이 연결을 따로
             # 맺지 않는다
             easy.setopt(pycurl.PIPEWAIT, 1)
+            if timeout is not None:
+                # libcurl은 속도를 1초마다 갱신한다 — 1초로 두면 첫 갱신 전에 잘 받는 스트림도 끊는다
+                easy.setopt(pycurl.LOW_SPEED_TIME, max(2, math.ceil(timeout)))
             easy.setopt(pycurl.HEADERFUNCTION, response._on_header)
             easy.setopt(pycurl.WRITEFUNCTION, response._on_body)
             self._send(("add", response))
@@ -496,21 +510,32 @@ class CurlMultiplexPool:
                 self._commands.put(command)
                 return
         if not quiet:
-            raise requests.ConnectionError("HTTP/2 pool is closed")
+            raise self._refusal()
+
+    def _refusal(self) -> requests.ConnectionError:
+        """끝난 풀에 온 요청에 던질 예외 — 내부 예외로 끝났으면 다시 요청할 수 있는 취소다."""
+        if self.broken:
+            return TransferCancelled(CANCEL_BROKEN)
+        return requests.ConnectionError("HTTP/2 pool is closed")
 
     # ------------------------------------------------------------ 판정
 
     def _judge(self, version: int) -> None:
-        """첫 응답의 HTTP 버전으로 판정을 정한다 — 다운로드 한 번 동안 바꾸지 않는다."""
+        """응답의 HTTP 버전으로 판정을 정한다. 「h2」 뒤에 HTTP/2가 아닌 응답이 오면 「h1」로 바꾼다.
+
+        libcurl이 끊긴 연결을 스스로 다시 맺을 때도 프로토콜이 바뀔 수 있어 응답마다 본다. 「h1」은
+        다운로드가 끝날 때까지 그대로다.
+        """
         import pycurl
 
+        verdict = VERDICT_H2 if version == pycurl.CURL_HTTP_VERSION_2_0 else VERDICT_H1
         with self._state:
-            if self._verdict is not None:
+            if self._verdict in (VERDICT_H1, verdict):
                 return
-            self._verdict = VERDICT_H2 if version == pycurl.CURL_HTTP_VERSION_2_0 else VERDICT_H1
+            self._verdict = self.protocol = verdict
             self._probing = False
             self._state.notify_all()
-        if self._verdict == VERDICT_H2:
+        if verdict == VERDICT_H2:
             logger.info("HTTP/2: on · 1 connection")
         else:
             logger.info("HTTP/2: server answered HTTP/1.1 — per-thread connections")
@@ -520,6 +545,13 @@ class CurlMultiplexPool:
         with self._state:
             self._probing = False
             self._state.notify_all()
+
+    def _judge_again(self) -> None:
+        """「h2」 판정을 거둔다 — 새 연결의 첫 응답이 다시 정하고, 다른 작업자는 그동안 기다린다."""
+        with self._state:
+            if self._verdict == VERDICT_H2:
+                self._verdict = None
+                self._probing = False
 
     # ------------------------------------------------------------ I/O 스레드
 
@@ -541,6 +573,7 @@ class CurlMultiplexPool:
                 if self._multi.select(_SELECT_SECONDS) == -1:
                     time.sleep(_SELECT_SECONDS)
         except Exception:
+            self.broken = True
             logger.exception("HTTP/2 pool I/O thread failed")
         finally:
             self._shut_down()
@@ -578,7 +611,6 @@ class CurlMultiplexPool:
             if response._probe and not response._settled:
                 self._probe_over()
             return
-        response._last_byte = time.monotonic()
         self._active[id(easy)] = (easy, response)
         self._multi.add_handle(easy)
 
@@ -622,9 +654,11 @@ class CurlMultiplexPool:
     def _finished(self, easy: "pycurl.Curl", code: int, message: str) -> None:
         import pycurl
 
-        entry = self._active.pop(id(easy), None)
+        entry = self._active.get(id(easy))
         if entry is not None:
             entry[1]._finish_on_io(easy, code, message)
+            # 끝낸 뒤에 뺀다 — 끝내다 예외가 나도 목록에 남아 있어 _shut_down이 작업자를 깨운다
+            del self._active[id(easy)]
         try:
             self._multi.remove_handle(easy)
         except pycurl.error:
@@ -632,27 +666,40 @@ class CurlMultiplexPool:
         easy.close()
 
     def _watch_stall(self) -> None:
-        """일시정지가 아닌 스트림이 모두 ``stall_seconds`` 동안 바이트가 없으면 연결을 바꾼다.
+        """받을 스트림이 있는데 연결이 ``stall_seconds`` 동안 바이트를 못 받았으면 연결을 바꾼다.
 
         한 스트림만 느린 것은 연결 멎음이 아니다 — 받은 스트림이 하나라도 있으면 바꾸지 않는다.
-        배압으로 멈춘 스트림은 받을 수 없는 것이 당연하므로 뺀다.
+        스트림이 아니라 연결의 마지막 수신 시각을 본다 — 멎은 연결에 새 요청이 붙어도 시계가 다시
+        시작하지 않는다. 배압으로 멈춘 스트림만 있거나 다운로드가 일시정지 중이면 세지 않는다.
+        호스트마다 따로 보지 않는다 — 한 다운로드의 세그먼트는 호스트 하나에서 리다이렉트 없이 온다.
         """
-        live = [response for _easy, response in self._active.values() if not response._paused]
-        if not live:
-            return
         now = time.monotonic()
-        quiet = min(now - response._last_byte for response in live)
+        live = any(not response._paused for _easy, response in self._active.values())
+        if not live or self._on_hold():
+            self._heard = now
+            return
+        quiet = now - self._heard
+        self.longest_stall = max(self.longest_stall, quiet)
         if quiet < self.stall_seconds:
             return
         self._replacements += 1
+        self.answered_stalls += self._answered
         logger.warning(
             "HTTP/2: connection stalled for %.1fs — reconnecting (%d streams)",
             quiet,
             len(self._active),
         )
+        self._judge_again()
         self._drop_all(lambda: TransferCancelled(CANCEL_STALL, quiet))
         self._multi.close()
         self._multi = self._new_multi()
+        self._heard = time.monotonic()
+        self._answered = False
+
+    def _hear(self) -> None:
+        """연결이 바이트(머리 포함)를 받았다고 적는다 — libcurl 콜백이 부른다."""
+        self._heard = time.monotonic()
+        self._answered = True
 
     def _drop_all(self, error: Callable[[], BaseException]) -> None:
         """붙어 있는 모든 스트림을 떼고 error로 끝낸다."""
@@ -669,10 +716,14 @@ class CurlMultiplexPool:
             response._fail(error())
 
     def _shut_down(self) -> None:
-        """I/O 스레드를 끝낼 때 — 새 명령을 막고, 남은 스트림과 넣기 명령을 중지 취소로 끝낸다."""
+        """I/O 스레드를 끝낼 때 — 새 명령을 막고, 남은 스트림과 넣기 명령을 취소로 끝낸다.
+
+        사유는 닫았으면 중지, 예외로 끝났으면 ``CANCEL_BROKEN``이다 — 중지면 엔진이 구간을 버린다.
+        """
+        reason = CANCEL_BROKEN if self.broken else CANCEL_STOP
         with self._send_lock:
             self._closed = True
-        self._drop_all(lambda: TransferCancelled(CANCEL_STOP))
+        self._drop_all(lambda: TransferCancelled(reason))
         while True:
             try:
                 kind, target = self._commands.get_nowait()
@@ -684,7 +735,7 @@ class CurlMultiplexPool:
                     easy = response._easy
                 if easy is not None:
                     easy.close()
-                response._fail(TransferCancelled(CANCEL_STOP))
+                response._fail(TransferCancelled(reason))
             elif kind == "remove":
                 target.close()  # type: ignore[attr-defined]
         self._multi.close()
