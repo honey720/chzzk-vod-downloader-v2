@@ -14,13 +14,16 @@ import app.viewmodels.download_viewmodel as download_viewmodel
 from app.viewmodels.content_item import ContentItem
 from core.models.download_state import DownloadState
 from core.models.events import DownloadCounters
+from core.models.plan import TimeRange
 from core.utils.paths import release_output_paths
 from tests.app.gui.test_section_name_reserve import (  # noqa: F401 — 같은 환경 · 배선
+    SELECTIONS,
     WAIT_MS,
     _Cards,
     _environment,
     _fail_keeping_moov,
     _record_moov_path,
+    _resume_moov_path,
     cards,
 )
 
@@ -207,13 +210,15 @@ def test_finish_with_an_excluded_section_removes_the_old_records_moov_file(
 ) -> None:
     """받을 수 없는 구간을 뺀 다시 받기가 끝나면 카드가 실패로 보이고 옛 기록의 moov 파일이 없어야 한다.
 
-    구간 셋, 기록과 함께 둘째만 실패 → 셋째를 받을 수 없음으로 표시 → ↻ → 다시 시작 → 완료(받는 중 · 정지 중)
-    -> 카드 FAILED, 사유 있음, 새 기록의 moov 경로 None, 옛 moov 파일 없음
+    구간 넷 중 넷째는 받을 수 없음, 기록과 함께 둘째만 실패 → ↻ → 다시 시작 → 완료(받는 중 · 정지 중)
+    -> 다시 받기 제출의 기록 moov 경로 == 그 파일, 카드 FAILED, 사유 있음, 새 기록의 moov 경로 None,
+       옛 moov 파일 없음
     """
-    item = cards.add()
+    item = cards.add((*SELECTIONS, TimeRange(7300.0, 7310.0)))
+    item.section_unfit = frozenset({3})
     moov_path = _fail_keeping_moov(qtbot, cards, item)
-    item.section_unfit = frozenset({2})
     content, calls = _retry(qtbot, cards, item)
+    handed = _resume_moov_path(content)
 
     if stopping:
         _finish_on_stop(qtbot, cards, content, calls)
@@ -221,6 +226,7 @@ def test_finish_with_an_excluded_section_removes_the_old_records_moov_file(
         _finish(content, calls)
         qtbot.waitUntil(lambda: item.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
 
+    assert handed == moov_path
     assert item.downloadState == DownloadState.FAILED
     assert item.stateMessage
     assert item.section_retry is not None
