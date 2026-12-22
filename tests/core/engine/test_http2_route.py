@@ -65,7 +65,7 @@ def _http2_on(monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]) -
 
 
 def _serve(certificate: tuple[Path, Path], **options: object) -> H2TestServer:
-    return H2TestServer(*certificate, size=SIZE, **options)  # type: ignore[arg-type]
+    return H2TestServer(*certificate, **{"size": SIZE, **options})  # type: ignore[arg-type]
 
 
 class RouteRig(Rig):
@@ -86,8 +86,8 @@ def _download(tmp_path: Path, server: H2TestServer) -> RouteRig:
     rig = RouteRig(tmp_path, server)
     rig.start()
     rig.finish()
-    assert rig.output.read_bytes() == CONTENT
     assert rig.failures == []
+    assert rig.output.read_bytes() == CONTENT[: server.size]
     return rig
 
 
@@ -246,6 +246,25 @@ def test_three_stalled_connections_move_the_rest_to_http1_and_the_next_download_
     assert rig.data.failed_threads == 0
     assert second[:2] == ["http/1.1", "h2"]
     assert len(again.summaries()) == 1
+
+
+def test_connections_that_stall_after_the_headers_still_get_an_http1_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """응답 머리만 주고 세 번 멎으면 회선 끊김으로 끝내지 않고 HTTP/1.1로 받아야 한다.
+
+    4파트, 모든 HTTP/2 연결이 머리만 보내고 멎음, STALL_SECONDS · _STALL_CANCEL_SECONDS=0.5,
+    _STALLED_LOST_SECONDS=1.3(세 번째 멎음보다 먼저 지난다)
+    -> 산출물 = 원본, 실패 0, HTTP/2 연결 3개, 까닭 "connection stalled 3 times"
+    """
+    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 1.3)
+    monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", STALL)
+    with _serve(certificate, stall_after=0, stall_connections=99) as server:
+        rig = _download(tmp_path, server)
+        connections = list(server.log.connections)
+
+    assert connections.count("h2") == 3
+    assert rig.summaries()[0].endswith("Switched to HTTP/1.1: connection stalled 3 times")
 
 
 def _break_when_quiet(monkeypatch: pytest.MonkeyPatch) -> None:

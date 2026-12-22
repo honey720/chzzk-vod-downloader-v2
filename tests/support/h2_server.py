@@ -324,6 +324,9 @@ class _H2Connection:
                 del self.trickles[stream_id]
 
     def _pump(self) -> None:
+        if self.server.stall_after == 0 and self.number <= self.server.stall_connections:
+            self.stalled = True  # 응답 머리만 보내고 멎는다
+            self._flush()
         while not self.stalled:
             progressed = False
             for stream_id in list(self.pending):

@@ -59,6 +59,7 @@ class SegmentRoute:
 
     def __init__(self, pool: CurlMultiplexPool) -> None:
         self._pool = pool
+        self._retry_granted = False  # grants_retry()가 참을 돌려준 적이 있다
 
     def switch_reason(self) -> str | None:
         """남은 요청을 HTTP/1.1로 보내는 까닭. HTTP/2로 받고 있으면 None."""
@@ -69,6 +70,19 @@ class SegmentRoute:
         if self._pool.verdict == VERDICT_H1:
             return "server answered HTTP/1.1"
         return None
+
+    def grants_retry(self) -> bool:
+        """멎음 · 풀 예외로 막 넘겼으면 한 번만 참 — 엔진이 회선 끊김 판정의 시간을 다시 센다.
+
+        세 번째 멎음은 회선 끊김 판정(30초)과 거의 같은 때 온다. 다시 세지 않으면 HTTP/1.1로 한 번도
+        요청하지 않고 다운로드가 실패한다. 엔진의 락 안에서 부른다.
+        """
+        if self._retry_granted or not (
+            self._pool.broken or self._pool.answered_stalls >= MAX_ANSWERED_STALLS
+        ):
+            return False
+        self._retry_granted = True
+        return True
 
     def get(
         self,
