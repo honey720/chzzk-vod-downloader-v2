@@ -27,6 +27,7 @@ from core.utils.ffmpeg import FFmpegCancelledError, run_ffmpeg
 import core.sections.ts_cut as ts_cut_module
 from core.sections.hybrid import CutCancelled, CutError
 from core.utils.paths import cut_temp_dir_for
+from tests.support.held_ffmpeg import hold_until_suspended
 from tests.support.long_ffmpeg import (
     LONG_RUNNING,
     end_all,
@@ -575,8 +576,9 @@ def test_cut_paused_during_any_stage_resumes_and_writes_the_same_file(
 ) -> None:
     """컷의 어느 단계가 도는 도중 일시정지해도 그동안 컷이 끝나지 않고, 재개하면 일시정지 없이 자른 것과 같은 파일을 내야 한다.
 
-    mp4, 프레임 35~80. 표의 단계(머리 · 가운데 · 끝 · 오디오 · 잇기)의 ffmpeg가 뜬 직후부터
-    0.6초 동안 일시정지. 0.4초 시점에 그 프로세스가 살아 있는지와 산출물이 다 쓰였는지를 적음
+    mp4, 프레임 35~80. 표의 단계(머리 · 가운데 · 끝 · 오디오 · 잇기)의 ffmpeg를 붙잡아 둔 채
+    띄우고 그 직후 일시정지. 앱의 멈추기가 성공하면 놓아주고, 그때부터 0.6초 뒤 재개. 0.4초
+    시점에 그 프로세스가 살아 있는지와 컷이 돌아왔는지를 적음
     -> 0.4초 시점: 그 단계의 프로세스가 살아 있다(서 있다), 컷이 돌아오지 않았다
     -> 컷이 끝난다, 걸린 시간 >= 0.6초, 산출물의 바이트 == 일시정지 없이 자른 것의 바이트,
        중간 파일 폴더 없음, 띄운 프로세스가 모두 끝났다
@@ -585,17 +587,22 @@ def test_cut_paused_during_any_stage_resumes_and_writes_the_same_file(
     output = str(tmp_path / "out.mp4")
     pause = threading.Event()
     marker = STAGES[stage]
-    armed, seen, returned = [], [], []
+    armed, target, seen, returned = [], [], [], []
 
     def on_launch(command, process) -> None:
-        if any(marker in str(part) for part in command) and not armed:
-            armed.append(time.perf_counter())
-            pause.set()  # 막 뜬 그 프로세스가 도는 도중이다
-            threading.Timer(
-                0.4, lambda: seen.append((process.poll() is None, bool(returned)))
-            ).start()
-            threading.Timer(0.6, pause.clear).start()
+        if any(marker in str(part) for part in command) and not target:
+            target.append(process)
+            pause.set()  # 붙잡힌 채 뜬 그 프로세스가 끝나기 전이다
 
+    def look() -> None:
+        seen.append((target[0].poll() is None, bool(returned)))
+
+    def on_suspended() -> None:
+        armed.append(time.perf_counter())
+        threading.Timer(0.4, look).start()
+        threading.Timer(0.6, pause.clear).start()
+
+    hold_until_suspended(monkeypatch, marker, tmp_path / "gate", on_suspended)
     launched = record_processes(monkeypatch, on_launch)
     guard = _end_if_still_running(launched)
     try:
