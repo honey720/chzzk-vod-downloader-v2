@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,6 +84,7 @@ from core.utils.paths import (
     section_body_path_for,
 )
 from core.sections.selections import SELECTION_OUT_OF_RANGE, SelectionError
+from tests.support.held_ffmpeg import hold_until_suspended
 from tests.support.long_ffmpeg import (
     LONG_RUNNING,
     end_all,
@@ -2289,34 +2291,41 @@ def test_stopping_while_a_section_is_being_cut_ends_ffmpeg_and_the_run_at_once(
 
 
 def test_pausing_while_a_section_is_being_cut_holds_the_cut_until_resumed(
-    server, tmp_path, monkeypatch
+    server: RangeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """구간을 자르는 도중 일시정지하면 컷이 그 자리에서 서고, 재개하면 이어서 끝내야 한다.
 
-    기본 입력, 구간 하나(프레임 35~80). 머리 재인코딩의 ffmpeg가 뜬 직후 일시정지(model.pause())하고
-    1초 뒤 재개. 0.8초 시점에 적음(일시정지가 없으면 컷은 그 전에 끝난다)
+    기본 입력, 구간 하나(프레임 35~80). 머리 재인코딩의 ffmpeg를 붙잡아 둔 채 띄우고 그 직후
+    일시정지(model.pause()). 앱의 멈추기가 성공하면 놓아주고, 그때부터 1초 뒤 재개(#865). 0.8초
+    시점에 적음(일시정지가 없으면 컷은 그 전에 끝난다)
     -> 0.8초 시점: 그 ffmpeg가 살아 있다, 완료 통지 없음, 끝낸 구간 0, 구간 파일이 아직 없다
     -> 재개 뒤: 완료 1회, 실패 없음, 구간 파일이 만들어진다, ffmpeg가 모두 종료 코드 0으로 끝났다
     """
     run = _Run(server, "plain", tmp_path, [TimeRange(_seconds(35), _seconds(80))])
-    paused, during = [], []
+    head: list[subprocess.Popen] = []
+    paused: list[bool] = []
+    during: list[tuple[bool, int, int, list[str]]] = []
 
-    def on_launch(command, process) -> None:
+    def on_launch(command: list[str], process: subprocess.Popen) -> None:
         if command[-1] == "0_head.mp4" and not paused:
-            paused.append(run.data.model.pause())
-            threading.Timer(
-                0.8,
-                lambda: during.append(
-                    (
-                        process.poll() is None,
-                        run.finished,
-                        run.data.sections_done,
-                        sorted(name for name in os.listdir(run.folder) if name.endswith("_1.mp4")),
-                    )
-                ),
-            ).start()
-            threading.Timer(1.0, run.data.model.resume).start()
+            head.append(process)
+            paused.append(run.data.model.pause())  # 붙잡힌 채 뜬 그 프로세스가 끝나기 전이다
 
+    def look() -> None:
+        during.append(
+            (
+                head[0].poll() is None,
+                run.finished,
+                run.data.sections_done,
+                sorted(name for name in os.listdir(run.folder) if name.endswith("_1.mp4")),
+            )
+        )
+
+    def on_suspended() -> None:
+        threading.Timer(0.8, look).start()
+        threading.Timer(1.0, run.data.model.resume).start()
+
+    hold_until_suspended(monkeypatch, "0_head.mp4", tmp_path / "gate", on_suspended)
     processes = record_processes(monkeypatch, on_launch)
     try:
         run.start()
