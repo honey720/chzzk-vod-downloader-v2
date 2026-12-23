@@ -1332,11 +1332,13 @@ class TestBarTickMotion:
             item.download_progress = 40
             card = _card(item)
             card.setObjectName(name)
-            for progress in (50, 60):
-                item.download_progress = progress
-                card.setData(item, 0)
-            assert card._stillPending
             cards.append(card)
+        # 카드를 만드는 동안 이벤트가 처리된다 — 둘 다 만든 뒤에 예약해야 지우기 전에 불리지 않는다
+        for card in cards:
+            for progress in (50, 60):
+                card.item.download_progress = progress
+                card.setData(card.item, 0)
+            assert card._stillPending
         shiboken6.delete(cards[0])
         qtbot.waitUntil(lambda: "kept" in called, timeout=2000)
         qtbot.wait(100)  # 간격의 두 배 — 첫 카드의 예약이 남았으면 이 안에 불린다
