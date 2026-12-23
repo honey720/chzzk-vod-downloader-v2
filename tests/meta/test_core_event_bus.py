@@ -43,10 +43,14 @@ class _Container:
 
 
 class _Scope:
-    """함수 하나와 그 함수가 든 클래스 — 지역 변수를 따라가 컨테이너를 찾는다."""
+    """함수 하나의 이름 범위 — 지역 변수를 따라가 컨테이너를 찾는다.
 
-    def __init__(self, function: _Function, class_name: str) -> None:
-        self.function = function
+    중첩 함수의 본문은 보지 않는다(따로 한 범위다). 여기에 없는 이름은 바깥 함수에서 찾는다.
+    """
+
+    def __init__(self, function: _Function, class_name: str, outer: "_Scope | None") -> None:
+        self._outer = outer
+        self.nodes = list(_own_nodes(function))
         self._class_name = class_name
         # 이름이 같은 함수의 지역 변수를 가르려고 줄 번호를 붙인다
         self._local_owner = f"{function.name}:{function.lineno}"
@@ -55,7 +59,7 @@ class _Scope:
         self.parameters = every - {"self", "cls"}
         # 지역 변수 → 대입한 식(``subs = self._subs.get(k)``) · 도는 식(``for subs in …``)
         self._aliases: dict[str, ast.AST] = {}
-        for node in ast.walk(function):
+        for node in self.nodes:
             if isinstance(node, ast.Assign) and len(node.targets) == 1:
                 pairs = [(node.targets[0], node.value)]
             elif isinstance(node, ast.For | ast.comprehension):
@@ -65,6 +69,13 @@ class _Scope:
             for target, value in pairs:
                 if isinstance(target, ast.Name):
                     self._aliases[target.id] = value
+
+    def _home(self, name: str) -> "_Scope | None":
+        """이름을 정한 범위 — 이 함수부터 바깥으로 찾는다. 모듈 전역이면 None."""
+        scope: _Scope | None = self
+        while scope is not None and name not in scope._aliases and name not in scope.parameters:
+            scope = scope._outer
+        return scope
 
     def container(self, node: ast.AST, depth: int = 0) -> _Container | None:
         """식이 가리키는 컨테이너 — ``list(self._subs.get(k, ()))`` → ``_subs``. 모르면 None."""
@@ -76,11 +87,12 @@ class _Scope:
             own = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
             return _Container(node.attr, self._class_name if own else None)
         if isinstance(node, ast.Name):
-            if node.id in self._aliases:
-                found = self.container(self._aliases[node.id], depth + 1)
-                return found or _Container(node.id, self._local_owner)
-            local = node.id in self.parameters
-            return _Container(node.id, self._local_owner if local else "")
+            home = self._home(node.id)
+            if home is None:
+                return _Container(node.id, "")
+            value = home._aliases.get(node.id)
+            found = home.container(value, depth + 1) if value is not None else None
+            return found or _Container(node.id, home._local_owner)
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr in _READING_METHODS:
                 return self.container(node.func.value, depth + 1)
@@ -90,19 +102,37 @@ class _Scope:
 
     def alias_of(self, node: ast.AST) -> ast.AST:
         """변수면 대입한 식, 아니면 그 식 그대로."""
-        return self._aliases.get(node.id, node) if isinstance(node, ast.Name) else node
+        home = self._home(node.id) if isinstance(node, ast.Name) else None
+        return home._aliases.get(node.id, node) if home is not None else node
 
-    def holds_parameter(self, node: ast.AST) -> bool:
+    def holds_parameter(self, node: ast.AST, depth: int = 0) -> bool:
         """식에 인자가 들어 있는가 — 인자를 옮겨 담은 지역 변수(``saved = handler``)도 센다."""
         for name in _name_nodes(node):
-            current: ast.AST = name
-            for _ in range(10):  # 서로를 가리키는 지역 변수에서 끝없이 돌지 않는다
-                if not isinstance(current, ast.Name):
-                    break
-                if current.id in self.parameters:
-                    return True
-                current = self._aliases.get(current.id, ast.Constant(None))
+            home = self._home(name.id)
+            if home is None:
+                continue
+            if name.id in home.parameters:
+                return True
+            value = home._aliases[name.id]
+            # 서로를 가리키는 지역 변수에서 끝없이 돌지 않는다
+            if (
+                isinstance(value, ast.Name)
+                and depth < 10
+                and home.holds_parameter(value, depth + 1)
+            ):
+                return True
         return False
+
+
+def _own_nodes(function: _Function) -> Iterator[ast.AST]:
+    """함수 본문의 노드 — 중첩 함수 · 클래스의 안쪽은 뺀다."""
+    waiting: list[ast.AST] = list(function.body)
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        yield node
+        waiting.extend(ast.iter_child_nodes(node))
 
 
 def _name_nodes(node: ast.AST) -> list[ast.Name]:
@@ -110,20 +140,22 @@ def _name_nodes(node: ast.AST) -> list[ast.Name]:
     return [n for n in ast.walk(node) if isinstance(n, ast.Name)]
 
 
-def _scopes(node: ast.AST, class_name: str = "") -> Iterator[_Scope]:
+def _scopes(node: ast.AST, class_name: str = "", outer: _Scope | None = None) -> Iterator[_Scope]:
     """모듈 안의 함수 전부 — 메서드 · 중첩 함수까지, 가장 가까운 클래스 이름과 함께."""
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.ClassDef):
-            yield from _scopes(child, child.name)
-            continue
-        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-            yield _Scope(child, class_name)
-        yield from _scopes(child, class_name)
+            yield from _scopes(child, child.name, outer)
+        elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            scope = _Scope(child, class_name, outer)
+            yield scope
+            yield from _scopes(child, class_name, scope)
+        else:
+            yield from _scopes(child, class_name, outer)
 
 
 def _registered(scope: _Scope) -> Iterator[_Container | None]:
     """함수가 인자로 받은 값을 넣는 컨테이너들."""
-    for node in ast.walk(scope.function):
+    for node in scope.nodes:
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -141,11 +173,11 @@ def _called(scope: _Scope) -> Iterator[tuple[_Container | None, int]]:
     """함수가 꺼내서 부르는 컨테이너들과 그 줄 번호."""
     looped = {
         name.id
-        for node in ast.walk(scope.function)
+        for node in scope.nodes
         if isinstance(node, ast.For | ast.comprehension)
         for name in _name_nodes(node.target)
     }
-    for node in ast.walk(scope.function):
+    for node in scope.nodes:
         if not isinstance(node, ast.Call):
             continue
         source = scope.alias_of(node.func)
@@ -269,6 +301,27 @@ class Hub:
     def tell(self, kind, event):
         self._table[kind](event)
 """
+_LOCALS_IN_A_NESTED_FUNCTION = """
+def outer(item):
+    items = []
+    items.append(item)
+
+    def inner():
+        items = []
+        for task in items:
+            task()
+"""
+_CLOSURE_BUS = """
+def hub(handler):
+    targets = []
+
+    def on():
+        targets.append(handler)
+
+    def tell(event):
+        for target in targets:
+            target(event)
+"""
 _SINGLE_CALLBACK = """
 class Engine:
     def __init__(self, on_progress):
@@ -295,6 +348,8 @@ class Engine:
         pytest.param(_SAME_NAME_IN_TWO_CLASSES, [], id="same-name-in-two-classes"),
         pytest.param(_ALIASED_TABLE_BUS, ["_table"], id="aliased-table"),
         pytest.param(_LOCALS_IN_TWO_METHODS, [], id="locals-in-two-methods"),
+        pytest.param(_CLOSURE_BUS, ["targets"], id="closure"),
+        pytest.param(_LOCALS_IN_A_NESTED_FUNCTION, [], id="locals-in-a-nested-function"),
         pytest.param(_SINGLE_CALLBACK, [], id="single-callback"),
     ],
 )

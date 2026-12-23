@@ -70,18 +70,24 @@ def _emits(tree: ast.AST) -> list[ast.Attribute]:
     ]
 
 
-def _signals(tree: ast.AST) -> set[str]:
-    """소스나 클래스 안에서 선언한 Signal 이름(``이름 = Signal(…)``)."""
+def _class_signals(node: ast.ClassDef) -> set[str]:
+    """클래스 본문이 바로 선언한 Signal 이름(``이름 = Signal(…)``) — 중첩 클래스의 것은 뺀다."""
     return {
         target.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == "Signal"
-        for target in node.targets
+        for statement in node.body
+        if isinstance(statement, ast.Assign)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Name)
+        and statement.value.func.id == "Signal"
+        for target in statement.targets
         if isinstance(target, ast.Name)
     }
+
+
+def _signals(tree: ast.Module) -> set[str]:
+    """소스의 모든 클래스가 선언한 Signal 이름."""
+    classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    return set().union(*map(_class_signals, classes))
 
 
 def _emitters() -> dict[str, list[int]]:
@@ -105,7 +111,7 @@ def _own_signals(tree: ast.Module) -> dict[ast.Attribute, set[str]]:
     classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
 
     def declared(node: ast.ClassDef, seen: frozenset[str]) -> set[str]:
-        names = _signals(node)
+        names = _class_signals(node)
         for base in node.bases:
             if isinstance(base, ast.Name) and base.id in classes and base.id not in seen:
                 names |= declared(classes[base.id], seen | {base.id})
@@ -171,6 +177,14 @@ class Child(DownloadViewModel):
     def tell(self):
         self.finished.emit(None)
 """
+_SUBCLASS_AROUND_AN_OWNER = """
+class Child(DownloadViewModel):
+    class Other(QObject):
+        finished = Signal(object)
+
+    def tell(self):
+        self.finished.emit(None)
+"""
 _OWN_SIGNAL_FROM_A_LOCAL_BASE = """
 class Base(QObject):
     finished = Signal(object)
@@ -194,6 +208,7 @@ class Job(QObject):
         pytest.param(_OTHER_OBJECT, 1, id="other-object"),
         pytest.param(_SUBCLASS, 1, id="subclass"),
         pytest.param(_SUBCLASS_BESIDE_AN_OWNER, 1, id="subclass-beside-an-owner"),
+        pytest.param(_SUBCLASS_AROUND_AN_OWNER, 1, id="subclass-around-an-owner"),
         pytest.param(_OWN_SIGNAL_FROM_A_LOCAL_BASE, 0, id="own-signal-from-a-local-base"),
         pytest.param(_OWN_SIGNAL, 0, id="own-signal"),
     ],
