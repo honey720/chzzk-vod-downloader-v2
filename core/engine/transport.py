@@ -757,10 +757,11 @@ class CurlResponse:
             for offset in range(0, len(body), chunk_size):
                 yield body[offset : offset + chunk_size]
             return
+        ready = min(early or chunk_size, chunk_size)  # 이만큼 있으면 줄 수 있다
         while True:
             if self._buffered < chunk_size and not self._done:
                 self._pump(self._filled(chunk_size, early))
-            if self._buffered >= (early or chunk_size) or (self._done and self._buffered):
+            if self._buffered >= ready or (self._done and self._buffered):
                 yield self._take(chunk_size)
                 continue
             if self._error is not None:

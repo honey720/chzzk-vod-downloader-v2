@@ -185,10 +185,10 @@ def test_concurrent_updates_add_up_to_what_every_worker_received(
 
 
 def test_a_part_keeps_only_its_own_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """범위를 무시한 200 응답의 조각이 파트 끝을 넘으면 파트의 몫만 쓰고 세야 한다.
+    """범위를 무시한 200 응답의 조각이 파트 끝을 넘으면 파트의 몫만 쓰고 넘은 것은 버린 바이트여야 한다.
 
     파일 5청크, 파트는 앞 2.5청크. 응답은 200으로 파일 전체(8KB씩)
-    -> 산출물 == 파일의 앞 2.5청크, 받은 양 == 2.5청크
+    -> 산출물 == 파일의 앞 2.5청크, 받은 양 == 2.5청크, 버린 바이트 == 0.5청크
     """
     whole = bytes(range(256)) * (5 * CHUNK // 256)
     size = 5 * CHUNK // 2
@@ -207,6 +207,7 @@ def test_a_part_keeps_only_its_own_bytes(tmp_path: Path, monkeypatch: pytest.Mon
     assert data.completed_threads == 1
     assert output.read_bytes() == whole[:size]
     assert data.total_downloaded_size == size
+    assert data.discarded_bytes == CHUNK // 2
 
 
 def test_a_rejected_resume_leaves_no_kept_bytes_in_the_received_size(

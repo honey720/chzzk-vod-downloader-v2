@@ -224,10 +224,11 @@ class MultiplexResponse(CurlResponse):
         if self._content is not None:
             yield from super().iter_content(chunk_size, early)
             return
+        ready = min(early or chunk_size, chunk_size)
         while True:
             self._pump(self._filled(chunk_size, early), want=chunk_size)
             with self._cond:
-                if self._buffered >= (early or chunk_size) or (self._done and self._buffered):
+                if self._buffered >= ready or (self._done and self._buffered):
                     piece, resume = self._take_locked(chunk_size)
                 elif self._error is not None:
                     raise self._error

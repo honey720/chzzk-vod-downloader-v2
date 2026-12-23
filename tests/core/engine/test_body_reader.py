@@ -112,6 +112,23 @@ def test_a_trickle_is_not_split_below_the_early_size(
     assert min(len(piece) for piece in pieces[:-1]) >= SMALL
 
 
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_an_early_size_above_the_piece_size_loses_nothing(
+    certificate: tuple[Path, Path], protocol: str
+) -> None:
+    """먼저 주는 크기를 조각보다 크게 정해도 본문이 끝까지 와야 한다.
+
+    본문 20KB를 1KB씩 0.02초마다 보냄, chunk_size=8KB, early=64KB
+    -> 바이트 일치, 조각 크기 [8192, 8192, 4096]
+    """
+    size = 20 * KB
+    with _body(certificate, protocol, size, KB, 0.02) as response:
+        pieces = list(response.iter_content(SMALL, early=LARGE))  # type: ignore[call-arg]
+
+    assert b"".join(pieces) == pattern_bytes(0, size - 1)
+    assert [len(piece) for piece in pieces] == [SMALL, SMALL, size - 2 * SMALL]
+
+
 def test_other_responses_are_read_in_the_early_size() -> None:
     """pycurl 응답이 아니면 조각이 다 차야 주므로 8KB씩 읽어야 한다.
 
