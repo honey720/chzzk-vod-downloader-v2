@@ -420,7 +420,9 @@ class TestLifecycleAndCallbacks:
         assert engine.final_progress_calls == 1
         assert states == [DownloadState.RUNNING, DownloadState.FINISHED]
 
-    def test_stop_before_the_finish_transition_does_not_notify_finished(self, file_factory) -> None:
+    def test_stop_before_the_finish_transition_does_not_notify_finished(
+        self, file_factory: FakeEngineFactory
+    ) -> None:
         """엔진이 완료를 알리기 직전에 중지되면 완료 콜백을 부르지 않아야 한다.
 
         받는 중 → 중지(WAITING) → 엔진이 완료 콜백을 부름 (#823)
@@ -443,6 +445,27 @@ class TestLifecycleAndCallbacks:
         assert notified == []
         assert engine.final_progress_calls == 0
         assert handle.state is DownloadState.WAITING
+
+    def test_pause_before_the_finish_transition_still_notifies_finished(
+        self, file_factory: FakeEngineFactory
+    ) -> None:
+        """엔진이 완료를 알리기 직전에 일시정지되면 완료 콜백을 불러야 한다.
+
+        받는 중 → 일시정지(PAUSED) → 엔진이 완료 콜백을 부름 (#823)
+        -> on_finished 1회, 상태 FINISHED
+        """
+        notified: list[str] = []
+        service = DownloadService()
+        handle = service.submit(_make_content(), on_finished=lambda: notified.append("finished"))
+        engine = _first(file_factory)
+        assert engine.started.wait(WAIT)
+
+        handle.pause()
+        _finish(engine)
+
+        assert handle.wait(WAIT)
+        assert notified == ["finished"]
+        assert handle.state is DownloadState.FINISHED
 
     def test_pre_started_model_is_idempotent(self, file_factory) -> None:
         """호출자(브리지)가 먼저 RUNNING 전이를 마쳐도 실행에 지장이 없다."""

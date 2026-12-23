@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 
 import pytest
+from pytestqt.qtbot import QtBot
 
 import app.viewmodels.download_viewmodel as download_viewmodel
 from app.viewmodels.content_item import ContentItem
@@ -30,7 +31,7 @@ from tests.app.gui.test_section_name_reserve import (  # noqa: F401 — 같은 �
 SHORT_WAIT_S = 0.05  # 엔진이 상한 안에 끝나지 않는 순서에서 쓰는 정리 대기 상한(초)
 
 
-def _retry(qtbot, cards: _Cards, item: ContentItem, count: int = 2) -> tuple[object, dict]:  # noqa: F811
+def _retry(qtbot: QtBot, cards: _Cards, item: ContentItem, count: int = 2) -> tuple[object, dict]:  # noqa: F811
     """↻ → 다시 시작. count번째 제출의 (content, 콜백)을 돌려준다."""
     cards.harness.retryCard(item)
     cards.manager.downloadItem()
@@ -53,7 +54,7 @@ def _stop(cards: _Cards) -> None:  # noqa: F811
     cards.qapp.processEvents()
 
 
-def _finish_queued(qtbot, cards: _Cards, content: object, calls: dict) -> None:  # noqa: F811
+def _finish_queued(qtbot: QtBot, cards: _Cards, content: object, calls: dict) -> None:  # noqa: F811
     """완료 통지가 메인 스레드 큐에 있는 채로 정지한다."""
     handle = cards.viewmodel.handle
     _finish(content, calls)
@@ -61,14 +62,14 @@ def _finish_queued(qtbot, cards: _Cards, content: object, calls: dict) -> None: 
     _stop(cards)
 
 
-def _finish_on_stop(qtbot, cards: _Cards, content: object, calls: dict) -> None:  # noqa: F811
+def _finish_on_stop(qtbot: QtBot, cards: _Cards, content: object, calls: dict) -> None:  # noqa: F811
     """엔진이 정지 명령을 받는 자리에서 완료로 끝난다."""
     cards.service.handles[-1].on_stop = lambda: _finish(content, calls)
     _stop(cards)
 
 
 def _finish_queued_worker_running(
-    qtbot,
+    qtbot: QtBot,
     cards: _Cards,  # noqa: F811
     content: object,
     calls: dict,
@@ -91,7 +92,7 @@ ORDERS = pytest.mark.parametrize(
 
 
 @pytest.fixture(autouse=True)
-def _short_wait(request, monkeypatch) -> None:
+def _short_wait(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """워커가 끝나지 않는 순서만 정리 대기 상한을 줄인다."""
     order = getattr(request.node, "callspec", None)
     if order is not None and order.params.get("stop_while_finishing") is (
@@ -102,8 +103,8 @@ def _short_wait(request, monkeypatch) -> None:
 
 @ORDERS
 def test_download_that_finished_while_stopping_shows_as_finished(
-    qtbot,
-    cards,  # noqa: F811
+    qtbot: QtBot,
+    cards: _Cards,  # noqa: F811
     stop_while_finishing: Callable[..., None],
 ) -> None:
     """정리가 끝나기 전에 완료 통지가 오면 카드가 완료로 보이고 기록과 moov 파일이 없어야 한다.
@@ -126,8 +127,8 @@ def test_download_that_finished_while_stopping_shows_as_finished(
 
 @ORDERS
 def test_finish_while_stopping_does_not_start_the_next_card(
-    qtbot,
-    cards,  # noqa: F811
+    qtbot: QtBot,
+    cards: _Cards,  # noqa: F811
     stop_while_finishing: Callable[..., None],
 ) -> None:
     """정지하는 사이 완료가 와도 다음 대기 카드를 시작하지 않아야 한다.
@@ -150,9 +151,9 @@ def test_finish_while_stopping_does_not_start_the_next_card(
 
 
 def test_finish_after_cleanup_keeps_the_cards_record_and_its_moov_file(
-    qtbot,
-    cards,  # noqa: F811
-    monkeypatch,
+    qtbot: QtBot,
+    cards: _Cards,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """정리가 끝난 뒤에 온 완료는 카드를 바꾸지 않고, 카드 기록의 moov 파일이 남아야 한다.
 
@@ -182,8 +183,8 @@ def test_finish_after_cleanup_keeps_the_cards_record_and_its_moov_file(
 
 
 def test_card_removed_with_a_stop_that_met_the_finish_comes_back_as_finished(
-    qtbot,
-    cards,  # noqa: F811
+    qtbot: QtBot,
+    cards: _Cards,  # noqa: F811
 ) -> None:
     """멈추고 지우는 사이 완료된 카드는 되살리면 완료로 보여야 한다.
 
@@ -204,8 +205,8 @@ def test_card_removed_with_a_stop_that_met_the_finish_comes_back_as_finished(
 
 @pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
 def test_finish_with_an_excluded_section_removes_the_old_records_moov_file(
-    qtbot,
-    cards,  # noqa: F811
+    qtbot: QtBot,
+    cards: _Cards,  # noqa: F811
     stopping: bool,
 ) -> None:
     """받을 수 없는 구간을 뺀 다시 받기가 끝나면 카드가 실패로 보이고 옛 기록의 moov 파일이 없어야 한다.
