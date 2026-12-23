@@ -140,6 +140,8 @@ class DownloadViewModel(QObject):
     # 엔진 대리의 읽기 · 감시 스레드에서 emit된다
     _engineDied = Signal()
     _engineResponsive = Signal(bool)
+    # 엔진이 충돌로 죽었다 — 가려진 충돌 기록을 싣는다 (#885). 워커 스레드에서 emit된다
+    engineCrashed = Signal(str)
 
     def __init__(
         self, content, service: DownloadService | EngineClient | None = None, parent=None
@@ -206,7 +208,9 @@ class DownloadViewModel(QObject):
         self._engineDied.connect(self._onEngineDied)
         self._engineResponsive.connect(self._onEngineResponsive)
         if isinstance(self._service, EngineClient):
-            self._service.watch(self._engineDied.emit, self._engineResponsive.emit)
+            self._service.watch(
+                self._engineDied.emit, self._engineResponsive.emit, self.engineCrashed.emit
+            )
         # 구 main_window.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
         self.progress.connect(content.update_progress)

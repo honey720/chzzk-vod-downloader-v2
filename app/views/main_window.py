@@ -43,6 +43,7 @@ from app.viewmodels.path_gates import check_fetch_path
 from app.viewmodels.save_location import SaveLocations, system_download_path
 from app.views.settings_dialog import SettingDialog
 from app.views.card_edit_dialog import CardEditDialog
+from app.views.crash_notice import show_engine_crash_notice
 from app.views.section_dialog import SectionEditDialog
 from app.viewmodels.section_edit import SectionEditViewModel
 from app.viewmodels.content_item import ContentItem
@@ -1083,6 +1084,11 @@ class VodDownloader(QMainWindow):
         self.contentManager.downloadRequested.connect(self.startDownload)
         self.contentManager.stopRequested.connect(self.onStop)
         self.contentManager.finishedAllRequested.connect(self.onDownloadAllFinished)
+        self.downloadViewModel.engineCrashed.connect(self._onEngineCrashed)
+
+    def _onEngineCrashed(self, record: str) -> None:
+        """엔진이 충돌로 죽었다 — 알림 창을 띄운다 (#885)."""
+        show_engine_crash_notice(self, record)
 
     def setupSignals(self) -> None:
         """

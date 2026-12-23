@@ -24,6 +24,8 @@
   차도 부른 스레드(메인)가 막히지 않는다 (#825)
 - 앱이 엔진을 끝낼 때(``close`` · ``kill``)는 ``closing``을 먼저 세운다 — 대리는 그 뒤의 EOF를 엔진의
   죽음으로 세지 않는다. 끝나지 않으면 ``terminate`` → ``KILL_WAIT_SECONDS`` 뒤 ``kill``(설계 3.3)
+- 엔진이 스스로 끝났고 이 엔진이 쓴 충돌 기록이 있으면 ``on_crashed``로 넘긴다 (#885). 통지 EOF를
+  대리에 돌려주기 전에 읽는다 — 대리가 전송을 놓아야 다음 엔진이 뜨고, 그 엔진이 기록을 비운다
 - 엔진이 죽었는지(EOF · ``exited``) · 멈췄는지(heartbeat)를 가리는 일은 대리(``EngineClient``)가 한다
 """
 
@@ -36,11 +38,12 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import BinaryIO
 
 import config.config as config
-from app.download.engine_process import DATA_DIR_FLAG, ENGINE_FLAG
+from app.download.engine_process import DATA_DIR_FLAG, ENGINE_CRASH_NAME, ENGINE_FLAG
+from app.system.crash_diagnostics import read_crash_record
 from core.models.engine_wire import (
     PROTOCOL,
     HeartbeatNotice,
@@ -133,6 +136,13 @@ class ChildProcessTransport:
         self.closing = False
         # 통지 EOF 뒤 강제로 끝내도 엔진의 끝을 확인하지 못했다 — 대리가 다시 끝낸다 (#836)
         self.unended = False
+        # 엔진의 충돌 기록 파일과 띄우기 전의 그 파일 상태(``_file_mark``) — ``launch``가 세운다 (#885)
+        self._crash_path: str | None = None
+        self._crash_mark: tuple[int, int] | None = None
+        self._crash_lock = threading.Lock()
+        self._crash_checked = False  # 충돌 기록을 이미 보았다 — 엔진마다 한 번만 넘긴다
+        # 충돌 기록(가려진 글)을 받을 콜백 — 대리가 세운다. 읽기 · 감시 스레드에서 불린다 (#885)
+        self.on_crashed: Callable[[str], None] | None = None
         self.unusable = False  # 프로토콜 번호가 달라 쓰지 않는 엔진이다 — 대리가 끝낸다
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
         self._commands = io.TextIOWrapper(
@@ -176,6 +186,8 @@ class ChildProcessTransport:
         argv = list(command) if command is not None else engine_command(data_dir)
         windows = sys.platform == "win32"
         flags = _CREATE_NO_WINDOW if windows else 0
+        crash_path = os.path.join(logs_dir, ENGINE_CRASH_NAME)
+        crash_mark = _file_mark(crash_path)
         with open(os.path.join(logs_dir, ENGINE_STDERR_NAME), "wb") as stderr_file:
             process = subprocess.Popen(
                 argv,
@@ -195,6 +207,7 @@ class ChildProcessTransport:
         )
         transport = cls(process.stdin, process.stdout, process)
         transport.own_group = not windows
+        transport._crash_path, transport._crash_mark = crash_path, crash_mark
         return transport
 
     def send(self, line: str) -> None:
@@ -223,6 +236,7 @@ class ChildProcessTransport:
                 died = not self.closing
                 if died:
                     self._died = True
+                    self._report_crash()
                 self._release()
                 if died:
                     self._end_dead_engine()
@@ -255,14 +269,47 @@ class ChildProcessTransport:
         if self.process is None or not self._ended():
             return False
         # 끝난 것을 본 뒤에 closing을 읽는다 — 앱이 끝낸 엔진을 스스로 끝난 것으로 보지 않게
-        if self.own_group and not self.closing:
-            self._died = True
+        if self.closing:
+            return True
+        self._died = True
+        self._report_crash()
+        if self.own_group:
             if self._end_lock.acquire(blocking=False):
                 try:
                     self._reap()
                 finally:
                     self._end_lock.release()
         return True
+
+    def _report_crash(self) -> None:
+        """스스로 끝난 엔진이 충돌 기록을 남겼으면 앱 로그에 적고 ``on_crashed``로 넘긴다 (#885).
+
+        기록이 없으면 넘기지 않는다 — 강제 종료와 메모리 부족은 종료 코드로 가를 수 없고 보일 기록도
+        없다. 파일이 띄우기 전 그대로면 앞 엔진의 기록이라 넘기지 않는다. EOF와 프로세스 끝이 함께
+        와도 한 번만 본다. 늦게 온 쪽은 먼저 온 쪽이 다 읽기를 기다린다 — 그 전에 대리가 전송을
+        놓으면 다음 엔진이 기록을 비운다. 예외를 내지 않는다 — 부르는 스레드가 죽음 처리를 이어 간다.
+        """
+        with self._crash_lock:
+            if self._crash_checked or self._crash_path is None:
+                return
+            self._crash_checked = True
+            try:
+                mark = _file_mark(self._crash_path)
+                if mark is None or mark == self._crash_mark:
+                    return
+                record = read_crash_record(self._crash_path)
+            except OSError:
+                logger.warning("엔진의 충돌 기록을 읽지 못했다", exc_info=True)
+                return
+        if not record:
+            return
+        logger.error("엔진이 충돌로 끝났다 — 충돌 기록:\n%s", record)
+        if self.on_crashed is None:
+            return
+        try:
+            self.on_crashed(record)
+        except Exception:
+            logger.exception("엔진 충돌을 넘기지 못했다")
 
     def _end_dead_engine(self) -> None:
         """스스로 끝난 엔진의 그룹에 남은 프로세스를 kill하고 엔진을 회수한다. 읽기 스레드가 EOF에서 부른다.
@@ -465,6 +512,15 @@ class ChildProcessTransport:
         self.ready = notice
         logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)
         return True
+
+
+def _file_mark(path: str) -> tuple[int, int] | None:
+    """파일의 (수정 시각 ns, 크기) — 그 뒤 파일이 쓰였는지 비교한다. 파일이 없거나 볼 수 없으면 None."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
 
 
 def _signal_group(group: int, sig: int) -> None:

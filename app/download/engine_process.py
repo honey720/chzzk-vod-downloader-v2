@@ -28,7 +28,11 @@ from typing import BinaryIO
 from app.download.logger import DownloadLogger
 from app.download.resolvers import resolve_aes_key, resolve_m3u8_base_url
 from app.system import settings
-from app.system.crash_diagnostics import install_crash_diagnostics
+from app.system.crash_diagnostics import (
+    DEBUG_CRASH_ENGINE,
+    crash_if_requested,
+    install_crash_diagnostics,
+)
 from app.system.platform_adapter import (
     begin_background_work,
     enable_responsive_timing,
@@ -76,6 +80,7 @@ def main(argv: Sequence[str]) -> int:
         settings.DATA_DIR = data_dir  # 앱이 정한 폴더 — 엔진은 판정하지 않는다(설계 11.4-6)
     logging_setup.setup_logging(settings.logs_dir(), file_name=ENGINE_LOG_NAME, console=False)
     install_crash_diagnostics(settings.logs_dir(), ENGINE_CRASH_NAME)
+    crash_if_requested(DEBUG_CRASH_ENGINE)
     enable_responsive_timing()
     logger.info("엔진 프로세스 시작: pid %d · 데이터 폴더 %s", os.getpid(), settings.DATA_DIR)
     host = serve(
