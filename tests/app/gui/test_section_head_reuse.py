@@ -86,7 +86,7 @@ def probe(qapp, monkeypatch) -> Iterator[_Probe]:
         raise RuntimeError("network disabled in tests")
 
     fake = _Probe()
-    monkeypatch.setattr("app.widgets.card.get_thread_session", no_network)
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", no_network)
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(section_basis, "probe_section_basis", fake)
     monkeypatch.setattr(mw_mod.QMessageBox, "warning", lambda *a, **k: None)

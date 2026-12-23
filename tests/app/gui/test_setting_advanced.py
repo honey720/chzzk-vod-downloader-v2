@@ -52,7 +52,7 @@ def sandbox(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)
     monkeypatch.setattr(FreeSpaceProbe, "value", lambda self, path: 10**12)
     before = snapshot_top_levels()

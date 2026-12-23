@@ -83,7 +83,7 @@ class _Response:
 @pytest.fixture
 def parked(monkeypatch) -> _Parked:
     fake = _Parked()
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: fake)
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: fake)
     monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
     return fake
 

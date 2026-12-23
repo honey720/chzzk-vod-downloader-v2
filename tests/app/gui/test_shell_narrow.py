@@ -44,7 +44,7 @@ def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterato
     def no_network() -> Never:
         raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", no_network)
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", no_network)
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(mw_mod.QMessageBox, "information", lambda *a, **k: None)
     before = snapshot_top_levels()

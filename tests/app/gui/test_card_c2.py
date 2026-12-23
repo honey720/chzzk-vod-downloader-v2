@@ -76,7 +76,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.widgets.card._global_download_path", DEFAULT_DIR)
 
 
@@ -853,7 +853,7 @@ class TestResolutionStaysOnTheCard:
 
     def _slow_card(self, monkeypatch) -> tuple[ContentItemWidget, _SlowSession]:
         session = _SlowSession()
-        monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: session)
+        monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: session)
         return _card(), session
 
     def test_a_pick_made_before_the_size_arrives_survives(self, qapp, qtbot, monkeypatch) -> None:

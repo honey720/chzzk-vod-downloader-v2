@@ -66,7 +66,7 @@ def no_network(monkeypatch) -> None:
             """GET 요청은 금지 — 호출 자체가 테스트 실패다."""
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
 
 
 def _make_item(i: int) -> ContentItem:

@@ -103,7 +103,7 @@ def _theme_sandbox(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Itera
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     # 하단바 여유 공간을 두 장면에서 같게 고정한다 — 실제 디스크를 장면마다 비동기로 재면 값(0.1GB 단위)이나
     # 측정이 끝나는 시점이 갈려 하단바만 다른 화소가 났다(#531). 하단바는 비교 범위에 그대로 둔다
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)

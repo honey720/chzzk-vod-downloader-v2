@@ -70,7 +70,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     # 테스트 아이템의 기본 경로를 전역 설정 경로로 등록한다(#245) — 실제
     # 앱은 시작 시 main_window가 밀어 넣는 값이라, 안 넣으면 모든 카드가
     # "전역과 다른 경로"로 판정돼 3줄에 저장 위치가 뜬다.

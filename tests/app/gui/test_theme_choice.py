@@ -243,7 +243,7 @@ def started(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cal
         def get(self, *args: object, **kwargs: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     # 장면마다 같은 렌더 — 여유 공간 값 · 실제 포인터 위치를 고정한다(test_theme_switch와 같다)
     monkeypatch.setattr(FreeSpaceProbe, "request", lambda self, path: None)
     monkeypatch.setattr(FreeSpaceProbe, "value", lambda self, path: FIXED_FREE_BYTES)

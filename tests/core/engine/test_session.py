@@ -83,7 +83,7 @@ def test_content_network_reexports_core_session() -> None:
     """
     assert network._session is session._session
     # get_thread_session·_make_session의 re-export는 #259 B3에서 제거됐다 —
-    # 쓰는 쪽(app/widgets/card.py)이 core.engine.session에서 직접 가져온다
+    # 쓰는 쪽(app/viewmodels/card_fetch.py)이 core.engine.session에서 직접 가져온다
     assert not hasattr(network, "get_thread_session")
     assert not hasattr(network, "_make_session")
 

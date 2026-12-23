@@ -16,6 +16,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel
 
+import app.viewmodels.card_fetch as fetch_module
 import app.widgets.card as widget_module
 from app.system.thread_handoff import MainCall
 from app.viewmodels.content_item import ContentItem
@@ -86,8 +87,8 @@ class _ScriptedSession:
 @pytest.fixture(autouse=True)
 def _isolated(qapp, monkeypatch) -> Iterator[None]:
     """받는 중 목록을 테스트마다 새로 두고 재시도 간격을 0으로 줄인다. 끝에 미룬 지우기를 처리한다."""
-    monkeypatch.setattr(widget_module, "_image_waiters", {})
-    monkeypatch.setattr(widget_module, "IMAGE_RETRY_DELAY", 0.0)
+    monkeypatch.setattr(fetch_module, "_image_waiters", {})
+    monkeypatch.setattr(fetch_module, "IMAGE_RETRY_DELAY", 0.0)
     monkeypatch.setattr(widget_module, "_global_download_path", "C:/dl")
     yield
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -95,7 +96,7 @@ def _isolated(qapp, monkeypatch) -> Iterator[None]:
 
 
 def _use(monkeypatch: pytest.MonkeyPatch, session: _ScriptedSession) -> None:
-    monkeypatch.setattr(widget_module, "get_thread_session", lambda: session)
+    monkeypatch.setattr(fetch_module, "get_thread_session", lambda: session)
 
 
 def _card(qtbot: QtBot, thumbnail: str = "", channel_image: str = "") -> ContentItemWidget:
@@ -125,7 +126,7 @@ def _card(qtbot: QtBot, thumbnail: str = "", channel_image: str = "") -> Content
 
 def _wait_done(qtbot: QtBot, *urls: str) -> None:
     """주소들의 받기가 끝나고 넘긴 결과가 메인 스레드에 닿을 때까지 기다린다."""
-    qtbot.waitUntil(lambda: not any(u in widget_module._image_waiters for u in urls), timeout=5000)
+    qtbot.waitUntil(lambda: not any(u in fetch_module._image_waiters for u in urls), timeout=5000)
     QApplication.processEvents()
 
 
@@ -137,7 +138,7 @@ def _error_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [
         r
         for r in caplog.records
-        if r.name == "app.widgets.card"
+        if r.name == "app.viewmodels.card_fetch"
         and r.levelno == logging.ERROR
         and r.getMessage().startswith("Error loading image from")
     ]
@@ -220,7 +221,7 @@ def test_image_thread_start_failure_leaves_no_waiting_entry(
     """이미지 받기 스레드를 띄우지 못하면 RuntimeError가 나고 받는 중 목록에 그 주소가 없어야 한다.
 
     threading.Thread.start → RuntimeError
-    -> _request_image가 RuntimeError, _image_waiters에 THUMB 없음
+    -> request_image가 RuntimeError, _image_waiters에 THUMB 없음
     """
 
     class _NoThread:
@@ -230,11 +231,11 @@ def test_image_thread_start_failure_leaves_no_waiting_entry(
         def start(self) -> None:
             raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(widget_module, "threading", SimpleNamespace(Thread=_NoThread))
+    monkeypatch.setattr(fetch_module, "threading", SimpleNamespace(Thread=_NoThread))
     owner = QObject()
     with pytest.raises(RuntimeError):
-        widget_module._request_image(MainCall(owner), "thumbnail", THUMB, 62)
-    assert THUMB not in widget_module._image_waiters
+        fetch_module.request_image(MainCall(owner), "thumbnail", THUMB, 62)
+    assert THUMB not in fetch_module._image_waiters
 
 
 def test_same_image_for_two_cards_at_once_is_requested_once(
