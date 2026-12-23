@@ -286,8 +286,9 @@ class ChildProcessTransport:
 
         기록이 없으면 넘기지 않는다 — 강제 종료와 메모리 부족은 종료 코드로 가를 수 없고 보일 기록도
         없다. 파일이 띄우기 전 그대로면 앞 엔진의 기록이라 넘기지 않는다. EOF와 프로세스 끝이 함께
-        와도 한 번만 본다. 늦게 온 쪽은 먼저 온 쪽이 다 읽기를 기다린다 — 그 전에 대리가 전송을
-        놓으면 다음 엔진이 기록을 비운다. 예외를 내지 않는다 — 부르는 스레드가 죽음 처리를 이어 간다.
+        와도 한 번만 본다. 늦게 온 쪽은 먼저 온 쪽이 다 넘기기를 기다린다 — 그 전에 대리가
+        전송을 놓으면 다음 엔진이 기록을 비우고, 죽음 콜백이 충돌 콜백을 앞선다. 예외를 내지 않는다 —
+        부르는 스레드가 죽음 처리를 이어 간다.
         """
         with self._crash_lock:
             if self._crash_checked or self._crash_path is None:
@@ -301,15 +302,15 @@ class ChildProcessTransport:
             except OSError:
                 logger.warning("엔진의 충돌 기록을 읽지 못했다", exc_info=True)
                 return
-        if not record:
-            return
-        logger.error("엔진이 충돌로 끝났다 — 충돌 기록:\n%s", record)
-        if self.on_crashed is None:
-            return
-        try:
-            self.on_crashed(record)
-        except Exception:
-            logger.exception("엔진 충돌을 넘기지 못했다")
+            if not record:
+                return
+            logger.error("엔진이 충돌로 끝났다 — 충돌 기록:\n%s", record)
+            if self.on_crashed is None:
+                return
+            try:
+                self.on_crashed(record)
+            except Exception:
+                logger.exception("엔진 충돌을 넘기지 못했다")
 
     def _end_dead_engine(self) -> None:
         """스스로 끝난 엔진의 그룹에 남은 프로세스를 kill하고 엔진을 회수한다. 읽기 스레드가 EOF에서 부른다.

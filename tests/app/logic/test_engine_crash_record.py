@@ -8,6 +8,7 @@ import logging
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -134,11 +135,9 @@ class _Engine:
         """엔진이 죽지 않고 충돌 기록만 남기게 한다 — Windows에서 처리된 예외가 남기는 것과 같은 상태."""
         self.order("record")
         done = self.orders / "recorded"
-        deadline = threading.Event()
-        for _ in range(int(WAIT / 0.02)):
-            if done.exists():
-                break
-            deadline.wait(0.02)
+        deadline = time.monotonic() + WAIT
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         assert done.exists(), "전제: 기록을 남겼다"
         assert self.record_file.stat().st_size > 0
 
@@ -285,6 +284,39 @@ def test_eof_and_process_end_report_one_crash_once(engine: _Engine) -> None:
         asker.join(WAIT)
 
     assert engine.calls.count("crashed") == 1
+
+
+def test_the_other_end_watcher_waits_until_the_crash_was_handed_over(engine: _Engine) -> None:
+    """충돌 콜백이 도는 동안 프로세스 끝을 본 다른 스레드는 콜백이 끝난 뒤에 돌아와야 한다.
+
+    충돌 콜백을 붙잡음 → 제출 → 엔진 충돌 → 다른 스레드가 exited() → 콜백을 풂
+    -> 풀기 전에는 exited()가 0.3초 동안 돌아오지 않음 · 푼 뒤 돌아옴
+    """
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+
+    def held(_record: str) -> None:
+        entered.set()
+        release.wait(WAIT)
+
+    def ask() -> None:
+        engine.made[0].exited()
+        returned.set()
+
+    engine.client.watch(partial(engine.add, "died"), lambda _responsive: None, held)
+    engine.start()
+    engine.order("crash")
+    assert entered.wait(WAIT)
+    deadline = time.monotonic() + WAIT
+    while not engine.made[0]._ended() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert engine.made[0]._ended(), "전제: 엔진이 끝났다"
+    threading.Thread(target=ask, daemon=True).start()
+
+    early = returned.wait(0.3)
+    release.set()
+
+    assert not early
+    assert returned.wait(WAIT)
 
 
 def test_a_failing_crash_callback_does_not_stop_the_death_handling(engine: _Engine) -> None:
