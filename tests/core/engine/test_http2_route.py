@@ -351,13 +351,14 @@ def test_a_pool_that_cannot_start_leaves_the_download_on_thread_connections(
     assert connections == {"http/1.1"}
 
 
-def test_a_dead_link_ends_as_network_lost_without_moving_to_http1(
+def test_a_dead_link_ends_as_network_lost_after_an_http1_try(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
 ) -> None:
-    """회선이 끊겨 새 연결이 답하지 않으면 전환하지 않고 회선 끊김으로 끝나야 한다.
+    """회선이 끊겨 HTTP/2도 HTTP/1.1도 답하지 않으면 회선 끊김으로 끝나야 한다 (#869).
 
     HEAD 뒤의 연결은 TCP만 맺고 답하지 않음, STALL_SECONDS=0.3, _STALLED_LOST_SECONDS=2.0
-    -> 실패 1개 NetworkLostError, 연결 바꿈 4번 이상, 전환 no
+    -> 실패 1개 NetworkLostError, 연결 바꿈 1번, 까닭 "no answer over HTTP/2", 연결 3개 이상
+       (HEAD · HTTP/2 · HTTP/1.1)
     """
     monkeypatch.setattr(route_module, "STALL_SECONDS", 0.3)
     monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 2.0)
@@ -366,11 +367,13 @@ def test_a_dead_link_ends_as_network_lost_without_moving_to_http1(
         rig.start()
         assert rig.thread is not None
         rig.thread.join(FINISH_TIMEOUT)
+        accepted = server.accepted
 
     assert [type(failure) for failure in rig.failures] == [NetworkLostError]
     (summary,) = rig.summaries()
-    assert int(summary.split("Reconnects: ")[1].split()[0]) >= 4
-    assert summary.endswith("Switched to HTTP/1.1: no")
+    assert "Reconnects: 1 " in summary
+    assert summary.endswith("Switched to HTTP/1.1: no answer over HTTP/2")
+    assert accepted >= 3
 
 
 # ================================================================ 다시 판정 · 멎음 시계

@@ -12,10 +12,19 @@
 import random
 from collections.abc import Callable
 
+import requests
+
 RETRY_FIRST_DELAY = 0.5  # 첫 재요청 전의 대기(초)
 RETRY_MAX_DELAY = 4.0  # 대기의 상한(초) — 두 배씩 늘다가 여기서 멈춘다
 # 대기를 이 비율까지 줄여 흔든다 — 줄이기만 해서 상한을 넘지 않는다
 RETRY_JITTER = 0.1
+
+# 서버의 답이 아니라 연결에서 난 오류 — 엔진의 회선 끊김 판정과 HTTP/1.1 전환이 함께 쓴다 (#329, #869)
+LINK_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
 
 
 def retry_delay(attempt: int, rand: Callable[[], float] = random.random) -> float:

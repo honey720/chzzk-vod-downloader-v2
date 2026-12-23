@@ -17,7 +17,8 @@
   새로 만든다(새 연결). 붙어 있던 스트림은 ``TransferCancelled(CANCEL_STALL)``로 끝나 엔진의 멎음
   재요청 경로를 그대로 탄다. 새 연결의 첫 응답이 프로토콜을 다시 정한다. 엔진이 먼저 취소해도 센다
 - 넘김: 바이트를 받던 연결이 ``stall_limit``번 멎거나 판정이 「h1」로 바뀌면, 그 전에 확인을 통과해
-  들어온 요청을 ``CANCEL_BROKEN``으로 거절한다. 「h1」이면 붙어서 응답을 기다리던 요청도 같게 끝낸다
+  들어온 요청을 ``CANCEL_BROKEN``으로 거절한다. ``retire_unanswered``를 켜면 바이트를 한 번도 주지 않은
+  연결은 한 번만 멎어도 같다(#869). 「h1」이면 붙어서 응답을 기다리던 요청도 같게 끝낸다
 - 내부 예외: I/O 스레드가 예외로 끝나면 스트림과 그 뒤 요청이 ``TransferCancelled(CANCEL_BROKEN)``로
   끝난다 — 중지 취소와 달리 엔진이 구간을 다시 넣는다
 
@@ -144,6 +145,8 @@ class CurlMultiplexPool:
         self._carried = 0.0  # 멎음 취소로 빈 연결이 그때까지 조용했던 시간(초) — 쉬는 동안 멈춘다
         self._answered = False  # 지금 연결이 바이트를 받은 적이 있다
         self.stall_limit: float = math.inf  # answered_stalls가 이만큼이면 새 요청을 받지 않는다
+        self.retire_unanswered = False  # 참이면 답한 적 없는 연결이 한 번 멎을 때 unanswered를 켠다
+        self.unanswered = False  # HTTP/2로 답을 받지 못해 새 요청을 받지 않는다 (#869)
         self.answered_stalls = 0  # 그 가운데 바이트를 받던 연결이 멎은 것 — 닿지 못한 연결은 뺀다
         self.longest_stall = 0.0  # 받을 스트림이 있는데 아무것도 받지 못한 가장 긴 시간(초)
         self.broken = False  # I/O 스레드가 예외로 끝났다
@@ -168,8 +171,8 @@ class CurlMultiplexPool:
 
     @property
     def retired(self) -> bool:
-        """멎음이 ``stall_limit``에 닿아 새 요청을 받지 않는가."""
-        return self.answered_stalls >= self.stall_limit
+        """멎음이 ``stall_limit``에 닿았거나 HTTP/2로 답을 받지 못해 새 요청을 받지 않는가."""
+        return self.unanswered or self.answered_stalls >= self.stall_limit
 
     @property
     def running(self) -> bool:
@@ -495,6 +498,8 @@ class CurlMultiplexPool:
         self.longest_stall = max(self.longest_stall, quiet)
         self._replacements += 1
         self.answered_stalls += self._answered
+        if self.retire_unanswered and not self._answered:
+            self.unanswered = True  # 스트림을 끝내기 전에 켠다 — 깨어난 작업자가 다시 붙지 않는다
         logger.warning(
             "HTTP/2: connection stalled for %.1fs — reconnecting (%d streams)",
             quiet,
