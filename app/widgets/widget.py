@@ -1638,7 +1638,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             if wait > 0:
                 if not self._stillPending:
                     self._stillPending = True
-                    QTimer.singleShot(max(1, math.ceil(wait)), self, self._onStillStep)
+                    # 메서드를 바로 넘기면 컴파일된 실행 파일에서 부를 때마다 메서드의 참조가 하나씩 더 줄어
+                    # 앱이 죽는다 — lambda로 감싼다. context(`self`)는 카드가 사라지면 예약을 취소한다
+                    QTimer.singleShot(max(1, math.ceil(wait)), self, lambda: self._onStillStep())
                 return
             self._stillAt = _now_ms()
         self._stopMotion()
