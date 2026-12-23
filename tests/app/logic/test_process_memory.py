@@ -10,6 +10,8 @@ import app.system.process_memory as process_memory
 from app.system.process_memory import log_process_memory, read_process_memory
 from typing import Never
 
+import pytest
+
 MB = 1024 * 1024
 HELD = 128 * MB  # 새 프로세스가 쥐는 양(바이트) — 파이썬만 띄운 프로세스의 메모리보다 훨씬 크다
 CHILD_TIMEOUT = 60  # 자식 프로세스가 끝나기를 기다리는 한도(초)
@@ -71,14 +73,15 @@ def test_reading_follows_memory_the_process_takes() -> None:
     """프로세스가 128 MiB를 쥐면 읽은 값이 64 MiB 미만에서 128 MiB 이상으로 늘어야 한다.
 
     새 프로세스가 0이 아닌 값으로 채운 128 MiB를 쥠, 읽은 값 가운데 가장 큰 것
-    -> 쥐기 전 < 64 MiB, 쥔 뒤 >= 128 MiB. 읽지 못하는 OS에서는 재지 않는다 (#887)
+    -> 쥐기 전 < 64 MiB, 쥔 뒤 >= 128 MiB. 읽지 못하면 건너뛴다 (#887)
     """
     before, after = _read_around_holding(HELD)
     if not before:
-        return
+        pytest.skip("이 OS에서 프로세스 메모리를 읽지 못했다")
 
     assert max(before.values()) < HELD // 2
-    # 쥔 메모리가 상주하는 한 다른 메모리가 얼마나 빠져도 이보다 작을 수 없다 — 증가량은 그렇지 않다
+    # 다른 메모리가 얼마나 빠져도 쥔 양보다 작을 수 없다 — 증가량은 그렇지 않다. Windows에서 가장 큰
+    # 값은 커밋이라 할당한 양을 잰다. 작업 집합은 메모리가 모자라면 OS가 줄이므로 단언하지 않는다
     assert max(after.values()) >= HELD
 
 
