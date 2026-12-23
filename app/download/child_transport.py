@@ -399,7 +399,12 @@ class ChildProcessTransport:
         if self.process is None:
             return True
         self._kill_requested = True
-        return self._end_process(0.0)
+        ended = self._end_process(0.0)
+        # 읽기 스레드가 충돌 기록을 읽는 중이면 기다린다 — 대리는 이 호출이 돌아온 뒤 새 엔진을 띄우고, 그
+        # 엔진이 기록을 비운다. 저장소가 답하지 않아도 끝내기가 멈추지 않게 한도를 둔다 (#885)
+        if self._crash_lock.acquire(timeout=KILL_WAIT_SECONDS):
+            self._crash_lock.release()
+        return ended
 
     def _end_process(self, grace: float) -> bool:
         """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.

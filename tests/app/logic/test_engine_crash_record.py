@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from app.download import child_transport
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient, EngineJob
 from core.models.content import Content, ContentType
@@ -44,7 +45,8 @@ _ENGINE = textwrap.dedent(
     from app.system import crash_diagnostics
 
     def crash_for_the_test():
-        faulthandler._sigsegv()
+        # 실제 접근 위반 — Windows에서 _sigsegv는 메인 스레드에서 불러야 기록이 남는다
+        faulthandler._read_null()
 
     def obey():
         while True:
@@ -317,6 +319,42 @@ def test_the_other_end_watcher_waits_until_the_crash_was_handed_over(engine: _En
 
     assert not early
     assert returned.wait(WAIT)
+
+
+def test_stopping_waits_for_the_record_being_read(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """충돌 기록을 읽는 중에 그 엔진을 강제 종료하면 다 읽은 뒤에 돌아와야 한다.
+
+    기록 읽기를 붙잡음 → 제출 → 엔진 충돌 → 다른 스레드가 kill() → 읽기를 풂
+    -> 풀기 전에는 kill()이 0.3초 동안 돌아오지 않음 · 푼 뒤 돌아옴 · 기록에 충돌한 함수 이름
+    """
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    read = child_transport.read_crash_record
+
+    def held(path: str) -> str:
+        entered.set()
+        release.wait(WAIT)
+        return read(path)
+
+    def stop() -> None:
+        engine.made[0].kill()
+        returned.set()
+
+    monkeypatch.setattr(child_transport, "read_crash_record", held)
+    monkeypatch.setattr(child_transport, "KILL_WAIT_SECONDS", WAIT)
+    engine.start()
+    engine.order("crash")
+    assert entered.wait(WAIT)
+    threading.Thread(target=stop, daemon=True).start()
+
+    early = returned.wait(0.3)
+    release.set()
+
+    assert not early
+    assert returned.wait(WAIT)
+    engine.wait_for("crashed")
+    assert "crash_for_the_test" in engine.records[0]
 
 
 def test_a_failing_crash_callback_does_not_stop_the_death_handling(engine: _Engine) -> None:
