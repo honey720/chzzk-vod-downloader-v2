@@ -49,7 +49,7 @@ from app.viewmodels.name_template import (
 )
 from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
-from app.download.moov_handoff import discard_record_moov
+from app.download.moov_handoff import discard_record_moov, discard_undeleted_moov_files
 from app.system import settings
 from core.chzzk import metadata_service
 from core.chzzk.metadata_service import MetadataError
@@ -455,7 +455,10 @@ class ContentViewModel(QObject):
         목록의 카드와 지웠지만 되살릴 수 있게 든 카드가 대상이다. 기록은 메모리에만 있어 앱이
         끝나면 그 파일을 쓸 카드가 없다. 받는 중인 다운로드를 멈춘 뒤에 부른다. 엔진이 아직 읽고 있을
         수 있는 카드(``keep``)의 파일은 남긴다 — 비정상 종료로 남은 파일과 같이 #190에서 정리한다.
+        앞서 지우지 못한 파일도 다시 지운다 — 먼저 불러, 여기서 처음 실패한 파일을 바로 되풀이하지
+        않는다 (#823).
         """
+        discard_undeleted_moov_files()
         held = [
             *self.model.items,
             *(item for removal in self._removals for item in removal.items()),

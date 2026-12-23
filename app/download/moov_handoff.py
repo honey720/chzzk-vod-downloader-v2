@@ -7,19 +7,24 @@
 지우는 쪽:
 
 - 엔진 쪽(호스트)이 시도가 끝날 때 넘겨받은 파일을 지운다. 일부 구간 실패의 기록이 가리키는
-  파일과, 완료하지 않은 시도의 이어받기 기록이 가리키는 파일은 남긴다
+  파일과, 이어받기 기록이 가리키는 파일은 남긴다
+- 카드가 완료를 받으면 앱이 카드가 들던 기록의 파일을 지운다 — 정지와 겹쳐 카드가 받지 않은
+  완료면 기록과 함께 남는다 (#823)
 - 카드가 그 기록을 버릴 때(다음 다운로드가 기록을 쓰지 않음 · 지운 카드를 놓음)와 새 기록으로
   바꿀 때는 앱이 옛 기록의 파일을 지운다(``discard_record_moov``) (#819)
 - 정지 · 정리 뒤에 도착해 카드가 받지 않은 실패 기록의 파일은 앱이 지운다 — 앱을 닫으며 멈추기를
   기다리는 사이 온 기록도 같다(``DownloadViewModel.removeThreads``) (#819)
 - 앱을 정상으로 닫을 때 남아 있는 카드 기록의 파일은 앱이 지운다 — 엔진이 멈춘 뒤에
   (``ContentViewModel.discardRetryRecords``)
+- 앱이 지우지 못한 파일(다른 프로그램이 잠금 등)은 경로를 기억했다가 앱을 닫을 때 한 번 더
+  지운다(``discard_undeleted_moov_files``) (#823)
 - 앱이 비정상 종료해 남은 파일과, 닫을 때 엔진이 상한 안에 멈추지 않은 카드의 파일은 #190에서
   정리한다
 """
 
 import logging
 import os
+import threading
 
 from core.media.mp4_index import Mp4Head, PendingMp4Head
 from core.models.engine_wire import FileRef
@@ -27,6 +32,10 @@ from core.models.section_resume import SectionResume
 from core.utils.paths import moov_file_path
 
 logger = logging.getLogger(__name__)
+
+# 지우지 못한 moov 파일의 경로 — 카드가 기록을 버린 뒤에는 이 목록만 그 경로를 안다 (#823)
+_undeleted: set[str] = set()
+_undeleted_lock = threading.Lock()  # 엔진 대리의 읽기 · 감시 스레드도 파일을 지운다
 
 
 def write_moov_file(moov: Mp4Head | PendingMp4Head | None) -> FileRef | None:
@@ -53,7 +62,10 @@ def write_moov_file(moov: Mp4Head | PendingMp4Head | None) -> FileRef | None:
 
 
 def discard_moov_file(moov_file: FileRef | None) -> None:
-    """moov 파일을 지운다. 없으면 아무 일도 없다."""
+    """moov 파일을 지운다. 없으면 아무 일도 없다.
+
+    지우지 못하면 경고를 남기고 경로를 기억한다 — 앱을 닫을 때 다시 지운다 (#823).
+    """
     if moov_file is None:
         return
     try:
@@ -62,6 +74,21 @@ def discard_moov_file(moov_file: FileRef | None) -> None:
         pass
     except OSError:
         logger.warning("moov 파일을 지우지 못했다: %s", moov_file.path, exc_info=True)
+        with _undeleted_lock:
+            _undeleted.add(moov_file.path)
+
+
+def discard_undeleted_moov_files() -> None:
+    """지우지 못해 기억해 둔 moov 파일을 한 번씩 다시 지운다 (#823). 앱을 닫을 때 부른다.
+
+    또 지우지 못하면 경고만 남기고 돌아온다. 파일 이름은 쓸 때마다 새로 짓고(``moov_file_path``)
+    기억한 경로는 카드가 이미 버린 것이라, 다른 다운로드가 쓰는 파일을 지우지 않는다.
+    """
+    with _undeleted_lock:
+        paths = tuple(_undeleted)
+        _undeleted.clear()
+    for path in paths:
+        discard_moov_file(FileRef(path=path, size=0))
 
 
 def discard_record_moov(retry: tuple[object, SectionResume] | None) -> None:
