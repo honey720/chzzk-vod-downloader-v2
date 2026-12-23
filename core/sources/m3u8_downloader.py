@@ -57,6 +57,7 @@ import core.engine.integrity as integrity
 from core.media.hls import parse_media_playlist
 from core.sections.hls_fmp4 import fetch_fmp4_head, segment_file_name, segment_frames
 from core.media.mp4 import Mp4Error
+from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.models.content import Content, ContentType
@@ -816,7 +817,7 @@ class M3U8Downloader(BaseDownloader):
 
                 temp_file = os.path.join(self.temp_dir, f"{index + 1:0{self.width}d}.m4v")
                 with open(temp_file, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
+                    for chunk in read_body(response):
                         if self.state == DownloadState.WAITING:
                             return part_num
                         # 일시정지한 시간은 이 파트의 속도 판정에서 뺀다 — 재개 직후 느린 속도로 끊기지 않게

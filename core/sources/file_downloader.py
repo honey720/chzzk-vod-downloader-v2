@@ -64,6 +64,7 @@ from core.media.mp4 import (
     pending_mp4_head,
     read_mp4_raw,
 )
+from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import (
     DISK_SPACE_SHORT_WHOLE,
@@ -1137,12 +1138,19 @@ class FileDownloader(BaseDownloader):
                 write_elapsed = 0.0
 
                 with self._writer_at(range_start) as f:
-                    for chunk in response.iter_content(chunk_size=8192):
+                    for chunk in read_body(response):
                         if self.state == DownloadState.WAITING:
                             return part_num
                         # 일시정지한 시간은 이 파트의 속도 판정에서 뺀다 — 재개 직후 느린 속도로 끊기지 않게
                         part_start_time += self._wait_while_paused()
 
+                        # 범위를 무시한 200은 파트 뒤의 바이트까지 보낸다 — 파트의 몫만 쓰고, 넘은 것은
+                        # 버린 바이트로 센다 (#877)
+                        excess = downloaded_size + len(chunk) - (end - range_start + 1)
+                        if excess > 0:
+                            chunk = chunk[:-excess]
+                            with self.lock:
+                                self.s.discarded_bytes += excess
                         if chunk:
                             write_start = tm.perf_counter()
                             f.write(chunk)

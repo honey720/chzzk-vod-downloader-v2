@@ -72,6 +72,7 @@ from core.sections.hls_ts import (
     ts_segment_file_name,
 )
 from core.media.mpegts import TsError, parse_ts
+from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.engine.decrypt import DecryptionError, decrypt_segment, looks_like_ts
@@ -791,7 +792,7 @@ class HlsAesDownloader(BaseDownloader):
                 )
 
                 buffer = bytearray()
-                for chunk in response.iter_content(chunk_size=8192):
+                for chunk in read_body(response):
                     if self.state == DownloadState.WAITING:
                         return part_num
                     # 일시정지한 시간은 이 파트의 속도 판정에서 뺀다 — 재개 직후 느린 속도로 끊기지 않게
