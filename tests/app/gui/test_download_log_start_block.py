@@ -57,7 +57,7 @@ def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("config.config.get_app_version", lambda: APP_VERSION)
     monkeypatch.setattr(settings, "is_portable", lambda: False)
     # 로그 포매터는 홈 폴더 경로를 "~"로 바꾼다. 임시 폴더가 홈 아래인 기기에서도 경로 줄이 그대로

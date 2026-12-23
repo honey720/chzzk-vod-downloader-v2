@@ -54,7 +54,7 @@ def no_network(monkeypatch) -> None:
             """GET 요청(썸네일·API) 차단."""
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.network._session", _FailingSession())
 
 

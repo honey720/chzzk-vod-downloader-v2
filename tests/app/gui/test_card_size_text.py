@@ -80,7 +80,7 @@ def _environment(qapp, monkeypatch) -> Iterator[None]:
         def get(self, *args, **kwargs) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.widgets.card._global_download_path", "C:/dl")
     monkeypatch.setattr(DownloadLogger, "_setup_logging", lambda self: None)
     monkeypatch.setattr(mw_mod.QMessageBox, "warning", lambda *a, **k: None)

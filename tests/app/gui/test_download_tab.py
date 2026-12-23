@@ -669,7 +669,7 @@ def fetch_streams(monkeypatch: pytest.MonkeyPatch) -> None:
             raise RuntimeError("network disabled in tests")
 
     monkeypatch.setattr(content_viewmodel_module, "FetchJob", _StreamsFetchJob)
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
 
 
 def _register(qtbot: QtBot, win: VodDownloader, number: int) -> tuple[int, str]:

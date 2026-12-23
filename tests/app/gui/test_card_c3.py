@@ -85,7 +85,7 @@ def no_network(monkeypatch) -> None:
         def get(self, *a, **k) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
     monkeypatch.setattr("app.widgets.card._global_download_path", DEFAULT_DIR)
 
 
@@ -1691,7 +1691,9 @@ class TestChannelDefaultImage:
             def start(self) -> None:
                 self._run()
 
-        monkeypatch.setattr("app.widgets.card.threading", type("T", (), {"Thread": _Inline}))
+        monkeypatch.setattr(
+            "app.viewmodels.card_fetch.threading", type("T", (), {"Thread": _Inline})
+        )
         item = _item()
         item.channel_image_url = "https://images.invalid/channel.png"
         card = _card(item)

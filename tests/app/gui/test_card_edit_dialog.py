@@ -550,7 +550,7 @@ class TestResolution:
                 assert gate.wait(5), "크기 조회 대역의 문이 열리지 않았다"
                 return _Response()
 
-        monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _GatedSession())
+        monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _GatedSession())
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)

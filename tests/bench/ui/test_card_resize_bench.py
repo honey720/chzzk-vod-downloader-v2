@@ -104,7 +104,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         def get(self, *a: object, **k: object) -> Never:
             raise RuntimeError("network disabled in tests")
 
-    monkeypatch.setattr("app.widgets.card.get_thread_session", lambda: _FailingSession())
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _FailingSession())
 
 
 @pytest.fixture(autouse=True)
