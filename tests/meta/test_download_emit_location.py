@@ -63,15 +63,15 @@ def _tree(module: str) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def _emits(tree: ast.Module) -> list[ast.Attribute]:
+def _emits(tree: ast.AST) -> list[ast.Attribute]:
     """소스 안의 ``….emit`` 자리 전부."""
     return [
         node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "emit"
     ]
 
 
-def _signals(tree: ast.Module) -> set[str]:
-    """소스의 클래스가 선언한 Signal 이름(``이름 = Signal(…)``)."""
+def _signals(tree: ast.AST) -> set[str]:
+    """소스나 클래스 안에서 선언한 Signal 이름(``이름 = Signal(…)``)."""
     return {
         target.id
         for node in ast.walk(tree)
@@ -97,13 +97,35 @@ def test_download_path_emits_from_exactly_one_module() -> None:
     assert len(emitters) == 1, f"다운로드 경로의 emit은 한 모듈에만 둔다: {emitters}"
 
 
+def _own_signals(tree: ast.Module) -> dict[ast.Attribute, set[str]]:
+    """``….emit`` 자리 → 그 자리를 감싼 클래스가 스스로 가진 Signal 이름.
+
+    같은 소스에 있는 부모 클래스의 선언까지 센다. 다른 모듈에서 가져온 부모의 것은 세지 않는다.
+    """
+    classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+
+    def declared(node: ast.ClassDef, seen: frozenset[str]) -> set[str]:
+        names = _signals(node)
+        for base in node.bases:
+            if isinstance(base, ast.Name) and base.id in classes and base.id not in seen:
+                names |= declared(classes[base.id], seen | {base.id})
+        return names
+
+    found: dict[ast.Attribute, set[str]] = {}
+    for node in ast.walk(tree):  # 바깥 클래스가 먼저 나온다 — 안쪽 클래스가 덮어쓴다
+        if isinstance(node, ast.ClassDef):
+            names = declared(node, frozenset({node.name}))
+            found.update(dict.fromkeys(_emits(node), names))
+    return found
+
+
 def _foreign_emits(tree: ast.Module, signals: set[str]) -> list[ast.Attribute]:
     """소스에서 ``signals``의 Signal을 emit하는 자리.
 
-    ``self.<이름>.emit``은 그 소스가 같은 이름의 Signal을 선언했을 때만 자기 것으로 보고 뺀다.
-    선언하지 않았으면 상속받은 Signal이다.
+    ``self.<이름>.emit``은 그 클래스가 같은 이름의 Signal을 스스로 가졌을 때만 뺀다. 가지지
+    않았으면 다른 모듈의 부모 클래스에서 상속받은 Signal이다.
     """
-    declared = _signals(tree)
+    own = _own_signals(tree)
     return [
         node
         for node in _emits(tree)
@@ -112,7 +134,7 @@ def _foreign_emits(tree: ast.Module, signals: set[str]) -> list[ast.Attribute]:
         and not (
             isinstance(node.value.value, ast.Name)
             and node.value.value.id == "self"
-            and node.value.attr in declared
+            and node.value.attr in own.get(node, set())
         )
     ]
 
@@ -141,6 +163,22 @@ class Child(DownloadViewModel):
     def tell(self):
         self.finished.emit(None)
 """
+_SUBCLASS_BESIDE_AN_OWNER = """
+class Other(QObject):
+    finished = Signal(object)
+
+class Child(DownloadViewModel):
+    def tell(self):
+        self.finished.emit(None)
+"""
+_OWN_SIGNAL_FROM_A_LOCAL_BASE = """
+class Base(QObject):
+    finished = Signal(object)
+
+class Job(Base):
+    def tell(self):
+        self.finished.emit(None)
+"""
 _OWN_SIGNAL = """
 class Job(QObject):
     finished = Signal(object)
@@ -155,6 +193,8 @@ class Job(QObject):
     [
         pytest.param(_OTHER_OBJECT, 1, id="other-object"),
         pytest.param(_SUBCLASS, 1, id="subclass"),
+        pytest.param(_SUBCLASS_BESIDE_AN_OWNER, 1, id="subclass-beside-an-owner"),
+        pytest.param(_OWN_SIGNAL_FROM_A_LOCAL_BASE, 0, id="own-signal-from-a-local-base"),
         pytest.param(_OWN_SIGNAL, 0, id="own-signal"),
     ],
 )

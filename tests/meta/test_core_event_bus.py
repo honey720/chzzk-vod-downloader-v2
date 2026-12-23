@@ -48,6 +48,8 @@ class _Scope:
     def __init__(self, function: _Function, class_name: str) -> None:
         self.function = function
         self._class_name = class_name
+        # 이름이 같은 함수의 지역 변수를 가르려고 줄 번호를 붙인다
+        self._local_owner = f"{function.name}:{function.lineno}"
         spec = function.args
         every = {arg.arg for arg in [*spec.posonlyargs, *spec.args, *spec.kwonlyargs]}
         self.parameters = every - {"self", "cls"}
@@ -76,9 +78,9 @@ class _Scope:
         if isinstance(node, ast.Name):
             if node.id in self._aliases:
                 found = self.container(self._aliases[node.id], depth + 1)
-                return found or _Container(node.id, self.function.name)
+                return found or _Container(node.id, self._local_owner)
             local = node.id in self.parameters
-            return _Container(node.id, self.function.name if local else "")
+            return _Container(node.id, self._local_owner if local else "")
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr in _READING_METHODS:
                 return self.container(node.func.value, depth + 1)
@@ -246,6 +248,27 @@ class Worker:
         for task in self._items:
             task()
 """
+_LOCALS_IN_TWO_METHODS = """
+class Buffer:
+    def process(self, item):
+        items = []
+        items.append(item)
+
+class Worker:
+    def process(self):
+        items = []
+        for task in items:
+            task()
+"""
+_ALIASED_TABLE_BUS = """
+class Hub:
+    def on(self, kind, handler):
+        saved = handler
+        self._table[kind] = saved
+
+    def tell(self, kind, event):
+        self._table[kind](event)
+"""
 _SINGLE_CALLBACK = """
 class Engine:
     def __init__(self, on_progress):
@@ -270,6 +293,8 @@ class Engine:
         pytest.param(_ALIASED_BUS, ["_all"], id="aliased"),
         pytest.param(_NESTED_LOOP_BUS, ["_by_kind"], id="nested-loop"),
         pytest.param(_SAME_NAME_IN_TWO_CLASSES, [], id="same-name-in-two-classes"),
+        pytest.param(_ALIASED_TABLE_BUS, ["_table"], id="aliased-table"),
+        pytest.param(_LOCALS_IN_TWO_METHODS, [], id="locals-in-two-methods"),
         pytest.param(_SINGLE_CALLBACK, [], id="single-callback"),
     ],
 )
