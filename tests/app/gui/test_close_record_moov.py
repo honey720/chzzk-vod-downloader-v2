@@ -5,6 +5,7 @@
 때를 정한다. 실제 다운로드 · 네트워크는 없다.
 """
 
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -14,6 +15,7 @@ import pytest
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication
 
+from app.download import moov_handoff
 from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import fill_file_name
 from app.views.main_window import VodDownloader
@@ -378,3 +380,122 @@ def test_closing_while_the_retry_finishes_removes_the_records_moov_file(tmp_path
     assert event.isAccepted()
     assert item.downloadState == DownloadState.FINISHED
     assert not os.path.exists(moov_path)
+
+
+class _LockedFiles:
+    """다른 프로그램이 잠근 파일 대역 — 잠근 경로의 ``os.remove``만 PermissionError를 낸다."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.paths: set[str] = set()
+        self.refused: list[str] = []  # 잠겨 있어 거절한 삭제 — 부른 차례
+        self._remove = os.remove
+        monkeypatch.setattr(os, "remove", self._remove_unless_locked)
+
+    def _remove_unless_locked(self, path: str, **kwargs: object) -> None:
+        if path in self.paths:
+            self.refused.append(path)
+            raise PermissionError(13, "locked", path)
+        self._remove(path, **kwargs)
+
+
+@pytest.fixture
+def locked(monkeypatch: pytest.MonkeyPatch) -> _LockedFiles:
+    """잠근 파일 목록 — 비어 있으면 삭제는 평소와 같다. 앱이 기억한 경로는 테스트마다 비운다."""
+    monkeypatch.setattr(moov_handoff, "_undeleted", set())
+    return _LockedFiles(monkeypatch)
+
+
+def _drop_by_finishing(
+    win: VodDownloader, service: _Service, item: ContentItem, folder: Path
+) -> None:
+    """다시 받기가 완료되어 카드가 기록을 버린다."""
+    again = _retry_and_start(win, service, item)
+    again["data"].model.finish()
+    again["on_finished_counters"](DownloadCounters())
+    footer._pump()
+    assert item.downloadState == DownloadState.FINISHED
+
+
+def _drop_by_new_record(
+    win: VodDownloader, service: _Service, item: ContentItem, folder: Path
+) -> None:
+    """다시 받기가 새 기록과 함께 실패해 카드가 옛 기록을 바꾼다."""
+    again = _retry_and_start(win, service, item)
+    record, _late_path = _late_record(folder, again)
+    again["data"].model.fail()
+    again["on_failed_record"]("cut_failed", DownloadCounters(), record)
+    footer._pump()
+    assert item.section_retry is not None
+
+
+def _drop_by_release(
+    win: VodDownloader, service: _Service, item: ContentItem, folder: Path
+) -> None:
+    """지운 카드를 되살릴 수 없게 되어 목록이 카드를 놓는다."""
+    win.contentManager.removeItem(item)
+    win.contentManager.model.release([item])
+    footer._pump()
+    assert item.section_retry is None
+
+
+DROPS = pytest.mark.parametrize(
+    "drop_record",
+    [_drop_by_finishing, _drop_by_new_record, _drop_by_release],
+    ids=["finished", "new-record", "released"],
+)
+
+
+@DROPS
+def test_closing_removes_a_moov_file_that_was_locked_when_the_card_dropped_its_record(
+    tmp_path: Path,
+    locked: _LockedFiles,
+    drop_record: Callable[[VodDownloader, _Service, ContentItem, Path], None],
+) -> None:
+    """카드가 기록을 버릴 때 잠겨 있던 moov 파일은 잠금이 풀린 뒤 창을 닫으면 지워져야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → 그 파일 잠금 → 카드가 기록을 버림
+    (완료 · 새 기록 · 카드 놓음) → 잠금 풀림 → 창 닫기 (#823)
+    -> 버릴 때 삭제 1회 거절 · 파일 있음, 닫기 받아들임, 닫은 뒤 moov 파일 없음
+    """
+    win, service = _window(tmp_path)
+    item = _card(win, tmp_path)
+    moov_path = _fail_keeping_moov(win, service, item)
+    locked.paths.add(moov_path)
+    drop_record(win, service, item, tmp_path)
+    assert locked.refused == [moov_path]
+    assert os.path.exists(moov_path)
+    locked.paths.clear()
+
+    event = _close(win)
+
+    assert event.isAccepted()
+    assert not os.path.exists(moov_path)
+
+
+def test_closing_with_a_moov_file_still_locked_warns_and_closes(
+    tmp_path: Path, locked: _LockedFiles, caplog: pytest.LogCaptureFixture
+) -> None:
+    """닫을 때도 moov 파일이 잠겨 있으면 한 번만 다시 지워 보고 경고를 남긴 채 창이 닫혀야 한다.
+
+    구간 셋, moov 파일을 가리키는 기록과 함께 둘째만 실패 → 그 파일 잠금 → 다시 받기 완료 → 창 닫기 (#823)
+    -> 닫기 받아들임, 닫는 동안 삭제 거절 1회 · 그 경로의 WARNING 1건, 파일 있음
+    """
+    win, service = _window(tmp_path)
+    item = _card(win, tmp_path)
+    moov_path = _fail_keeping_moov(win, service, item)
+    locked.paths.add(moov_path)
+    _drop_by_finishing(win, service, item, tmp_path)
+    locked.refused.clear()
+    caplog.clear()
+
+    event = _close(win)
+
+    warned = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and moov_path in record.getMessage()
+    ]
+    assert event.isAccepted()
+    assert locked.refused == [moov_path]
+    assert [record.name for record in warned] == ["app.download.moov_handoff"]
+    assert os.path.exists(moov_path)
