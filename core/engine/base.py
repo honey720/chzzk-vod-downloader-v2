@@ -71,6 +71,7 @@ from dataclasses import dataclass
 import requests
 
 from core.engine import http2_route, transport
+from core.engine.latency import LatencyRecord, recording
 from core.engine.segment_space import SectionUse, SegmentSpace, check_space
 from core.engine.thread_control import (
     EVAL_FILL,
@@ -660,6 +661,7 @@ class BaseDownloader(ABC):
         # 중지하면 실행 루프가 모두 취소한다
         self._watches: dict[int, transport.TransferWatch] = {}
         self._route: http2_route.SegmentRoute | None = None  # 작업자의 HTTP/2 전송 (#867)
+        self._latency: LatencyRecord | None = None  # 이번 실행의 연결 · 첫 응답 시간 (#889)
         # 이번 실행을 실패로 끝내기로 정했는가 — 락 안에서 한 번만 정하고, 정한 뒤에는 새로
         # 꺼내지도 다시 알리지도 않는다 (#329)
         self._fatal_claimed = False
@@ -803,7 +805,7 @@ class BaseDownloader(ABC):
         실행 루프가 모두 취소한다. 감시를 둔 뒤에 중지를 한 번 더 본다 — 실행 루프가 취소를 돈
         다음에 둔 감시도 중지로 끊기게 한다.
         """
-        with transport.watching(self._route) as watch:
+        with recording(self._latency), transport.watching(self._route) as watch:
             self._watches[part_num] = watch
             try:
                 if self.state == DownloadState.WAITING:
@@ -1501,13 +1503,15 @@ class BaseDownloader(ABC):
         phase = "prepare"  # 지금 도는 단계 — 일이 그만두라는 답을 받아 멈췄을 때 적는다 (#410)
         finish_notified = False  # 완료를 알렸는가 — 그 뒤의 정리 실패는 결과를 바꾸지 않는다 (#603)
         self._failure_notified = False
+        self._latency = LatencyRecord()
         try:
             self.s.start_time = tm.time()
             # 모델이 세는 일시정지 시간은 모델이 사는 동안의 합이다 — 같은 모델로 다시 실행하면
             # 앞 실행의 것이 들어 있다. 이번 실행의 것만 쓰도록 시작할 때의 값을 적어 둔다
             paused_before = self.s.model.paused_seconds
             rested_before = rest_totals()
-            plan = self.prepare(self.s.content)
+            with recording(self._latency):
+                plan = self.prepare(self.s.content)
             phase = "transfer"
             # 준비(받을 것을 정하는 단계 — 구간 다운로드는 여기서 moov · 플레이리스트를 받는다)에
             # 걸린 시간. 전송 시간(Transfer)은 이것을 포함한 채로 둔다 — 그 줄의 뜻을 바꾸지
@@ -1626,6 +1630,7 @@ class BaseDownloader(ABC):
                     # 돌아오기를 기다리는데, 멎은 요청이 읽기 시간 제한까지 서 있지 않게 한다
                     self._cancel_watches(transport.CANCEL_STOP)
 
+            self._log_latency()
             # 전송이 끝났다 — 후처리는 관측 대상이 아니므로 관측 스레드를 먼저
             # 정지한다 (#89). 병합 중 스레드 수가 절반씩 줄어드는 로그 꼬리와
             # 무의미한 speed 0.00 관측이 사라진다. 후처리 진행 통지는
@@ -1756,6 +1761,7 @@ class BaseDownloader(ABC):
             try:
                 self._notify_failed(e)
                 self.logger.log_exception("Download failed", e)
+                self._log_latency()
             finally:
                 self._cleanup_after_failure()
                 self.logger.save_and_close()
@@ -1765,6 +1771,7 @@ class BaseDownloader(ABC):
             # 실패 후 상태가 RUNNING인 채 남는 경로(헤드리스 등)에서는 기존
             # 관측 루프가 상태 변화만 기다리며 영원히 돌았다
             self._stop_monitor(monitor)
+            self._log_latency()
             self._release_after_run()
 
     def _cleanup_after_failure(self) -> None:
@@ -1777,6 +1784,15 @@ class BaseDownloader(ABC):
             self._cleanup_partial()
         except Exception as e:
             self.logger.log_error("Cleanup after failure failed — partial files may remain", e)
+
+    def _log_latency(self) -> None:
+        """연결 · 첫 응답 시간 요약을 실행마다 한 줄 남긴다 — 로거를 닫기 전에 부른다 (#889).
+
+        받기가 끝난 자리, 받기 전에 실패한 자리, 그 밖의 끝(받기 전 중단)에서 부른다. 먼저 온 것만 남긴다.
+        """
+        record, self._latency = self._latency, None
+        if record is not None:
+            self._log_if_supported("info", record.summary())
 
     def _release_after_run(self) -> None:
         """실행이 끝난 뒤(완료 · 실패 · 중단 모두) 실행 동안만 쓰는 큰 데이터를 놓는다 (기본: 없음).

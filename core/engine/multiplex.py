@@ -401,6 +401,7 @@ class CurlMultiplexPool:
         import pycurl
 
         attached = self._active.pop(id(easy), None) is not None
+        response._latency.read(easy, response._headers_ready)
         try:
             self._multi.remove_handle(easy)
         except pycurl.error:
@@ -534,6 +535,7 @@ class CurlMultiplexPool:
         for easy, _response in entries:
             del self._active[id(easy)]
         for easy, response in entries:
+            response._latency.read(easy, response._headers_ready)
             try:
                 self._multi.remove_handle(easy)
             except pycurl.error:

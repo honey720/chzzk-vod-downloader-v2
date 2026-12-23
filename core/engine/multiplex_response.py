@@ -90,6 +90,7 @@ class MultiplexResponse(CurlResponse):
 
         url = easy.getinfo(pycurl.EFFECTIVE_URL) or self.url
         version = easy.getinfo(pycurl.INFO_HTTP_VERSION)
+        self._latency.read(easy, True)
         with self._cond:
             if self._settled:
                 return
@@ -107,6 +108,7 @@ class MultiplexResponse(CurlResponse):
             connected = bool(easy.getinfo(pycurl.PRIMARY_IP))
             with self._cond:
                 headers_ready = self._headers_ready
+            self._latency.read(easy, headers_ready)
             error = _request_error(code, message, headers_ready, connected)
             error.__cause__ = pycurl.error(code, message)
             self._fail(error)
