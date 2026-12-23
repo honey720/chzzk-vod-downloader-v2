@@ -124,15 +124,18 @@ def crash_report_text(diagnostics: str, record: str) -> str:
 def _ended_in_crash(path: str) -> bool:
     """충돌 기록이 비어 있지 않고 정상 종료 표식으로 끝나지 않는지 본다 — 읽지 못하면 False.
 
-    끝부분만 읽는다. 표식 뒤에 스택이 더 있으면(종료하는 중의 충돌) 충돌로 본다.
+    끝부분만 읽는다. 표식 뒤에 스택이 더 있으면(종료하는 중의 충돌) 충돌로 본다. 다른 실행이 아직 이 파일을
+    쓰고 있으면 충돌이 아니다 — Windows는 열려 있는 파일의 이름을 바꾸지 못하므로 같은 이름으로 바꿔 보아
+    안다. 충돌하지 않고도 기록이 남는 OS는 Windows뿐이라 다른 OS에서는 이 확인이 필요 없다(늘 성공한다).
     """
     try:
+        os.rename(path, path)
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - 1024))  # 1KB — 표식 한 줄보다 넉넉하다
             tail = f.read().strip()
     except OSError:
-        return False  # 파일이 없거나 읽지 못했다 — 까닭은 carry_over_previous_crash가 남긴다
+        return False  # 파일이 없거나 열려 있거나 읽지 못했다 — 까닭은 carry_over_previous_crash가 남긴다
     return bool(tail) and not tail.endswith(_CLEAN_EXIT_LINE.encode("ascii"))
 
 

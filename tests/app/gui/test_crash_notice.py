@@ -45,9 +45,19 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[
     monkeypatch.setattr(diagnostics, "_crash_file", None)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
-    yield lambda: diagnostics.install_crash_diagnostics(str(tmp_path))
-    if diagnostics._crash_file is not None:
-        diagnostics._crash_file.close()
+
+    def end_previous_run() -> None:
+        """앞 실행이 끝난 것처럼 기록 파일을 닫는다."""
+        if diagnostics._crash_file is not None:
+            diagnostics._crash_file.close()
+            diagnostics._crash_file = None
+
+    def start_run() -> str | None:
+        end_previous_run()
+        return diagnostics.install_crash_diagnostics(str(tmp_path))
+
+    yield start_run
+    end_previous_run()
 
 
 @pytest.mark.parametrize(
@@ -132,6 +142,27 @@ def test_a_record_that_cannot_be_read_or_cleared_is_not_reported(
     assert start() is None
     assert hits  # 전제: 거부가 실제로 걸렸다
     assert path.read_text(encoding="ascii") == STACK
+
+
+def test_a_record_another_run_is_still_writing_is_not_reported(
+    tmp_path: Path, start: Callable[[], str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """다른 실행이 충돌 기록을 열고 있으면 시작이 충돌을 알리지 않아야 한다.
+
+    crash.log = 스택, 그 파일을 연 채로 시작 -> None. 열린 파일의 이름을 바꿀 수 있는 OS에서는
+    os.rename이 PermissionError를 내게 한다(Windows는 실제 동작)
+    """
+    path = tmp_path / "crash.log"
+    path.write_text(STACK, encoding="ascii")
+    if sys.platform != "win32":
+
+        def refuse(_source: str, _target: str) -> None:
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(diagnostics.os, "rename", refuse)
+
+    with open(path, "a", encoding="ascii"):
+        assert start() is None
 
 
 def test_clean_exit_leaves_an_empty_record_empty(
@@ -235,12 +266,11 @@ def opened_urls(monkeypatch: pytest.MonkeyPatch) -> list[QUrl]:
 
 @pytest.fixture
 def window(qtbot: QtBot) -> QWidget:
-    """메인 창 자리의 최상위 창 — 떠 있고 활성이다."""
+    """메인 창 자리의 최상위 창 — 떠 있다. 활성은 청하지 않는다."""
     widget = QWidget()
     qtbot.addWidget(widget)
     widget.show()
     qtbot.waitExposed(widget)
-    activate_and_wait(qtbot, widget, WAIT_MS)
     return widget
 
 
@@ -350,6 +380,7 @@ def test_notice_does_not_block_the_main_window(window: QWidget, qtbot: QtBot) ->
 
     활성인 창 위에 알림을 띄움 -> 알림이 보인다, activeModalWidget 없음, 활성 창 = 메인 창
     """
+    activate_and_wait(qtbot, window, WAIT_MS)
     notice = show_crash_notice(window, STACK)
     qtbot.waitExposed(notice)
 
