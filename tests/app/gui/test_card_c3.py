@@ -15,10 +15,12 @@ from collections.abc import Callable, Iterator
 from typing import Never
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
 import app.network as network
@@ -1309,6 +1311,36 @@ class TestBarTickMotion:
         qtbot.waitUntil(lambda: bar.value() == 7000, timeout=2 * STILL_STEP_MS)
         assert values == [7000]
         assert card.motion() is None
+
+    def test_without_animations_a_deleted_card_cancels_the_delayed_step(
+        self, qapp: QApplication, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """애니메이션 끔에서 막대 바꾸기를 미룬 카드가 지워지면 미룬 함수가 불리지 않아야 한다.
+
+        카드 둘에 50% · 60% 통지(시계 0ms, 간격 50ms) 뒤 첫 카드만 파괴 -> 둘째 카드의 함수만 한 번 불림
+        """
+        _display(animations=False)
+        monkeypatch.setattr("app.widgets.widget._now_ms", lambda: 0.0)
+        monkeypatch.setattr("app.widgets.widget.STILL_STEP_MS", 50)
+        called: list[str] = []
+        monkeypatch.setattr(
+            ContentItemWidget, "_onStillStep", lambda card: called.append(card.objectName())
+        )
+        cards = []
+        for name in ("deleted", "kept"):
+            item = _item(DownloadState.RUNNING)
+            item.download_progress = 40
+            card = _card(item)
+            card.setObjectName(name)
+            for progress in (50, 60):
+                item.download_progress = progress
+                card.setData(item, 0)
+            assert card._stillPending
+            cards.append(card)
+        shiboken6.delete(cards[0])
+        qtbot.waitUntil(lambda: "kept" in called, timeout=2000)
+        qtbot.wait(100)  # 간격의 두 배 — 첫 카드의 예약이 남았으면 이 안에 불린다
+        assert called == ["kept"]
 
     def test_pause_during_a_tick_motion_takes_the_paused_colour_at_once(self, qapp) -> None:
         """틱 모션 도중 같은 진행률로 일시정지가 오면 막대가 바로 일시정지 색 · 그 진행률이고 모션이 없어야 한다.
