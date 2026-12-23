@@ -13,15 +13,18 @@ from tests.support.layers import APP_DIR, ROOT_DIR
 
 
 def _direct_method_lines(source: str) -> list[int]:
-    """시간이 상수 0이 아니고 마지막 인자가 속성(`객체.메서드`)인 3인자 singleShot 호출의 줄 번호."""
+    """시간이 상수 0이 아니고 마지막 인자가 속성(`객체.메서드`) · 이름인 3인자 singleShot 호출의 줄 번호.
+
+    이름에는 메서드가 담겼을 수 있어 내용을 따지지 않고 막는다 — 함수도 lambda로 감싸 넘긴다.
+    """
     lines: list[int] = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call) or len(node.args) != 3:
             continue
-        name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
         delay, _context, target = node.args
         zero = isinstance(delay, ast.Constant) and delay.value == 0
-        if name == "singleShot" and not zero and isinstance(target, ast.Attribute):
+        if name == "singleShot" and not zero and isinstance(target, (ast.Attribute, ast.Name)):
             lines.append(node.lineno)
     return lines
 
@@ -53,10 +56,12 @@ def test_app_never_passes_a_method_to_a_delayed_three_argument_single_shot() -> 
         "QTimer.singleShot(wait, self, self._step)",
         "QTimer.singleShot(max(1, wait), self, self._step)",
         "QTimer.singleShot(DELAY_MS, card, card.view.step)",
+        "QTimer.singleShot(5, self, step)",
+        "singleShot(5, self, self._step)",
     ],
 )
 def test_delayed_method_is_reported(call: str) -> None:
-    """시간이 상수 · 변수 · 계산식인 3인자 singleShot이 메서드를 바로 받으면 그 줄이 걸려야 한다.
+    """시간이 상수 · 변수 · 계산식인 3인자 singleShot이 메서드나 이름을 바로 받으면 그 줄이 걸려야 한다.
 
     둘째 줄에 호출 하나 -> [2]
     """
