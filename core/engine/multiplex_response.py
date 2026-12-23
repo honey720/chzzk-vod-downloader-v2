@@ -215,18 +215,20 @@ class MultiplexResponse(CurlResponse):
             if resume:
                 self._pool._send(("resume", self), quiet=True)
 
-    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+    def iter_content(self, chunk_size: int, early: int | None = None) -> Iterator[bytes]:
         """본문을 ``chunk_size``바이트씩 읽는다(마지막 조각은 짧을 수 있다).
 
+        ``early``의 뜻은 ``CurlResponse.iter_content``와 같다.
         끊김 · 시간 초과는 requests 예외로, 엔진의 취소와 연결 멎음은 ``TransferCancelled``로 올라온다.
         """
         if self._content is not None:
-            yield from super().iter_content(chunk_size)
+            yield from super().iter_content(chunk_size, early)
             return
+        ready = min(early or chunk_size, chunk_size)
         while True:
-            self._pump(lambda: self._buffered >= chunk_size, want=chunk_size)
+            self._pump(self._filled(chunk_size, early), want=chunk_size)
             with self._cond:
-                if self._buffered >= chunk_size or (self._done and self._buffered):
+                if self._buffered >= ready or (self._done and self._buffered):
                     piece, resume = self._take_locked(chunk_size)
                 elif self._error is not None:
                     raise self._error
