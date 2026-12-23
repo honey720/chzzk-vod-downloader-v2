@@ -20,10 +20,15 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import QTranslator, QLocale
 
+from app.views.crash_notice import show_crash_notice
 from app.views.main_window import VodDownloader
 from app.system import settings
 import app.theme as theme
-from app.system.crash_diagnostics import crash_if_requested, install_crash_diagnostics
+from app.system.crash_diagnostics import (
+    crash_if_requested,
+    install_crash_diagnostics,
+    mark_clean_exit,
+)
 from app.system.log_setup import apply_verbose, setup_logging
 from app.system.platform_adapter import enable_responsive_timing
 from app.system.ui_language import resolve_language
@@ -177,7 +182,7 @@ if __name__ == "__main__":
     # 공통 로깅 설정 (콘솔 + logs/ 회전 파일)
     setup_logging()
     # 충돌 순간의 스택 · 처리되지 않은 예외를 로그 폴더에 남긴다 (#427) — 앱 로그 설정 뒤에 건다
-    install_crash_diagnostics(settings.logs_dir())
+    previous_run_crashed = install_crash_diagnostics(settings.logs_dir())
     # CVDV2_DEBUG_CRASH=1일 때만 여기서 일부러 충돌한다 — 실행 파일에서 충돌 기록을 보는 시험 경로
     crash_if_requested()
     # 백그라운드 일이 도는 동안 화면이 굼떠지지 않게 한다 (#309) — Windows에서만 움직인다
@@ -209,4 +214,8 @@ if __name__ == "__main__":
     app.setWindowIcon(QIcon(icon_path))
     # 메인 UI 실행
     ex = VodDownloader()
-    sys.exit(app.exec())
+    if previous_run_crashed:
+        show_crash_notice(ex)  # 메인 창이 뜬 뒤에 알린다 (#882)
+    exit_code = app.exec()
+    mark_clean_exit()
+    sys.exit(exit_code)

@@ -252,6 +252,37 @@ The file could not be saved. Check the download path and free disk space.</trans
     </message>
 </context>
 <context>
+    <name>CrashNotice</name>
+    <message>
+        <source>Unexpected exit</source>
+        <translation>Unexpected exit</translation>
+    </message>
+    <message>
+        <source>The app closed unexpectedly last time.</source>
+        <translation>The app closed unexpectedly last time.</translation>
+    </message>
+    <message>
+        <source>If it keeps happening, report the problem and attach app.log from the logs folder.</source>
+        <translation>If it keeps happening, report the problem and attach app.log from the logs folder.</translation>
+    </message>
+    <message>
+        <source>Open Logs Folder</source>
+        <translation>Open Logs Folder</translation>
+    </message>
+    <message>
+        <source>Report a Problem</source>
+        <translation>Report a Problem</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>Could not open &apos;{0}&apos;.</translation>
+    </message>
+</context>
+<context>
     <name>DownloadViewModel</name>
     <message>
         <source>Section is outside the video · edit the sections
