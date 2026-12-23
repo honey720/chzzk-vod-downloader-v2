@@ -250,8 +250,13 @@ def test_an_http2_request_ended_before_the_answer_counts_only_its_connect(
                     threading.Thread(target=cancel, args=(watch,), daemon=True).start()
                 with pytest.raises(TransferCancelled):
                     pool.get(server.url("/silent"), timeout=20)
+            # 풀을 닫기 전에 떼기가 끝나야 한다 — 닫기가 먼저면 남은 스트림을 끝내는 길로 읽는다
+            deadline = time.monotonic() + 10
+            while pool._active and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not pool._active
         finally:
-            pool.close()  # I/O 스레드가 남은 스트림을 떼어 낸 뒤에 돌아온다
+            pool.close()
 
     assert _samples(record.summary()) == (1, 0)
 
