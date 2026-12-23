@@ -7,6 +7,7 @@
 import builtins
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -140,37 +141,47 @@ def test_a_recount_adds_no_more_cells_than_concurrent_items(
     assert set(data.threads_progress) == {0}
 
 
-def test_concurrent_updates_add_up_to_what_every_worker_received(tmp_path: Path) -> None:
-    """작업자 여럿이 동시에 진행을 적으면 마지막에 받은 양이 작업자가 적은 값의 합과 같아야 한다.
+def test_concurrent_updates_add_up_to_what_every_worker_received(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """작업자 여럿이 동시에 진행을 적어도 받은 양이 줄지 않고 작업자가 적은 값의 합과 같아야 한다.
 
-    작업자 48개가 함께 시작해 (번호 + 1)바이트씩 200번 적음, 이미 끝낸 것 1,000 · 대기열에 둔 것 500
-    -> 받은 양 == 1,500 + 200 × (1 + … + 48), 도중에 읽은 받은 양은 줄지 않음
+    작업자 12개가 함께 시작해 (번호 + 1)바이트씩 40번 적음, 이미 끝낸 것 1,000 · 대기열에 둔 것 500.
+    더한 뒤 0.2ms를 쉬어 더하기와 적기 사이에 다른 작업자가 들어올 틈을 넓힌다
+    -> 끝난 뒤 받은 양 == 1,500 + 40 × (1 + … + 12), 도중에 읽은 받은 양은 줄지 않음
     """
+    count, steps = 12, 40
+
+    def slow_sum(values: Iterable[float], *args: float) -> float:
+        added = builtins.sum(values, *args)
+        time.sleep(0.0002)
+        return added
+
+    monkeypatch.setattr(base_module, "sum", slow_sum, raising=False)
     data = _data(tmp_path, "m3u8")
     engine = M3U8Downloader(data, _Logger())
     data.model.start()
     data.threads_progress = [0] * TARGET_CAP
     data.completed_progress, data.parked_progress = 1_000, 500
-    start = threading.Barrier(TARGET_CAP)
+    start = threading.Barrier(count)
     seen: list[int] = []
 
     def work(slot: int) -> None:
         start.wait(10)
-        for step in range(1, 201):
+        for step in range(1, steps + 1):
             engine._check_speed_and_update_progress(slot, step * (slot + 1), 1, 0.0)
-            if slot == 0:
-                with engine.lock:
-                    seen.append(data.total_downloaded_size)
+            with engine.lock:
+                seen.append(data.total_downloaded_size)
 
-    workers = [threading.Thread(target=work, args=(n,), daemon=True) for n in range(TARGET_CAP)]
+    workers = [threading.Thread(target=work, args=(n,), daemon=True) for n in range(count)]
     for worker in workers:
         worker.start()
     for worker in workers:
         worker.join(30)
 
     assert not any(worker.is_alive() for worker in workers)
-    assert data.total_downloaded_size == 1_500 + 200 * sum(range(1, TARGET_CAP + 1))
-    assert len(seen) == 200 and seen == sorted(seen)
+    assert data.total_downloaded_size == 1_500 + steps * sum(range(1, count + 1))
+    assert len(seen) == count * steps and seen == sorted(seen)
 
 
 def test_a_part_keeps_only_its_own_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,3 +207,36 @@ def test_a_part_keeps_only_its_own_bytes(tmp_path: Path, monkeypatch: pytest.Mon
     assert data.completed_threads == 1
     assert output.read_bytes() == whole[:size]
     assert data.total_downloaded_size == size
+
+
+def test_a_rejected_resume_leaves_no_kept_bytes_in_the_received_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """이어받기가 거부되면 남겨 둔 바이트가 곧바로 받은 양에서 빠지고 버린 바이트가 돼야 한다.
+
+    파트 4청크 가운데 2청크를 받아 둠, 이어받기 요청에 200 → 파트를 처음부터 다시 요청
+    -> 요청할 때의 (받은 양, 버린 바이트)가 (2청크, 0) · (0, 2청크), 끝난 뒤 받은 양 == 4청크
+    """
+    whole = bytes(range(256)) * (4 * CHUNK // 256)
+    data = _data(tmp_path, "video")
+    (tmp_path / "out.mp4").write_bytes(whole[: 2 * CHUNK])
+    engine = FileDownloader(data, _Logger())
+    data.model.start()
+    data.threads_progress = [0] * 4
+    part = (0, len(whole) - 1)
+    engine._part_progress[part] = data.parked_progress = 2 * CHUNK
+    asked: list[tuple[int, int]] = []
+
+    class Session:
+        def get(self, url: str, **_options: object) -> _Body:
+            asked.append((data.total_downloaded_size, data.discarded_bytes))
+            return _Body(whole)
+
+    session = Session()
+    monkeypatch.setattr(fd_module, "get_thread_session", lambda: session)
+
+    engine._download_part(*part, 0, len(whole))
+    engine.update_progress()
+
+    assert asked == [(2 * CHUNK, 0), (0, 2 * CHUNK)]
+    assert data.total_downloaded_size == len(whole)

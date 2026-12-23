@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.engine.body_reader import CHUNK_BYTES, EARLY_BYTES, read_body
+from core.engine.body_reader import CHUNK_BYTES, read_body
 from core.engine.multiplex import CurlMultiplexPool
 from core.engine.transport import CurlTransport, TransportResponse
 from tests.support.h2_server import H2TestServer, pattern_bytes
@@ -18,6 +18,9 @@ from tests.support.scripted_server import Reply, isolate_loopback, scripted_serv
 from tests.support.tls_segment_server import make_certificate
 
 PROTOCOLS = ["http1", "http2"]
+KB = 1024
+LARGE = 64 * KB  # 빠른 연결에서 가장 큰 조각이 이보다 작으면 조각이 다시 작아진 것이다
+SMALL = 8 * KB  # 조각을 키우기 전의 크기 — 느린 연결은 이 단위로 받는다
 
 
 @pytest.fixture(scope="module")
@@ -62,15 +65,15 @@ def test_a_fast_body_is_read_in_large_pieces(certificate: tuple[Path, Path], pro
     """본문이 곧바로 오면 조각이 최대 크기로 와야 한다.
 
     본문 4MB + 100바이트를 쉬지 않고 보냄
-    -> 바이트 일치, 가장 큰 조각 == CHUNK_BYTES, 조각의 절반 넘게가 CHUNK_BYTES
+    -> 바이트 일치, 가장 큰 조각 == CHUNK_BYTES(64KB 이상), 조각의 절반 넘게가 CHUNK_BYTES
     """
     size = (4 << 20) + 100
-    with _body(certificate, protocol, size, 64 * 1024, 0.0) as response:
+    with _body(certificate, protocol, size, 64 * KB, 0.0) as response:
         pieces = list(read_body(response))
 
     assert b"".join(pieces) == pattern_bytes(0, size - 1)
     sizes = [len(piece) for piece in pieces]
-    assert max(sizes) == CHUNK_BYTES
+    assert max(sizes) == CHUNK_BYTES >= LARGE
     assert sizes.count(CHUNK_BYTES) > len(sizes) / 2
 
 
@@ -80,11 +83,11 @@ def test_a_slow_body_is_handed_over_before_a_piece_fills(
 ) -> None:
     """본문이 느리게 오면 조각이 차기 전에 받은 만큼 먼저 와야 한다.
 
-    본문 48KB를 8KB씩 0.15초마다 보냄(약 53KB/s) — CHUNK_BYTES보다 작아 기다리기만 하면 조각 1개다
+    본문 48KB를 8KB씩 0.15초마다 보냄(약 53KB/s) — 조각이 차기를 기다리기만 하면 조각 1개다
     -> 바이트 일치, 조각 4개 이상
     """
-    size = 48 * 1024
-    with _body(certificate, protocol, size, EARLY_BYTES, 0.15) as response:
+    size = 48 * KB
+    with _body(certificate, protocol, size, SMALL, 0.15) as response:
         pieces = list(read_body(response))
 
     assert b"".join(pieces) == pattern_bytes(0, size - 1)
@@ -97,23 +100,23 @@ def test_a_trickle_is_not_split_below_the_early_size(
 ) -> None:
     """본문이 아주 조금씩 오면 먼저 주는 조각도 최소 크기 이상이어야 한다.
 
-    본문 20KB를 1KB씩 0.05초마다 보냄 — EARLY_BYTES가 차는 데 약 0.4초
-    -> 바이트 일치, 마지막을 뺀 조각이 모두 EARLY_BYTES 이상, 조각 2개 이상
+    본문 20KB를 1KB씩 0.05초마다 보냄 — 8KB가 차는 데 약 0.4초
+    -> 바이트 일치, 마지막을 뺀 조각이 모두 8KB 이상, 조각 2개 이상
     """
-    size = 20 * 1024
-    with _body(certificate, protocol, size, 1024, 0.05) as response:
+    size = 20 * KB
+    with _body(certificate, protocol, size, KB, 0.05) as response:
         pieces = list(read_body(response))
 
     assert b"".join(pieces) == pattern_bytes(0, size - 1)
     assert len(pieces) >= 2
-    assert min(len(piece) for piece in pieces[:-1]) >= EARLY_BYTES
+    assert min(len(piece) for piece in pieces[:-1]) >= SMALL
 
 
 def test_other_responses_are_read_in_the_early_size() -> None:
-    """pycurl 응답이 아니면 조각이 다 차야 주므로 EARLY_BYTES씩 읽어야 한다.
+    """pycurl 응답이 아니면 조각이 다 차야 주므로 8KB씩 읽어야 한다.
 
     iter_content가 요청받은 크기를 적는 응답
-    -> 적힌 크기 [EARLY_BYTES]
+    -> 적힌 크기 [8192]
     """
     asked: list[int] = []
 
@@ -123,4 +126,4 @@ def test_other_responses_are_read_in_the_early_size() -> None:
             return iter([b"x"])
 
     assert list(read_body(Plain())) == [b"x"]  # type: ignore[arg-type]
-    assert asked == [EARLY_BYTES]
+    assert asked == [SMALL]
