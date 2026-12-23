@@ -1541,7 +1541,8 @@ class BaseDownloader(ABC):
             self.s.threads_progress = [0] * min(self.s.total_ranges, slots)
             self.logger.log_download_start(*self._download_start_log_args())
 
-            self._prepare_output()
+            with recording(self._latency):  # 초기화 세그먼트를 여기서 받는다
+                self._prepare_output()
 
             # 준비가 끝났다 — 받기 전에 진행을 한 번 알린다 (#309). 표시 계층은 이 통지로
             # "준비 중"을 걷고, 받을 크기(total_size)를 안다. 관측 스레드의 첫 통지는 첫 표본
@@ -1761,8 +1762,8 @@ class BaseDownloader(ABC):
             try:
                 self._notify_failed(e)
                 self.logger.log_exception("Download failed", e)
-                self._log_latency()
             finally:
+                self._log_latency()
                 self._cleanup_after_failure()
                 self.logger.save_and_close()
 

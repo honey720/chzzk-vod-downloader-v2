@@ -5,18 +5,20 @@
 """
 
 import re
+import socket
 import statistics
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pycurl
 import pytest
 import requests
 
 import core.engine.transport as transport_module
 from core.engine.latency import MAX_SAMPLES, LatencyRecord, recording
-from core.engine.multiplex import VERDICT_H2, CurlMultiplexPool
+from core.engine.multiplex import VERDICT_H2, CurlMultiplexPool, MultiplexResponse
 from core.engine.transport import CANCEL_STOP, CurlTransport, TransferCancelled
 from tests.core.engine.test_stall_cancel import CONTENT, PART, Rig, _part_start, _script
 from tests.support.h2_server import H2TestServer
@@ -168,6 +170,42 @@ def test_a_request_cancelled_before_the_answer_counts_only_its_connect() -> None
     assert _samples(_measure(silent, send).summary()) == (1, 0)
 
 
+def test_a_request_cancelled_inside_the_headers_counts_only_its_connect() -> None:
+    """응답 머리의 일부만 받고 취소한 요청은 연결 표본에만 들어가야 한다.
+
+    서버가 상태 줄과 머리 한 줄만 보내고 멈춤, 그 바이트를 받은 뒤 취소 -> 연결 1, 첫 응답 0
+    """
+    record = LatencyRecord()
+    ended = threading.Event()
+    received: list[bool] = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def answer() -> None:
+            connection, _address = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n")
+                ended.wait(20)
+
+        def cancel(watch: transport_module.TransferWatch) -> None:
+            deadline = time.monotonic() + 10
+            while not watch.received_within(10) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            received.append(watch.received_within(10))
+            watch.cancel(CANCEL_STOP)
+
+        threading.Thread(target=answer, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/video.mp4"
+        with recording(record), transport_module.watching() as watch:
+            threading.Thread(target=cancel, args=(watch,), daemon=True).start()
+            with pytest.raises(TransferCancelled):
+                CurlTransport().get(url, timeout=20)
+        ended.set()
+
+    assert received == [True]
+    assert _samples(record.summary()) == (1, 0)
+
+
 def test_a_refused_connection_leaves_no_sample() -> None:
     """연결을 거절당한 요청은 어느 표본에도 들어가지 않아야 한다."""
     record = LatencyRecord()
@@ -261,6 +299,28 @@ def test_an_http2_request_ended_before_the_answer_counts_only_its_connect(
     assert _samples(record.summary()) == (1, 0)
 
 
+def test_removing_a_request_refused_before_it_was_attached_leaves_the_pool_running() -> None:
+    """풀이 붙이기 전에 거절해 handle을 닫은 요청을 작업자가 떼어도 풀이 계속 돌아야 한다.
+
+    닫힌 handle의 떼기 명령 -> 떼기를 마쳤다고 알림, 풀은 broken이 아니고 I/O 스레드가 돎
+    """
+    pool = CurlMultiplexPool()
+    try:
+        with recording(LatencyRecord()):
+            response = MultiplexResponse(pool, pycurl.Curl(), "https://127.0.0.1/", probe=False)
+        easy = response._easy
+        assert easy is not None
+        easy.close()
+        response._abort()
+        with response._cond:
+            assert response._cond.wait_for(lambda: response._detached, 10)
+
+        assert not pool.broken
+        assert pool.running
+    finally:
+        pool.close()
+
+
 # ================================================================ 엔진 — 끝나는 길마다 한 줄
 
 
@@ -337,6 +397,50 @@ def test_a_failed_download_leaves_one_line_before_the_log_closes(
     assert len(rig.failures) == 1
     assert connects >= 1
     assert answers >= 1
+
+
+def test_a_failure_callback_that_raises_does_not_drop_the_line(tmp_path: Path) -> None:
+    """실패 콜백이 예외를 내도 로거가 닫히기 전에 한 줄이 남아야 한다.
+
+    준비의 요청이 모두 404, 실패 콜백이 RuntimeError -> run()이 그 예외를 올리고 한 줄이 남음
+    """
+
+    def broken(exc: BaseException) -> None:
+        raise RuntimeError("callback")
+
+    with scripted_server(lambda request: Reply(status=404)) as server:
+        rig = LatencyRig(tmp_path, server)
+        rig.engine._on_failed = broken
+        rig.data.model.start()
+        with pytest.raises(RuntimeError, match="callback"):
+            rig.engine.run()
+
+    assert rig.closed
+    assert len([line for line in rig.infos if line.startswith("Latency")]) == 1
+
+
+def test_requests_sent_while_preparing_the_output_are_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """산출물을 준비하는 단계(_prepare_output)에서 보낸 요청도 표본에 들어가야 한다.
+
+    그 단계에서 GET 1개를 더 보냄 -> 첫 응답 표본 = 서버가 받은 요청 수
+    """
+    with scripted_server(_script(CONTENT)) as server:
+        rig = LatencyRig(tmp_path, server)
+        prepare_output = rig.engine._prepare_output
+
+        def with_request() -> None:
+            transport_module.get_thread_session().get(server.url("/init"), timeout=10)
+            prepare_output()
+
+        monkeypatch.setattr(rig.engine, "_prepare_output", with_request)
+        rig.start()
+        _connects, answers = rig.end()
+        requests_seen = len(server.seen())
+
+    assert rig.finished.is_set()
+    assert answers == requests_seen
 
 
 def test_a_stopped_download_leaves_one_line(tmp_path: Path) -> None:
