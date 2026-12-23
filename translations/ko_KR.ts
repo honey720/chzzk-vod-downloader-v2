@@ -251,6 +251,49 @@ The file could not be saved. Check the download path and free disk space.</sourc
     </message>
 </context>
 <context>
+    <name>CrashNotice</name>
+    <message>
+        <source>Unexpected exit</source>
+        <translation>비정상 종료</translation>
+    </message>
+    <message>
+        <source>The app closed unexpectedly.</source>
+        <translation>앱이 비정상 종료되었습니다.</translation>
+    </message>
+    <message>
+        <source>If it keeps happening, report the bug and attach app.log from the logs folder.</source>
+        <translation>계속 반복되면 로그 폴더의 app.log를 첨부해 버그를 신고해 주세요.</translation>
+    </message>
+    <message>
+        <source>Open Logs Folder</source>
+        <translation>로그 폴더 열기</translation>
+    </message>
+    <message>
+        <source>Copy Error Details</source>
+        <translation>오류 내용 복사</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>복사됨</translation>
+    </message>
+    <message>
+        <source>Report a Bug</source>
+        <translation>버그 신고</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>경고</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>&apos;{0}&apos;을(를) 열 수 없습니다.</translation>
+    </message>
+</context>
+<context>
     <name>DownloadViewModel</name>
     <message>
         <source>Section is outside the video · edit the sections

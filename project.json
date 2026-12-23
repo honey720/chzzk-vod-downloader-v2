@@ -14,6 +14,7 @@
         "app/views/settings_dialog.py",
         "app/views/section_dialog.py",
         "app/views/card_edit_dialog.py",
+        "app/views/crash_notice.py",
         "app/widgets/timecode_edit.py",
         "app/viewmodels/section_edit.py",
         "app/widgets/card_parts.py",

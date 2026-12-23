@@ -23,6 +23,7 @@ from app.viewmodels.name_template import (
 from app.viewmodels.path_gates import normalize_path
 from app.viewmodels.save_location import favorite_problem, folder_name, system_download_path
 from app.widgets.choice_combo import ChoiceCombo
+from app.widgets.copy_button import CopyButton
 from app.widgets.eliding_label import ElidingLabel, PathLabel
 from app.widgets.favorite_list import NO_SELECTION, FavoriteList
 from app.widgets.dialog_rules import clear_focus_on_blank
@@ -54,7 +55,6 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QStackedWidget,
     QStyle,
-    QStyleOptionButton,
     QStyleOptionComboBox,
     QVBoxLayout,
     QWidget,
@@ -122,7 +122,6 @@ SAMPLE_URL = "https://chzzk.naver.com/video/10482937"  # {video_id} 10482937
 SAMPLE_RESOLUTION = 1080  # {resolution} 1080p
 SAMPLE_LIVE_DAYS_AGO = 2  # {live_date} — 오늘에서 이만큼 앞 날(일)
 SAMPLE_LIVE_TIME = "20:00:00"  # 라이브 시작 시각 — 카드 날짜 꼴만 맞춘다({live_date}는 날짜만)
-COPIED_MS = 1500  # 복사 버튼이 「복사됨」을 보이는 시간(ms)
 CLOSE_SAVE = "save"  # 닫기 확인 — 저장하고 닫는다
 CLOSE_DISCARD = "discard"  # 닫기 확인 — 저장하지 않고 닫는다
 CLOSE_BACK = "back"  # 닫기 확인 — 닫지 않고 설정 창으로 돌아간다(기본 · Esc)
@@ -326,56 +325,6 @@ class _CheckRow:
         """옵션명 — 라벨 글과 체크박스 accessibleName(글 없는 체크박스의 이름)."""
         self.label.setText(text)
         self.check.setAccessibleName(text)
-
-
-class _CopyButton(QPushButton):
-    """누르면 글을 클립보드에 넣고 잠시 「복사됨」을 보이는 버튼 — 버전 · 진단 정보 (#649).
-
-    폭은 두 글 가운데 넓은 쪽이라 글이 바뀌어도 옆 글이 움직이지 않는다. 누르면 `request`를 부르고, 글이 준비되면
-    부르는 쪽이 `put`에 넘긴다 — 진단 정보는 나중에 온다.
-    """
-
-    def __init__(self, parent: QWidget, object_name: str, request: Callable[[], None]) -> None:
-        super().__init__(parent)
-        self.setObjectName(object_name)
-        self._idle = ""
-        self._done = ""
-        self._back = QTimer(self)
-        self._back.setSingleShot(True)
-        self._back.setInterval(COPIED_MS)
-        self._back.timeout.connect(self._showIdle)
-        self.clicked.connect(lambda: request())
-
-    def setTexts(self, idle: str, done: str) -> None:
-        """평소 글과 복사한 뒤의 글을 넣는다."""
-        self._idle, self._done = idle, done
-        self._showIdle()
-
-    def put(self, text: str) -> None:
-        """글을 클립보드에 넣고 「복사됨」을 보인다."""
-        QGuiApplication.clipboard().setText(text)
-        self.setText(self._done)
-        self._back.start()
-
-    def _showIdle(self) -> None:
-        self.setText(self._idle)
-
-    def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        for text in (self._idle, self._done):
-            option.text = text
-            contents = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic.value, text)
-            hint = hint.expandedTo(
-                self.style().sizeFromContents(
-                    QStyle.ContentsType.CT_PushButton, option, contents, self
-                )
-            )
-        return hint
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
 
 
 class _SameWidth(QObject):
@@ -958,7 +907,7 @@ class SettingDialog(QDialog):
         self.versionText.setObjectName("versionText")
         self.versionText.setTextFormat(Qt.TextFormat.PlainText)
         self.versionText.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.versionCopy = _CopyButton(
+        self.versionCopy = CopyButton(
             self.versionBox,
             "versionCopy",
             lambda: self.versionCopy.put(config.get_app_version()),
@@ -969,7 +918,7 @@ class SettingDialog(QDialog):
         self.diagnosticsLabel = _option_label(advanced)
         self.diagnosticsLabel.setObjectName("diagnosticsLabel")
         self.diagnostics = DiagnosticsReader(dialog)
-        self.diagnosticsCopy = _CopyButton(advanced, "diagnosticsCopy", self.diagnostics.request)
+        self.diagnosticsCopy = CopyButton(advanced, "diagnosticsCopy", self.diagnostics.request)
         self.diagnostics.ready.connect(self.diagnosticsCopy.put)
         self.advancedRows.row(self.diagnosticsLabel, self.diagnosticsCopy)
         self.advancedRows.end()

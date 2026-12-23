@@ -10,7 +10,7 @@
 "app/theme.py" = 1216
 "app/viewmodels/download_viewmodel.py" = 1394
 "app/viewmodels/section_edit.py" = 1507
-"app/views/settings_dialog.py" = 1789
+"app/views/settings_dialog.py" = 1738
 "app/views/main_window.py" = 1838
 "app/views/section_dialog.py" = 1332
 "app/widgets/tip_bubble.py" = 851
