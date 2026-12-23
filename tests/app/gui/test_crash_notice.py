@@ -178,6 +178,32 @@ def test_clean_exit_leaves_an_empty_record_empty(
     assert (tmp_path / "crash.log").read_bytes() == b""
 
 
+def test_a_record_kept_unread_is_reported_after_a_clean_run(
+    tmp_path: Path, start: Callable[[], str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """읽지 못해 남겨 둔 충돌 기록은 그 실행이 정상 종료해도 다음 시작에서 알려야 한다.
+
+    crash.log = 스택. 읽기가 PermissionError인 시작 → mark_clean_exit → 읽기가 되는 시작
+    -> None, 표식 없음, 스택
+    """
+    path = tmp_path / "crash.log"
+    path.write_text(STACK, encoding="ascii")
+    real_open = open
+
+    def refusing(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+        if mode in ("r", "rb"):
+            raise PermissionError("denied")
+        return real_open(file, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(diagnostics, "open", refusing, raising=False)
+        assert start() is None
+        diagnostics.mark_clean_exit()
+
+    assert CLEAN_EXIT not in path.read_text(encoding="ascii")
+    assert start() == STACK.strip()
+
+
 def test_a_record_from_a_run_that_exited_cleanly_is_not_reported(
     tmp_path: Path, start: Callable[[], str | None]
 ) -> None:
@@ -338,6 +364,39 @@ def test_copy_button_puts_the_diagnostics_and_the_record_on_the_clipboard(
     assert "\nOS: " in copied and "\nffmpeg: 7.1" in copied
     assert f"```text\n{STACK.strip()}\n```" in copied
     assert notice.isVisible()
+
+
+def test_closing_while_the_diagnostics_are_read_leaves_the_clipboard_alone(
+    window: QWidget, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """복사할 진단 정보를 읽는 중에 닫으면 늦게 온 답이 클립보드를 바꾸지 않아야 한다.
+
+    ffmpeg 버전 읽기를 붙잡음 → 복사 버튼 → 닫기 → 알림이 파괴된 뒤 읽기를 풂
+    -> 읽는 스레드가 끝나고 클립보드는 "before"
+    """
+    go = threading.Event()
+    readers: list[threading.Thread] = []
+
+    def held() -> str:
+        readers.append(threading.current_thread())
+        go.wait(WAIT_MS / 1000)
+        return "7.1"
+
+    monkeypatch.setattr(system_diagnostics, "ffmpeg_version", held)
+    QGuiApplication.clipboard().setText("before")
+    notice = show_crash_notice(window, STACK)
+    try:
+        QTest.mouseClick(notice.copyButton, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(readers) == 1, timeout=WAIT_MS)
+        notice.close()
+        qtbot.waitUntil(lambda: not isValid(notice), timeout=WAIT_MS)
+    finally:
+        go.set()
+    readers[0].join(WAIT_MS / 1000)
+    QApplication.processEvents()
+
+    assert not readers[0].is_alive()
+    assert QGuiApplication.clipboard().text() == "before"
 
 
 @pytest.mark.parametrize("close", ["escape", "window"])

@@ -142,10 +142,11 @@ def _ended_in_crash(path: str) -> bool:
 def mark_clean_exit() -> None:
     """이번 실행의 기록이 비어 있지 않으면 끝에 정상 종료 표식을 적는다 (#882).
 
-    앱의 이벤트 루프가 끝난 뒤에 부른다. 기록이 비어 있으면 파일을 그대로 비워 둔다. 적지 못해도 예외를
-    내지 않는다 — 앱 종료를 막지 않는다.
+    앱의 이벤트 루프가 끝난 뒤에 부른다. 기록이 비어 있으면 파일을 그대로 비워 둔다. 시작 때 비우지 못한
+    파일에는 적지 않는다 — 앞 실행의 충돌 기록이 정상 종료로 읽히지 않게 한다. 적지 못해도 예외를 내지
+    않는다 — 앱 종료를 막지 않는다.
     """
-    if _crash_file is None:
+    if _crash_file is None or _crash_file.mode != "w":
         return
     try:
         if os.fstat(_crash_file.fileno()).st_size > 0:
