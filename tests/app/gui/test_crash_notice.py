@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, QTranslator, QUrl
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from pytestqt.qtbot import QtBot
+from shiboken6 import isValid
 
 import app.system.crash_diagnostics as diagnostics
 import app.system.settings as settings_module
@@ -201,7 +202,7 @@ def test_notice_buttons_open_the_logs_folder_and_the_bug_form(
 
 @pytest.mark.parametrize("close", ["escape", "window"])
 def test_notice_closes_after_an_action_button(
-    window: QWidget, opened_urls: list[QUrl], close: str
+    window: QWidget, qtbot: QtBot, opened_urls: list[QUrl], close: str
 ) -> None:
     """신고 버튼을 누른 뒤에도 Esc와 창 닫기로 알림이 닫혀야 한다.
 
@@ -216,7 +217,8 @@ def test_notice_closes_after_an_action_button(
     else:
         notice.close()
 
-    assert not notice.isVisible()
+    # Qt는 macOS에서 Esc를 버튼 누름 애니메이션(animateClick) 뒤에 처리한다. 닫힌 알림은 곧 파괴된다
+    qtbot.waitUntil(lambda: not isValid(notice) or not notice.isVisible(), timeout=WAIT_MS)
 
 
 def test_notice_closes_with_the_main_window(window: QWidget) -> None:
