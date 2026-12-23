@@ -23,6 +23,8 @@ import sys
 import threading
 from types import TracebackType
 
+from core.utils.logging_setup import redact_home, redact_urls
+
 logger = logging.getLogger(__name__)
 
 CRASH_FILE_NAME = "crash.log"  # 로그 폴더 안의 충돌 기록 파일 — 실행마다 비운다
@@ -33,6 +35,9 @@ DEBUG_CRASH_VARIABLE = "CVDV2_DEBUG_CRASH"
 # 스레드마다 프레임 100개까지라 이보다 짧다. 다른 것이 파일에 쓰였을 때 앱 로그가 불어나지 않게
 _CARRIED_CHARS = 64 * 1024
 
+# 신고에 붙일 글의 최대 글자 수 — GitHub 이슈 본문 한도(65,536자)에서 이슈 양식의 다른 칸 몫을 남긴다 (#882)
+REPORT_CHARS = 60_000
+
 # 기록이 남은 채 정상 종료한 실행이 기록 끝에 적는 줄 (#882) — 이 줄로 끝나는 기록은 충돌이 아니다
 _CLEAN_EXIT_LINE = "-- clean exit --"
 
@@ -41,7 +46,7 @@ _CLEAN_EXIT_LINE = "-- clean exit --"
 _crash_file = None
 
 
-def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) -> bool:
+def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) -> str | None:
     """충돌 진단을 켠다 — 앞 실행의 충돌 기록을 앱 로그로 옮기고, faulthandler와 예외 훅을 건다.
 
     앱 시작 때 앱 로그 설정(``setup_logging``) 뒤에 한 번만 부른다 — 다시 부르면 예외 훅이 겹쳐
@@ -52,13 +57,14 @@ def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) ->
         file_name: 충돌 기록 파일 이름. 엔진 프로세스는 앱과 다른 파일을 쓴다 (#825)
 
     Returns:
-        이 파일을 쓴 앞 실행이 충돌로 끝났으면 True (#882). 기록을 읽지 못했거나 비우지 못했으면
-        False다 — 비우지 못한 기록은 다음 시작에도 남아 같은 충돌을 또 알리게 된다
+        이 파일을 쓴 앞 실행이 충돌로 끝났으면 그 기록, 아니면 None (#882). 홈 폴더와 주소의 토큰은 앱 로그와
+        같은 함수로 가렸다. 기록을 읽지 못했거나 비우지 못했으면 None이다 — 비우지 못한 기록은 다음 시작에도
+        남아 같은 충돌을 또 알리게 된다
     """
     global _crash_file
     os.makedirs(log_dir, exist_ok=True)
     path = os.path.join(log_dir, file_name)
-    crashed = _ended_in_crash(path)
+    record = _previous_crash(path)
     # 앞 기록을 읽지 못했으면 비우지 않고 뒤에 잇는다 — 비우면 옮기지 못한 기록이 사라진다
     mode = "w" if carry_over_previous_crash(path) else "a"
     cleared = False
@@ -74,7 +80,45 @@ def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) ->
             previous.close()
         cleared = mode == "w"
     install_exception_hooks()
-    return crashed and cleared
+    return record if cleared else None
+
+
+def _previous_crash(path: str) -> str | None:
+    """앞 실행이 충돌로 끝났으면 화면 · 신고에 쓸 기록 — 홈 폴더와 주소의 토큰을 가렸다 (#882)."""
+    if not _ended_in_crash(path):
+        return None
+    try:
+        dump = _read_record(path)
+    except OSError:
+        return None  # 까닭은 carry_over_previous_crash가 남긴다
+    return redact_home(redact_urls(dump)).strip()
+
+
+def _read_record(path: str) -> str:
+    """충돌 기록을 `_CARRIED_CHARS`까지 읽는다 — 더 길면 끝 줄을 온전히 남기고 자른다."""
+    with open(path, encoding="ascii", errors="replace") as f:
+        return _cut(f.read(_CARRIED_CHARS + 1), _CARRIED_CHARS)
+
+
+def _cut(dump: str, limit: int) -> str:
+    """`limit`자보다 길면 그 앞의 줄 끝에서 자르고 잘렸다고 적는다."""
+    if len(dump) <= limit:
+        return dump
+    return dump[: dump.rfind("\n", 0, limit) + 1] + f"... (cut at {limit} characters)"
+
+
+def crash_report_text(diagnostics: str, record: str) -> str:
+    """GitHub 이슈 칸에 붙일 글 — 진단 정보와 코드 블록에 담은 충돌 기록 (#882).
+
+    전체가 `REPORT_CHARS`를 넘지 않게 기록의 뒤쪽을 자른다 — 기록은 충돌 종류와 충돌한 스레드부터 적힌다.
+
+    Args:
+        diagnostics: 앱 · OS · Qt 버전 글(`diagnostics_text`)
+        record: `install_crash_diagnostics`가 돌려준 가려진 기록
+    """
+    head, tail = f"{diagnostics}\n\n```text\n", "\n```\n"
+    note = 40  # 잘렸다는 글의 자리(글자)
+    return head + _cut(record, REPORT_CHARS - len(head) - len(tail) - note) + tail
 
 
 def _ended_in_crash(path: str) -> bool:
@@ -122,18 +166,12 @@ def carry_over_previous_crash(path: str) -> bool:
         앞 기록을 비워도 되면 True(없었다 · 비었다 · 옮겼다). 읽지 못했으면 False
     """
     try:
-        with open(path, encoding="ascii", errors="replace") as f:
-            dump = f.read(_CARRIED_CHARS + 1)
+        dump = _read_record(path)
     except FileNotFoundError:
         return True
     except OSError:
         logger.warning("Could not read the previous crash record", exc_info=True)
         return False
-    if len(dump) > _CARRIED_CHARS:
-        dump = (
-            dump[: dump.rfind("\n", 0, _CARRIED_CHARS) + 1]
-            + f"... (cut at {_CARRIED_CHARS} characters)"
-        )
     if dump.strip():
         logger.error("Previous run ended abnormally — crash record:\n%s", dump.rstrip())
     return True

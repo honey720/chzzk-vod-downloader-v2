@@ -1005,6 +1005,29 @@ QMessageBox QLabel {
     color: @text;
 }
 
+/* 여러 줄 읽기 전용 글 칸 — 비정상 종료 알림의 충돌 기록 (#882). 입력 칸과 같은 면 · 테두리 · 모서리 */
+QPlainTextEdit {
+    background-color: @fieldBg;
+    color: @text;
+    border: 1px solid @fieldEdge;
+    border-radius: @radius;
+    selection-background-color: @accent;
+    selection-color: @onAccent;
+}
+
+QPlainTextEdit:hover {
+    border-color: @fieldEdgeHover;
+}
+
+QPlainTextEdit:focus {
+    border-color: @accent;
+}
+
+QPlainTextEdit::corner {
+    background: transparent;
+    border: none;
+}
+
 /* 카드 편집 창 (#545) — 머리 제목은 굵게, 보조 글(채널 · 날짜 · 파일명 꼬리 · 구간 줄)은 흐린 글 */
 QLabel#cardEditTitle {
     font-weight: bold;

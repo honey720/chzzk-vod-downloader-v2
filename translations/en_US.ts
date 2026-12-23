@@ -258,20 +258,32 @@ The file could not be saved. Check the download path and free disk space.</trans
         <translation>Unexpected exit</translation>
     </message>
     <message>
-        <source>The app closed unexpectedly last time.</source>
-        <translation>The app closed unexpectedly last time.</translation>
+        <source>The app closed unexpectedly.</source>
+        <translation>The app closed unexpectedly.</translation>
     </message>
     <message>
-        <source>If it keeps happening, report the problem and attach app.log from the logs folder.</source>
-        <translation>If it keeps happening, report the problem and attach app.log from the logs folder.</translation>
+        <source>If it keeps happening, report the bug and attach app.log from the logs folder.</source>
+        <translation>If it keeps happening, report the bug and attach app.log from the logs folder.</translation>
     </message>
     <message>
         <source>Open Logs Folder</source>
         <translation>Open Logs Folder</translation>
     </message>
     <message>
-        <source>Report a Problem</source>
-        <translation>Report a Problem</translation>
+        <source>Copy Error Details</source>
+        <translation>Copy Error Details</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>Copied</translation>
+    </message>
+    <message>
+        <source>Report a Bug</source>
+        <translation>Report a Bug</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Close</translation>
     </message>
     <message>
         <source>Warning</source>
