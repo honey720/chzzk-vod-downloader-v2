@@ -13,6 +13,7 @@ app ↔ core 통신은 콜백 · 반환값으로만 한다. 이름(``EventBus`` 
 
 import ast
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -27,115 +28,144 @@ _COPYING_CALLS = {"list", "tuple", "set", "sorted", "reversed", "enumerate"}
 type _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _container(node: ast.AST, aliases: dict[str, ast.AST], depth: int = 0) -> str | None:
-    """식이 가리키는 컨테이너의 이름 — ``list(self._subs.get(k, ()))`` → ``_subs``. 모르면 None."""
-    if depth > 10:  # 서로를 가리키는 지역 변수에서 끝없이 돌지 않는다
+@dataclass(frozen=True)
+class _Container:
+    """컨테이너 하나 — 이름과 주인. 주인이 다르면 이름이 같아도 다른 컨테이너다."""
+
+    name: str
+    owner: str | None  # 클래스 · 함수 이름, 모듈 전역이면 빈 문자열, 모르면 None(``다른객체.이름``)
+
+    def same_as(self, other: "_Container") -> bool:
+        """같은 컨테이너일 수 있는가 — 주인을 모르는 쪽이 있으면 이름만 본다."""
+        return self.name == other.name and (
+            None in (self.owner, other.owner) or self.owner == other.owner
+        )
+
+
+class _Scope:
+    """함수 하나와 그 함수가 든 클래스 — 지역 변수를 따라가 컨테이너를 찾는다."""
+
+    def __init__(self, function: _Function, class_name: str) -> None:
+        self.function = function
+        self._class_name = class_name
+        spec = function.args
+        every = {arg.arg for arg in [*spec.posonlyargs, *spec.args, *spec.kwonlyargs]}
+        self.parameters = every - {"self", "cls"}
+        # 지역 변수 → 대입한 식(``subs = self._subs.get(k)``) · 도는 식(``for subs in …``)
+        self._aliases: dict[str, ast.AST] = {}
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                pairs = [(node.targets[0], node.value)]
+            elif isinstance(node, ast.For | ast.comprehension):
+                pairs = [(name, node.iter) for name in _name_nodes(node.target)]
+            else:
+                continue
+            for target, value in pairs:
+                if isinstance(target, ast.Name):
+                    self._aliases[target.id] = value
+
+    def container(self, node: ast.AST, depth: int = 0) -> _Container | None:
+        """식이 가리키는 컨테이너 — ``list(self._subs.get(k, ()))`` → ``_subs``. 모르면 None."""
+        if depth > 10:  # 서로를 가리키는 지역 변수에서 끝없이 돌지 않는다
+            return None
+        if isinstance(node, ast.Subscript):
+            return self.container(node.value, depth + 1)
+        if isinstance(node, ast.Attribute):
+            own = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
+            return _Container(node.attr, self._class_name if own else None)
+        if isinstance(node, ast.Name):
+            if node.id in self._aliases:
+                found = self.container(self._aliases[node.id], depth + 1)
+                return found or _Container(node.id, self.function.name)
+            local = node.id in self.parameters
+            return _Container(node.id, self.function.name if local else "")
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _READING_METHODS:
+                return self.container(node.func.value, depth + 1)
+            if isinstance(node.func, ast.Name) and node.func.id in _COPYING_CALLS and node.args:
+                return self.container(node.args[0], depth + 1)
         return None
-    if isinstance(node, ast.Subscript):
-        return _container(node.value, aliases, depth + 1)
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    if isinstance(node, ast.Name):
-        if node.id in aliases:
-            return _container(aliases[node.id], aliases, depth + 1) or node.id
-        return node.id
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Attribute) and node.func.attr in _READING_METHODS:
-            return _container(node.func.value, aliases, depth + 1)
-        if isinstance(node.func, ast.Name) and node.func.id in _COPYING_CALLS and node.args:
-            return _container(node.args[0], aliases, depth + 1)
-    return None
+
+    def alias_of(self, node: ast.AST) -> ast.AST:
+        """변수면 대입한 식, 아니면 그 식 그대로."""
+        return self._aliases.get(node.id, node) if isinstance(node, ast.Name) else node
+
+    def holds_parameter(self, node: ast.AST) -> bool:
+        """식에 인자가 들어 있는가 — 인자를 옮겨 담은 지역 변수(``saved = handler``)도 센다."""
+        for name in _name_nodes(node):
+            current: ast.AST = name
+            for _ in range(10):  # 서로를 가리키는 지역 변수에서 끝없이 돌지 않는다
+                if not isinstance(current, ast.Name):
+                    break
+                if current.id in self.parameters:
+                    return True
+                current = self._aliases.get(current.id, ast.Constant(None))
+        return False
 
 
-def _names(node: ast.AST) -> set[str]:
-    """식 안의 변수 이름 전부."""
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+def _name_nodes(node: ast.AST) -> list[ast.Name]:
+    """식 안의 변수 전부."""
+    return [n for n in ast.walk(node) if isinstance(n, ast.Name)]
 
 
-def _parameters(function: _Function) -> set[str]:
-    """함수의 인자 이름 — ``self`` · ``cls``는 뺀다."""
-    spec = function.args
-    every = [*spec.posonlyargs, *spec.args, *spec.kwonlyargs]
-    return {arg.arg for arg in every} - {"self", "cls"}
+def _scopes(node: ast.AST, class_name: str = "") -> Iterator[_Scope]:
+    """모듈 안의 함수 전부 — 메서드 · 중첩 함수까지, 가장 가까운 클래스 이름과 함께."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            yield from _scopes(child, child.name)
+            continue
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield _Scope(child, class_name)
+        yield from _scopes(child, class_name)
 
 
-def _aliases(function: _Function) -> dict[str, ast.AST]:
-    """지역 변수 → 대입한 식(``subs = self._subs.get(k)``)."""
-    return {
-        node.targets[0].id: node.value
-        for node in ast.walk(function)
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-    }
-
-
-def _registered(function: _Function) -> Iterator[str | None]:
+def _registered(scope: _Scope) -> Iterator[_Container | None]:
     """함수가 인자로 받은 값을 넣는 컨테이너들."""
-    parameters = _parameters(function)
-    aliases = _aliases(function)
-    for node in ast.walk(function):
+    for node in ast.walk(scope.function):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in _ADDING_METHODS
-            and any(_names(arg) & parameters for arg in node.args)
+            and any(scope.holds_parameter(arg) for arg in node.args)
         ):
-            yield _container(node.func.value, aliases)
-        elif isinstance(node, ast.Assign) and _names(node.value) & parameters:
+            yield scope.container(node.func.value)
+        elif isinstance(node, ast.Assign) and scope.holds_parameter(node.value):
             for target in node.targets:
                 if isinstance(target, ast.Subscript):
-                    yield _container(target, aliases)
+                    yield scope.container(target)
 
 
-def _called(function: _Function) -> Iterator[tuple[str | None, int]]:
+def _called(scope: _Scope) -> Iterator[tuple[_Container | None, int]]:
     """함수가 꺼내서 부르는 컨테이너들과 그 줄 번호."""
-    aliases = _aliases(function)
-    for node in ast.walk(function):
-        if isinstance(node, ast.For):
-            loops = [(node.target, node.iter)]
-            body: list[ast.AST] = list(node.body)
-        elif isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-            loops = [(g.target, g.iter) for g in node.generators]
-            body = [node.elt]
-        else:
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Name):
-                    func = aliases.get(func.id, func)
-                if isinstance(func, ast.Subscript) or (
-                    isinstance(func, ast.Call)
-                    and isinstance(func.func, ast.Attribute)
-                    and func.func.attr in _READING_METHODS
-                ):
-                    yield _container(func, aliases), node.lineno
+    looped = {
+        name.id
+        for node in ast.walk(scope.function)
+        if isinstance(node, ast.For | ast.comprehension)
+        for name in _name_nodes(node.target)
+    }
+    for node in ast.walk(scope.function):
+        if not isinstance(node, ast.Call):
             continue
-        calls = [
-            inner
-            for statement in body
-            for inner in ast.walk(statement)
-            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
-        ]
-        for target, source in loops:
-            for call in calls:
-                if call.func.id in _names(target):
-                    yield _container(source, aliases), call.lineno
+        source = scope.alias_of(node.func)
+        reads = isinstance(source, ast.Subscript) or (
+            isinstance(source, ast.Call)
+            and isinstance(source.func, ast.Attribute)
+            and source.func.attr in _READING_METHODS
+        )
+        if reads or (isinstance(node.func, ast.Name) and node.func.id in looped):
+            yield scope.container(source), node.lineno
 
 
 def find_buses(source: str) -> list[tuple[str, int]]:
     """모듈 소스에서 등록과 발행을 모두 하는 컨테이너 — (이름, 발행하는 줄 번호)."""
-    functions = [
-        node
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    ]
-    registered = {name for function in functions for name in _registered(function)} - {None}
+    scopes = list(_scopes(ast.parse(source)))
+    registered = {found for scope in scopes for found in _registered(scope) if found is not None}
     return sorted(
         {
-            (name, lineno)
-            for function in functions
-            for name, lineno in _called(function)
-            if name in registered
+            (called.name, lineno)
+            for scope in scopes
+            for called, lineno in _called(scope)
+            if called is not None and any(called.same_as(entry) for entry in registered)
         }
     )
 
@@ -186,6 +216,36 @@ def on(kind, handler):
 def tell(kind, event):
     _table[kind](event)
 """
+_ALIASED_BUS = """
+class Hub:
+    def on(self, handler):
+        saved = handler
+        self._all.append(saved)
+
+    def tell(self, event):
+        for handler in self._all:
+            handler(event)
+"""
+_NESTED_LOOP_BUS = """
+class Hub:
+    def on(self, kind, handler):
+        self._by_kind.setdefault(kind, []).append(handler)
+
+    def tell(self, event):
+        for targets in self._by_kind.values():
+            for target in targets:
+                target(event)
+"""
+_SAME_NAME_IN_TWO_CLASSES = """
+class Buffer:
+    def put(self, item):
+        self._items.append(item)
+
+class Worker:
+    def run(self):
+        for task in self._items:
+            task()
+"""
 _SINGLE_CALLBACK = """
 class Engine:
     def __init__(self, on_progress):
@@ -207,9 +267,12 @@ class Engine:
         pytest.param(_LIST_BUS, ["_all"], id="list"),
         pytest.param(_KEYED_BUS, ["_by_kind"], id="keyed"),
         pytest.param(_TABLE_BUS, ["_table"], id="table"),
+        pytest.param(_ALIASED_BUS, ["_all"], id="aliased"),
+        pytest.param(_NESTED_LOOP_BUS, ["_by_kind"], id="nested-loop"),
+        pytest.param(_SAME_NAME_IN_TWO_CLASSES, [], id="same-name-in-two-classes"),
         pytest.param(_SINGLE_CALLBACK, [], id="single-callback"),
     ],
 )
 def test_bus_scan_tells_a_bus_from_a_single_callback(source: str, names: list[str]) -> None:
-    """스캔 대상이 버스 꼴 셋이면 그 컨테이너를, 콜백 하나를 부르는 꼴이면 빈 목록을 내야 한다."""
+    """스캔 대상이 버스면 그 컨테이너를, 버스가 아니면 빈 목록을 내야 한다."""
     assert [name for name, _lineno in find_buses(source)] == names

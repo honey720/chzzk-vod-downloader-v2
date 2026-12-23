@@ -13,6 +13,8 @@
 import ast
 from functools import lru_cache
 
+import pytest
+
 from tests.meta.test_app_layer_imports import _imported_names, project_modules
 
 _SERVICES = "core.services"
@@ -61,20 +63,18 @@ def _tree(module: str) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def _emits(module: str) -> list[ast.Attribute]:
-    """모듈 안의 ``….emit`` 자리 전부."""
+def _emits(tree: ast.Module) -> list[ast.Attribute]:
+    """소스 안의 ``….emit`` 자리 전부."""
     return [
-        node
-        for node in ast.walk(_tree(module))
-        if isinstance(node, ast.Attribute) and node.attr == "emit"
+        node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "emit"
     ]
 
 
-def _signals(module: str) -> set[str]:
-    """모듈의 클래스가 선언한 Signal 이름(``이름 = Signal(…)``)."""
+def _signals(tree: ast.Module) -> set[str]:
+    """소스의 클래스가 선언한 Signal 이름(``이름 = Signal(…)``)."""
     return {
         target.id
-        for node in ast.walk(_tree(module))
+        for node in ast.walk(tree)
         if isinstance(node, ast.Assign)
         and isinstance(node.value, ast.Call)
         and isinstance(node.value.func, ast.Name)
@@ -86,7 +86,7 @@ def _signals(module: str) -> set[str]:
 
 def _emitters() -> dict[str, list[int]]:
     """다운로드 경로에서 emit이 있는 모듈 → 줄 번호."""
-    found = {module: [node.lineno for node in _emits(module)] for module in download_path()}
+    found = {module: [node.lineno for node in _emits(_tree(module))] for module in download_path()}
     return {module: lines for module, lines in sorted(found.items()) if lines}
 
 
@@ -97,22 +97,67 @@ def test_download_path_emits_from_exactly_one_module() -> None:
     assert len(emitters) == 1, f"다운로드 경로의 emit은 한 모듈에만 둔다: {emitters}"
 
 
-def test_no_other_module_emits_the_signals_of_the_download_emitter() -> None:
-    """다운로드 경로 밖의 모듈은 emit 모듈이 선언한 Signal을 다른 객체에서 꺼내 emit하지 않아야 한다.
+def _foreign_emits(tree: ast.Module, signals: set[str]) -> list[ast.Attribute]:
+    """소스에서 ``signals``의 Signal을 emit하는 자리.
 
-    ``self.<이름>.emit``은 그 모듈 자신의 Signal이라 세지 않는다.
+    ``self.<이름>.emit``은 그 소스가 같은 이름의 Signal을 선언했을 때만 자기 것으로 보고 뺀다.
+    선언하지 않았으면 상속받은 Signal이다.
     """
+    declared = _signals(tree)
+    return [
+        node
+        for node in _emits(tree)
+        if isinstance(node.value, ast.Attribute)
+        and node.value.attr in signals
+        and not (
+            isinstance(node.value.value, ast.Name)
+            and node.value.value.id == "self"
+            and node.value.attr in declared
+        )
+    ]
+
+
+def test_no_other_module_emits_the_signals_of_the_download_emitter() -> None:
+    """emit 모듈이 아닌 모듈은 emit 모듈이 선언한 Signal을 emit하지 않아야 한다."""
     (emitter,) = _emitters()
-    signals = _signals(emitter)
+    signals = _signals(_tree(emitter))
     assert signals, f"{emitter}에서 Signal 선언을 찾지 못했다"
 
     found = [
         f"{module}:{node.lineno}: {ast.unparse(node)}"
         for module in sorted(set(project_modules()) - {emitter})
-        for node in _emits(module)
-        if isinstance(node.value, ast.Attribute)
-        and node.value.attr in signals
-        and not (isinstance(node.value.value, ast.Name) and node.value.value.id == "self")
+        for node in _foreign_emits(_tree(module), signals)
     ]
 
     assert not found, f"{emitter}의 Signal을 다른 모듈이 emit한다:\n" + "\n".join(found)
+
+
+_OTHER_OBJECT = """
+def tell(download, item):
+    download.finished.emit(item)
+"""
+_SUBCLASS = """
+class Child(DownloadViewModel):
+    def tell(self):
+        self.finished.emit(None)
+"""
+_OWN_SIGNAL = """
+class Job(QObject):
+    finished = Signal(object)
+
+    def tell(self):
+        self.finished.emit(None)
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "count"),
+    [
+        pytest.param(_OTHER_OBJECT, 1, id="other-object"),
+        pytest.param(_SUBCLASS, 1, id="subclass"),
+        pytest.param(_OWN_SIGNAL, 0, id="own-signal"),
+    ],
+)
+def test_foreign_emit_scan_tells_inherited_signals_from_own(source: str, count: int) -> None:
+    """다른 객체나 상속받은 Signal을 emit하면 1건, 스스로 선언한 Signal을 emit하면 0건이어야 한다."""
+    assert len(_foreign_emits(ast.parse(source), {"finished"})) == count
