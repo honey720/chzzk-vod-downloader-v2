@@ -81,6 +81,9 @@ def _finish_queued_worker_running(
     while not job.concluded and time.monotonic() < deadline:
         time.sleep(0.005)  # 이벤트 루프를 돌리지 않는다 — 완료가 정지보다 먼저 처리되지 않게
     assert job.concluded
+    # concluded는 통지를 넘기기 전에 켜진다 — 넘기는 잠금이 풀리면 완료가 큐에 들어가 있다
+    with job.delivery:
+        pass
     _stop(cards)
 
 
