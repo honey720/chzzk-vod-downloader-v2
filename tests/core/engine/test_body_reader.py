@@ -12,7 +12,7 @@ import pytest
 
 from core.engine.body_reader import CHUNK_BYTES, read_body
 from core.engine.multiplex import CurlMultiplexPool
-from core.engine.transport import CurlTransport, TransportResponse
+from core.engine.transport import CurlResponse, CurlTransport, TransportResponse
 from tests.support.h2_server import H2TestServer, pattern_bytes
 from tests.support.scripted_server import Reply, isolate_loopback, scripted_server
 from tests.support.tls_segment_server import make_certificate
@@ -116,16 +116,21 @@ def test_a_trickle_is_not_split_below_the_early_size(
 def test_an_early_size_above_the_piece_size_loses_nothing(
     certificate: tuple[Path, Path], protocol: str
 ) -> None:
-    """먼저 주는 크기를 조각보다 크게 정해도 본문이 끝까지 와야 한다.
+    """먼저 주는 크기를 조각보다 크게 정해도 조각이 차는 대로 본문이 끝까지 와야 한다.
 
-    본문 20KB를 1KB씩 0.02초마다 보냄, chunk_size=8KB, early=64KB
-    -> 바이트 일치, 조각 크기 [8192, 8192, 4096]
+    본문 20KB를 1KB씩 0.05초마다 보냄(약 1초), chunk_size=8KB, early=64KB
+    -> 첫 조각은 전송이 끝나기 전에 옴, 바이트 일치, 조각 크기 [8192, 8192, 4096]
     """
     size = 20 * KB
-    with _body(certificate, protocol, size, KB, 0.02) as response:
-        pieces = list(response.iter_content(SMALL, early=LARGE))  # type: ignore[call-arg]
+    with _body(certificate, protocol, size, KB, 0.05) as response:
+        assert isinstance(response, CurlResponse)
+        body = response.iter_content(SMALL, early=LARGE)
+        pieces = [next(body)]
+        finished_early = response._done
+        pieces += body
 
     assert b"".join(pieces) == pattern_bytes(0, size - 1)
+    assert not finished_early
     assert [len(piece) for piece in pieces] == [SMALL, SMALL, size - 2 * SMALL]
 
 
