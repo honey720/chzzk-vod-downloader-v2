@@ -1532,7 +1532,9 @@ class BaseDownloader(ABC):
             # 진행 막대가 받기의 일에서 뺄 수 — 아래의 준비 끝 통지보다 먼저 적는다 (#390)
             self.s.reusable_threads = self._reusable_item_count()
             self.s.adjust_threads = min(self.s.adjust_threads, self.s.max_threads)
-            self.s.threads_progress = [0] * self.s.total_ranges
+            # 칸은 동시 작업 수만큼만 둔다 — 조각마다 모두 더하므로 세그먼트 수에 비례하면 안 된다 (#877)
+            slots = max(TARGET_CAP, self.s.adjust_threads)
+            self.s.threads_progress = [0] * min(self.s.total_ranges, slots)
             self.logger.log_download_start(*self._download_start_log_args())
 
             self._prepare_output()

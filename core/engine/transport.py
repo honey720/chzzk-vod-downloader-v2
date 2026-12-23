@@ -55,6 +55,7 @@ CANCEL_STOP = "stop"  # 다운로드를 중지해 엔진이 취소했다
 CANCEL_BROKEN = "broken"  # HTTP/2 풀을 더 쓸 수 없다 — 다시 요청하면 스레드별 전송으로 간다(#814)
 
 _PUMP_WAIT_SECONDS = 0.1  # 받을 것이 없을 때 소켓을 기다리는 한 번의 길이(초) — 취소를 보는 간격
+_EARLY_WAIT_SECONDS = 0.1  # 조각이 다 차기를 기다리는 시간(초) — 넘으면 받은 만큼 먼저 준다 (#877)
 _IDLE_SLEEP_SECONDS = 0.01  # libcurl이 기다릴 소켓을 주지 않을 때 쉬는 시간(초) — 헛돌기 막기
 _MAX_REDIRECTS = 30  # GET이 따라가는 리다이렉트 수 한도 — requests 기본값과 같다
 _SUPPRESS_CONNECT_HEADERS = 265  # CURLOPT_SUPPRESS_CONNECT_HEADERS — pycurl에 이름이 없다
@@ -732,11 +733,24 @@ class CurlResponse:
         except LookupError:
             return str(self.content, "utf-8", errors="replace")
 
-    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+    def _filled(self, chunk_size: int, early: int | None) -> Callable[[], bool]:
+        """버퍼에 조각 하나를 줄 만큼 찼는지 답하는 함수를 만든다 — 기다리기 시작할 때 부른다."""
+        if early is None:
+            return lambda: self._buffered >= chunk_size
+        due = time.monotonic() + _EARLY_WAIT_SECONDS
+        return lambda: (
+            self._buffered >= chunk_size or (self._buffered >= early and time.monotonic() >= due)
+        )
+
+    def iter_content(self, chunk_size: int, early: int | None = None) -> Iterator[bytes]:
         """본문을 ``chunk_size``바이트씩 읽는다(마지막 조각은 짧을 수 있다).
 
         끊김 · 시간 초과는 requests 예외로, 엔진의 취소는 ``TransferCancelled``로 올라온다.
         ``content``로 이미 다 읽었으면 그 본문을 나눠 준다.
+
+        Args:
+            early: 정하면 ``_EARLY_WAIT_SECONDS``를 기다려도 조각이 차지 않을 때, 이만큼(바이트)
+                이상 받은 것을 먼저 준다. None이면 조각이 다 찰 때까지 기다린다 (#877)
         """
         if self._content is not None:
             body = self._content
@@ -745,8 +759,8 @@ class CurlResponse:
             return
         while True:
             if self._buffered < chunk_size and not self._done:
-                self._pump(lambda: self._buffered >= chunk_size)
-            if self._buffered >= chunk_size or (self._done and self._buffered):
+                self._pump(self._filled(chunk_size, early))
+            if self._buffered >= (early or chunk_size) or (self._done and self._buffered):
                 yield self._take(chunk_size)
                 continue
             if self._error is not None:
