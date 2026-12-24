@@ -296,20 +296,20 @@ def test_unknown_size_is_judged_by_the_threshold_and_the_other_connections_alone
 @pytest.mark.parametrize(
     "peer_speeds", [(), (400.0, 400.0)], ids=["견줄 연결 없음", "견줄 연결 둘"]
 )
-def test_too_few_peers_are_judged_by_the_threshold_alone_even_when_restarting_would_not_pay(
+def test_too_few_peers_are_not_cut_when_restarting_at_100_kb_s_would_not_pay(
     engine, peer_speeds
 ) -> None:
-    """견줄 연결이 3개 미만이면 재시작 이득을 셈하지 않고 임계만으로 저속이어야 한다.
+    """비교할 연결이 3개 미만이면 새 연결을 100 KB/s로 보고, 이득이 아니면 저속이 아니어야 한다 (#891).
 
     처음부터 다시 받는 경로, 10 MB 가운데 7 MB를 받았고 최근 3초는 90 KB/s
-    -> True (다른 연결 셋이 400 KB/s였다면 끊는 쪽이 더 늦어 False다)
+    -> False — 그대로 두면 34.1초, 끊으면 (102.4 + 1.0) × 1.5 = 155.1초
     """
     _peers(engine, peer_speeds)
     watch = engine._watch_slow(0, expected=10 * MB)
     received = 7 * MB
     watch.is_slow(7.0, received - int(90.0 * KB * 3))
 
-    assert watch.is_slow(10.0, received) is True
+    assert watch.is_slow(10.0, received) is False
 
 
 def test_restart_cost_counts_one_second_for_the_new_request(engine) -> None:
@@ -363,9 +363,9 @@ def _watch_arguments(monkeypatch, module, made, call) -> list[tuple]:
     seen: list[tuple] = []
     real = made._watch_slow
 
-    def spy(part_num, expected=None, resumes=False) -> _SlowWatch:
+    def spy(part_num, expected=None, resumes=False, item=None) -> _SlowWatch:
         seen.append((expected, resumes))
-        return real(part_num, expected, resumes)
+        return real(part_num, expected, resumes, item)
 
     made._watch_slow = spy
 
