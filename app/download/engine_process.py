@@ -7,7 +7,8 @@
 - 표준 입력은 명령 줄, 표준 출력은 통지 줄만 싣는다(UTF-8 JSON 한 줄, 끝은 ``\\n``). 다른 글
   (``print`` · C 확장의 출력)은 표준 오류로 간다 — 앱은 표준 오류를 파일로 받는다(``claim_stdio``)
 - 데이터 폴더는 앱이 정해 ``--data-dir``로 넘긴다(설계 11.4-6). 엔진은 판정하지 않는다
-- 엔진 앱 로그는 ``logs/engine.log``, 충돌 기록은 ``logs/engine-crash.log``다(설계 정할 것 4).
+- 엔진 앱 로그는 ``logs/engine.log``다(설계 정할 것 4). 충돌 기록은 앱이 ``--crash-file``로 넘긴, 이 엔진만
+  쓰는 파일에 직접 쓴다. 그 파일의 이름은 앱이 엔진이 끝난 뒤 정한다(``app/system/crash_files.py``, #885)
   다운로드 로그 파일은 호스트가 ``DownloadLogger``로 만든다(P3b-1)
 - 받는 동안 타이머 단위 1ms를 청한다(설계 11.4-5) — 창 없는 자식은 부모의 청을 받지 못한다
 - 명령 EOF(앱이 끝나 파이프가 닫힘) · ``shutdown``이면 호스트가 도는 시도를 중지하고 끝난다.
@@ -31,8 +32,9 @@ from app.system import settings
 from app.system.crash_diagnostics import (
     DEBUG_CRASH_ENGINE,
     crash_if_requested,
-    install_crash_diagnostics,
+    mark_clean_exit,
 )
+from app.system.crash_files import install_own_crash_record, settle_leftovers
 from app.system.platform_adapter import (
     begin_background_work,
     enable_responsive_timing,
@@ -49,9 +51,10 @@ logger = logging.getLogger(__name__)
 ENGINE_FLAG = "--engine"  # 이 인자가 있으면 CVDv2.py가 화면 대신 엔진으로 뜬다
 DATA_DIR_FLAG = "--data-dir"  # 다음 인자가 앱이 정한 데이터 폴더다
 ENGINE_LOG_NAME = "engine.log"  # 엔진 프로세스의 앱 로그 파일 이름 — 앱의 app.log와 따로
-ENGINE_CRASH_NAME = (
-    "engine-crash.log"  # 엔진 프로세스의 충돌 기록 파일 이름 — 앱의 crash.log와 따로
-)
+CRASH_FILE_FLAG = "--crash-file"  # 다음 인자가 이 엔진이 충돌 기록을 쓸 파일이다 (#885)
+ENGINE_KIND = "engine"  # 엔진의 충돌 기록 파일 이름 앞부분
+# 앞 버전의 모든 엔진이 함께 쓰던 충돌 기록 파일 — 이제 쓰지 않는다
+_OLD_CRASH_NAME = "engine-crash.log"
 # 색인이 사라진 뒤 메모리를 적기까지 두는 틈(초) — 앱 쪽 알리미(section_edit)와 같은 값.
 # 약한 참조 알림은 객체가 사라지기 시작할 때 와 그 순간에는 메모리가 아직 풀리지 않았다
 INDEX_RELEASE_LOG_DELAY_SECONDS = 1.0
@@ -68,18 +71,18 @@ def main(argv: Sequence[str]) -> int:
     갇힌 워커 스레드가 남아도 프로세스가 끝나게.
 
     Args:
-        argv: 프로그램 이름을 뺀 인자 — ``--engine --data-dir <폴더>``
+        argv: 프로그램 이름을 뺀 인자 — ``--engine --data-dir <폴더> --crash-file <파일>``
     """
     try:
         commands, notices = claim_stdio()
     except OSError as e:
         print(f"engine: cannot claim stdio: {e}", file=sys.stderr)
         return USAGE_EXIT_CODE
-    data_dir = data_dir_of(argv)
+    data_dir = _value_of(argv, DATA_DIR_FLAG)
     if data_dir is not None:
         settings.DATA_DIR = data_dir  # 앱이 정한 폴더 — 엔진은 판정하지 않는다(설계 11.4-6)
     logging_setup.setup_logging(settings.logs_dir(), file_name=ENGINE_LOG_NAME, console=False)
-    install_crash_diagnostics(settings.logs_dir(), ENGINE_CRASH_NAME)
+    install_own_crash_record(settings.logs_dir(), ENGINE_KIND, _value_of(argv, CRASH_FILE_FLAG))
     crash_if_requested(DEBUG_CRASH_ENGINE)
     enable_responsive_timing()
     logger.info("엔진 프로세스 시작: pid %d · 데이터 폴더 %s", os.getpid(), settings.DATA_DIR)
@@ -109,6 +112,7 @@ def _finish(host: EngineHost, timeout: float) -> None:
 
     def close() -> None:
         host.join()
+        mark_clean_exit()
         logger.info("엔진 프로세스 끝: pid %d", os.getpid())
         logging.shutdown()
 
@@ -117,11 +121,28 @@ def _finish(host: EngineHost, timeout: float) -> None:
     closer.join(timeout)
 
 
-def data_dir_of(argv: Sequence[str]) -> str | None:
-    """인자에서 ``--data-dir`` 다음 값을 꺼낸다. 없으면 None."""
+def settle_engine_leftovers(log_dir: str) -> None:
+    """앞 실행의 엔진이 남긴 충돌 기록 파일을 정리한다. 앱 시작 때 앱 로그 설정 뒤에 부른다 (#885).
+
+    앞 버전의 ``engine-crash.log``는 비었으면 지운다 — 충돌하지 않았는데 crash라는 이름이 남지 않게 한다.
+    내용이 있으면 옮기지도 지우지도 않는다. 언제의 기록인지 파일만으로는 알 수 없다. 알림도 띄우지 않는다.
+    """
+    settle_leftovers(log_dir, ENGINE_KIND)
+    old = os.path.join(log_dir, _OLD_CRASH_NAME)
+    try:
+        if os.path.getsize(old) == 0:
+            os.remove(old)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.warning("Could not remove the empty %s", _OLD_CRASH_NAME, exc_info=True)
+
+
+def _value_of(argv: Sequence[str], flag: str) -> str | None:
+    """인자에서 ``flag`` 다음 값을 꺼낸다. 없으면 None."""
     args = list(argv)
-    if DATA_DIR_FLAG in args:
-        index = args.index(DATA_DIR_FLAG)
+    if flag in args:
+        index = args.index(flag)
         if index + 1 < len(args):
             return args[index + 1]
     return None

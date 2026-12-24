@@ -1,29 +1,30 @@
-"""엔진 프로세스의 충돌 기록 넘기기 (#885) — 스스로 충돌한 엔진의 기록만, 다음 엔진이 뜨기 전에 넘긴다.
+"""엔진 프로세스의 충돌 기록 (#885) — 엔진마다 자기 파일에 쓰고, 앱은 자기가 띄운 엔진의 파일만 본다.
 
 엔진은 실제 자식 프로세스다. 제품의 엔진 본체(``engine_process.main``)를 돌리면서, 데이터 폴더에 놓인 파일
 이름을 보고 충돌 · 기록만 남기기 · 바로 끝나기를 한다.
 """
 
 import logging
+import re
 import sys
 import textwrap
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from app.download import child_transport
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient, EngineJob
+from app.system import crash_files
+from app.system.crash_files import CrashFile, settle_leftovers
 from core.models.content import Content, ContentType
 from core.models.download_data import DownloadData
 
 ROOT = Path(__file__).resolve().parents[3]
 WAIT = 30.0  # 엔진 프로세스의 답을 기다리는 한도(초)
-STALE = "Fatal Python error: Aborted\n\nThread 0x1 (most recent call first):\n  stale\n"
 
 # 인자: 저장소 루트 · 시킬 일을 적는 폴더 · 엔진 인자. 폴더에 생긴 파일 이름대로 한다
 _ENGINE = textwrap.dedent(
@@ -69,13 +70,23 @@ _ENGINE = textwrap.dedent(
 )
 
 
+_STAMP = re.compile(r"_\d{8}_\d{6}(_\d+)?")  # 파일 이름의 날짜 · 시각
+
+
+def _until(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + WAIT
+    while not condition():
+        assert time.monotonic() < deadline, "조건이 한도 안에 서지 않았다"
+        time.sleep(0.02)
+
+
 class _Engine:
     """실제 엔진을 띄우는 대리와, 그 엔진에 시키는 일 · 불린 콜백의 기록."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, shared: Path | None = None) -> None:
         self._tmp_path = tmp_path
-        self.data_dir = tmp_path / "engine-data"
-        self.record_file = self.data_dir / "logs" / "engine-crash.log"
+        self.data_dir = tmp_path / "engine-data" if shared is None else shared
+        self.logs = self.data_dir / "logs"
         self.orders = tmp_path / "orders"
         self.orders.mkdir()
         script = tmp_path / "engine.py"
@@ -133,6 +144,24 @@ class _Engine:
     def order(self, name: str) -> None:
         (self.orders / name).touch()
 
+    def names(self) -> list[str]:
+        """로그 폴더의 충돌 기록 파일 이름 — 날짜 · 시각은 뺀다."""
+        found = [path.name for path in self.logs.iterdir() if path.name.startswith("engine")]
+        return sorted(_STAMP.sub("", name) for name in found if _STAMP.search(name))
+
+    def pending(self) -> list[Path]:
+        return sorted(self.logs.glob("engine_*.tmp"))
+
+    def crashed(self) -> list[Path]:
+        return sorted(self.logs.glob("engine-crash_*.log"))
+
+    def wait_settled(self) -> None:
+        """지금까지 띄운 엔진들의 파일 정리가 끝나기를 기다린다."""
+        for transport in self.made:
+            _until(lambda transport=transport: transport._settler is not None)
+            transport._settler.join(WAIT)
+            assert not transport._settler.is_alive()
+
     def leave_a_record(self) -> None:
         """엔진이 죽지 않고 충돌 기록만 남기게 한다 — Windows에서 처리된 예외가 남기는 것과 같은 상태."""
         self.order("record")
@@ -141,7 +170,7 @@ class _Engine:
         while not done.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert done.exists(), "전제: 기록을 남겼다"
-        assert self.record_file.stat().st_size > 0
+        assert [path for path in self.pending() if path.stat().st_size > 0]
 
 
 @pytest.fixture
@@ -168,28 +197,25 @@ def quiet_crashes() -> Iterator[None]:
     kernel.SetErrorMode(before)
 
 
-def test_a_crashed_engine_hands_over_its_record_before_the_next_engine_starts(
-    engine: _Engine,
-) -> None:
-    """엔진이 충돌하면 그 기록이 죽음 콜백보다, 다음 엔진이 뜨는 것보다 먼저 와야 한다.
+def test_a_crash_is_kept_in_a_file_only_that_engine_wrote(engine: _Engine) -> None:
+    """엔진이 충돌하면 그 엔진의 파일만 crash 이름이 되고 다음 엔진은 다른 파일을 열어야 한다.
 
     제출(엔진 뜸) → 엔진 충돌 → 다시 제출
-    -> launched · failed · crashed · died · launched · failed, 기록 1개에 충돌한 함수 이름,
-       새 엔진이 뜬 뒤 engine-crash.log는 빈 파일
+    -> 기록 1개에 충돌한 함수 이름 · engine-crash_<시각>.log에 같은 함수 이름 · 새 엔진의 빈 .tmp
     """
     engine.start()
     engine.order("crash")
     engine.wait_for("died")
+    engine.wait_for("crashed")
+    engine.wait_settled()
     engine.start()
 
-    first_failure = next(call for call in engine.calls if call.startswith("failed:"))
-    assert engine.calls == [
-        *("launched", first_failure, "crashed", "died"),
-        *("launched", first_failure),
-    ]
+    assert engine.names() == ["engine-crash.log", "engine.tmp"]
+    [kept], [opened] = engine.crashed(), engine.pending()
+    assert "crash_for_the_test" in kept.read_text(encoding="ascii")
+    assert opened.read_bytes() == b""
     assert len(engine.records) == 1
     assert "crash_for_the_test" in engine.records[0]
-    assert engine.record_file.read_bytes() == b""
 
 
 def test_the_handed_record_is_in_the_app_log_without_the_home_folder(
@@ -207,7 +233,7 @@ def test_the_handed_record_is_in_the_app_log_without_the_home_folder(
 
     with caplog.at_level(logging.ERROR):
         engine.order("crash")
-        engine.wait_for("died")
+        engine.wait_for("crashed")
 
     [record] = engine.records
     logged = [r for r in caplog.records if record in r.getMessage()]
@@ -220,24 +246,35 @@ def test_the_handed_record_is_in_the_app_log_without_the_home_folder(
 
 @pytest.mark.parametrize("end", ["abandon", "shutdown"])
 def test_an_engine_the_app_ended_is_not_reported_as_a_crash(engine: _Engine, end: str) -> None:
-    """앱이 끝낸 엔진은 충돌 기록이 비어 있지 않아도 충돌로 넘기지 않아야 한다.
+    """앱이 끝낸 엔진은 기록이 비어 있지 않아도 충돌로 넘기지 않고 파일 이름에 crash가 없어야 한다.
 
     제출 → 엔진이 죽지 않고 기록만 남김 → abandon(정지 뒤 강제 종료) 또는 shutdown(앱 종료)
-    -> 엔진 끝남 · 기록 파일은 비어 있지 않음 · crashed · died 없음
+    -> 엔진 끝남 · engine_<시각>.log에 기록 · crashed · died 없음
     """
     job = engine.start()
     engine.leave_a_record()
 
     getattr(engine.client, end)(*([job] if end == "abandon" else []))
 
-    [transport] = engine.made
-    assert transport.process.wait(WAIT) is not None
-    readers = [t for t in threading.enumerate() if t.name == "EngineClient-reader"]
-    for reader in readers:
+    engine.wait_settled()
+    for reader in [t for t in threading.enumerate() if t.name == "EngineClient-reader"]:
         reader.join(WAIT)
-    assert engine.record_file.stat().st_size > 0
+    assert engine.names() == ["engine.log"]
     assert "crashed" not in engine.calls
     assert "died" not in engine.calls
+
+
+def test_an_engine_that_ended_normally_leaves_no_file(engine: _Engine) -> None:
+    """충돌하지 않은 엔진이 앱 종료로 끝나면 충돌 기록 파일이 남지 않아야 한다.
+
+    제출 → shutdown -> shutdown이 돌아온 뒤 충돌 기록 파일 0개
+    """
+    engine.start()
+    assert engine.names() == ["engine.tmp"]
+
+    engine.client.shutdown()
+
+    assert engine.names() == []
 
 
 def test_an_engine_that_died_without_a_record_is_not_reported_as_a_crash(engine: _Engine) -> None:
@@ -252,22 +289,31 @@ def test_an_engine_that_died_without_a_record_is_not_reported_as_a_crash(engine:
     assert "crashed" not in engine.calls
 
 
-def test_a_record_left_by_an_earlier_engine_is_not_reported_again(engine: _Engine) -> None:
-    """엔진이 기록 파일을 열기 전에 끝나면 앞 엔진이 남긴 기록을 넘기지 않아야 한다.
+def test_an_engine_that_never_opened_its_file_leaves_nothing(engine: _Engine) -> None:
+    """엔진이 기록 파일을 열기 전에 끝나면 예약한 파일이 지워지고 충돌로 넘기지 않아야 한다.
 
-    engine-crash.log = 앞 엔진의 스택, 바로 끝나는 명령으로 엔진을 띄움 → 제출
-    -> died · 멈춤 실패 있음 · crashed 없음 · 파일 그대로
+    바로 끝나는 명령으로 엔진을 띄움 → 제출 -> died · 멈춤 실패 있음 · crashed 없음 · 파일 0개
     """
-    engine.record_file.parent.mkdir(parents=True)
-    engine.record_file.write_text(STALE, encoding="ascii")
     engine.command = [sys.executable, "-c", "raise SystemExit(3)"]
 
     engine.start()
     engine.wait_for("died")
+    engine.wait_settled()
 
     assert f"failed:{ENGINE_STOPPED_KEY}" in engine.calls
     assert "crashed" not in engine.calls
-    assert engine.record_file.read_text(encoding="ascii") == STALE
+    assert engine.names() == []
+
+
+def test_an_engine_that_could_not_be_launched_leaves_no_file(tmp_path: Path) -> None:
+    """엔진을 띄우지 못하면 예약한 파일이 지워지고 OSError가 나야 한다.
+
+    없는 실행 파일로 launch -> OSError · 충돌 기록 파일 0개
+    """
+    with pytest.raises(OSError):
+        ChildProcessTransport.launch(str(tmp_path), command=[str(tmp_path / "missing")])
+
+    assert list((tmp_path / "logs").glob("engine_*")) == []
 
 
 def test_eof_and_process_end_report_one_crash_once(engine: _Engine) -> None:
@@ -284,77 +330,166 @@ def test_eof_and_process_end_report_one_crash_once(engine: _Engine) -> None:
         asker.start()
     for asker in askers:
         asker.join(WAIT)
+    engine.wait_settled()
 
     assert engine.calls.count("crashed") == 1
 
 
-def test_the_other_end_watcher_waits_until_the_crash_was_handed_over(engine: _Engine) -> None:
-    """충돌 콜백이 도는 동안 프로세스 끝을 본 다른 스레드는 콜백이 끝난 뒤에 돌아와야 한다.
-
-    충돌 콜백을 붙잡음 → 제출 → 엔진 충돌 → 다른 스레드가 exited() → 콜백을 풂
-    -> 풀기 전에는 exited()가 0.3초 동안 돌아오지 않음 · 푼 뒤 돌아옴
-    """
-    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
-
-    def held(_record: str) -> None:
-        entered.set()
-        release.wait(WAIT)
-
-    def ask() -> None:
-        engine.made[0].exited()
-        returned.set()
-
-    engine.client.watch(partial(engine.add, "died"), lambda _responsive: None, held)
-    engine.start()
-    engine.order("crash")
-    assert entered.wait(WAIT)
-    deadline = time.monotonic() + WAIT
-    while not engine.made[0]._ended() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert engine.made[0]._ended(), "전제: 엔진이 끝났다"
-    threading.Thread(target=ask, daemon=True).start()
-
-    early = returned.wait(0.3)
-    release.set()
-
-    assert not early
-    assert returned.wait(WAIT)
-
-
-def test_stopping_waits_for_the_record_being_read(
+def test_a_restart_right_after_a_crash_keeps_the_first_record(
     engine: _Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """충돌 기록을 읽는 중에 그 엔진을 강제 종료하면 다 읽은 뒤에 돌아와야 한다.
+    """충돌 기록을 읽는 중에 정지하고 다시 시작해도 첫 엔진의 기록이 온전히 넘어와야 한다.
 
-    기록 읽기를 붙잡음 → 제출 → 엔진 충돌 → 다른 스레드가 kill() → 읽기를 풂
-    -> 풀기 전에는 kill()이 0.3초 동안 돌아오지 않음 · 푼 뒤 돌아옴 · 기록에 충돌한 함수 이름
+    기록 읽기를 붙잡음 → 제출 → 엔진 충돌 → 정지(abandon · kill) → 다시 제출 → 읽기를 풂
+    -> 풀기 전에 kill()이 돌아오고 둘째 엔진이 뜸 · 기록에 충돌한 함수 이름 · crash 파일 1개
     """
-    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
-    read = child_transport.read_crash_record
+    entered, release = threading.Event(), threading.Event()
+    read = CrashFile.crash_record
 
-    def held(path: str) -> str:
+    def held(crash_file: CrashFile) -> str | None:
         entered.set()
         release.wait(WAIT)
-        return read(path)
+        return read(crash_file)
 
-    def stop() -> None:
-        engine.made[0].kill()
-        returned.set()
-
-    monkeypatch.setattr(child_transport, "read_crash_record", held)
-    monkeypatch.setattr(child_transport, "KILL_WAIT_SECONDS", WAIT)
-    engine.start()
+    monkeypatch.setattr(CrashFile, "crash_record", held)
+    job = engine.start()
     engine.order("crash")
     assert entered.wait(WAIT)
-    threading.Thread(target=stop, daemon=True).start()
 
-    early = returned.wait(0.3)
+    engine.client.abandon(job)
+    assert engine.made[0].kill()
+    engine.start()
+
+    assert engine.calls.count("launched") == 2
+    assert "crashed" not in engine.calls
     release.set()
-
-    assert not early
-    assert returned.wait(WAIT)
     engine.wait_for("crashed")
+    _until(lambda: len(engine.crashed()) == 1)
     assert "crash_for_the_test" in engine.records[0]
+    assert engine.names() == ["engine-crash.log", "engine.tmp"]
+
+
+def test_a_stalled_record_does_not_hold_the_death_handling(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """충돌 기록 읽기가 돌아오지 않아도 죽음 콜백 · 프로세스 회수 · 다음 엔진이 이어져야 한다.
+
+    기록 읽기를 붙잡음 → 제출 → 엔진 충돌
+    -> 읽기를 풀기 전에 died · 프로세스 회수 · 다시 제출한 시도가 끝남
+    """
+    release = threading.Event()
+
+    def held(_crash_file: CrashFile) -> str | None:
+        release.wait(WAIT)
+        return None
+
+    monkeypatch.setattr(CrashFile, "crash_record", held)
+    engine.start()
+    engine.order("crash")
+    try:
+        engine.wait_for("died")
+        [transport] = engine.made
+        _until(lambda: transport.exited() and transport.process.returncode is not None)
+        engine.start()
+
+        assert transport._settler.is_alive(), "전제: 읽기가 아직 붙잡혀 있다"
+        assert engine.calls.count("launched") == 2
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("died_first", [True, False])
+def test_the_first_end_mark_decides_the_verdict(engine: _Engine, died_first: bool) -> None:
+    """엔진의 죽음과 앱의 끝내기 가운데 먼저 적힌 쪽이 충돌 판정을 정해야 한다.
+
+    죽음 → 끝내기 -> _died True / 끝내기 → 죽음 -> _died False
+    """
+    engine.start()
+    [transport] = engine.made
+    marks = [transport._mark_died, transport._mark_closing]
+
+    for mark in marks if died_first else reversed(marks):
+        mark()
+
+    assert transport._died is died_first
+    assert transport.closing
+
+
+def test_a_file_that_cannot_be_renamed_still_shows_the_crash(
+    engine: _Engine, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """이름을 바꾸지 못해도 충돌 콜백과 앱 로그의 기록은 그대로고, 다음 정리가 이름을 바꿔야 한다.
+
+    os.rename이 PermissionError → 제출 → 엔진 충돌 -> crashed · ERROR 레코드 1개 · 내용이 든 .tmp
+    → rename 복구 → settle_leftovers -> crash 파일 1개
+    """
+
+    def refuse(_source: str, _target: str) -> None:
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patched, caplog.at_level(logging.ERROR):
+        patched.setattr(crash_files.os, "rename", refuse)
+        engine.start()
+        engine.order("crash")
+        engine.wait_for("crashed")
+        engine.wait_settled()
+
+    assert len([r for r in caplog.records if engine.records[0] in r.getMessage()]) == 1
+    [left] = engine.pending()
+    assert left.stat().st_size > 0
+    settle_leftovers(str(engine.logs), "engine")
+    assert engine.names() == ["engine-crash.log"]
+
+
+def test_two_apps_in_one_folder_only_see_their_own_engine(engine: _Engine, tmp_path: Path) -> None:
+    """같은 데이터 폴더의 앱 둘 가운데 한쪽 엔진만 충돌하면 다른 앱은 그 기록을 넘기지 않아야 한다.
+
+    앱 A · B가 엔진을 띄움 → B의 엔진 충돌 → A의 엔진이 기록 없이 종료 코드 1로 끝남
+    -> B만 crashed · A는 died만 · crash 파일 1개 · .tmp 0개
+    """
+    folder = tmp_path / "other"
+    folder.mkdir()
+    other = _Engine(folder, shared=engine.data_dir)
+    try:
+        engine.start()
+        other.start()
+        assert len(engine.pending()) == 2
+
+        other.order("crash")
+        other.wait_for("crashed")
+        engine.order("exit")
+        engine.wait_for("died")
+        engine.wait_settled()
+        other.wait_settled()
+    finally:
+        for transport in other.made:
+            transport.kill()
+
+    assert "crashed" not in engine.calls
+    assert engine.names() == ["engine-crash.log"]
+
+
+def test_a_starting_app_leaves_the_running_engine_of_another_app(engine: _Engine) -> None:
+    """다른 앱이 시작하며 남은 파일을 정리해도 도는 엔진의 파일은 그대로고 그 충돌이 기록되어야 한다.
+
+    제출(엔진 뜸) → 정리 → 기록만 남김 → 정리 → 엔진 충돌
+    -> 두 번의 정리 뒤 .tmp 그대로 · 충돌 뒤 crash 파일 1개에 충돌한 함수 이름
+    """
+    engine.start()
+    before = engine.pending()
+    assert len(before) == 1
+    settle_leftovers(str(engine.logs), "engine")
+    assert engine.pending() == before
+    engine.leave_a_record()
+    settle_leftovers(str(engine.logs), "engine")
+    assert engine.pending() == before
+
+    engine.order("crash")
+    engine.wait_for("crashed")
+    engine.wait_settled()
+
+    [kept] = engine.crashed()
+    assert "crash_for_the_test" in kept.read_text(encoding="ascii")
 
 
 def test_a_failing_crash_callback_does_not_stop_the_death_handling(engine: _Engine) -> None:
@@ -372,7 +507,9 @@ def test_a_failing_crash_callback_does_not_stop_the_death_handling(engine: _Engi
     engine.order("crash")
 
     engine.wait_for("died")
-    assert "crashed" in engine.calls
+    engine.wait_for("crashed")
+    engine.wait_settled()
+    assert engine.names() == ["engine-crash.log"]
 
 
 @pytest.mark.parametrize(("value", "crashes"), [("engine", True), ("1", False)])
@@ -389,7 +526,7 @@ def test_the_debug_variable_crashes_only_the_engine(
     engine.start()
 
     if crashes:
-        engine.wait_for("died")
+        engine.wait_for("crashed")
         assert "crash_if_requested" in engine.records[0]
     else:
         assert "crashed" not in engine.calls

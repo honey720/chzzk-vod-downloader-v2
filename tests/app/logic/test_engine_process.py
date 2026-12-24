@@ -1181,7 +1181,7 @@ def test_engine_runs_in_its_own_process_group(tmp_path: Path) -> None:
         transport.process.wait()
 
 
-# 로그 핸들러 잠금을 쥔 워커가 있는 엔진 대역. 인자: --engine --data-dir <폴더> <idle | job>
+# 로그 핸들러 잠금을 쥔 워커가 있는 엔진 대역. 인자: <idle | job> --engine --data-dir <폴더>
 # idle: 호스트를 띄운 뒤 잠금을 쥔다 — 끝 로그가 막힌다
 # job: 서비스가 제출을 받을 때 잠금을 쥐고, 그 시도는 끝내지 않는다 — 호스트의 남은 시도 경고가 막힌다
 _LOCKED_LOG_ENGINE = r"""
@@ -1191,7 +1191,7 @@ from core.services import engine_host
 
 engine_process.SHUTDOWN_GRACE_SECONDS = 0.5
 engine_host.SHUTDOWN_GRACE_SECONDS = 0.5
-data_dir, mode = sys.argv[-2], sys.argv[-1]
+mode, data_dir = sys.argv[1], sys.argv[4]
 held = threading.Event()
 
 
@@ -1235,7 +1235,7 @@ def serve(*args, **kwargs):
 
 engine_process.engine_service = Service
 engine_process.serve = serve
-os._exit(engine_process.main(sys.argv[1:-1]))
+os._exit(engine_process.main(sys.argv[2:]))
 """
 
 
@@ -1252,10 +1252,10 @@ def test_engine_ends_while_a_worker_holds_the_log_handler_lock(tmp_path: Path, m
         sys.executable,
         "-c",
         _LOCKED_LOG_ENGINE,
+        mode,
         "--engine",
         "--data-dir",
         str(data_dir),
-        mode,
     ]
     client = EngineClient(partial(ChildProcessTransport.launch, str(data_dir), command=command))
     content = Content(

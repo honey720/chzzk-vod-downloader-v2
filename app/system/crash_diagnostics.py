@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 from types import TracebackType
+from typing import TextIO
 
 from core.utils.logging_setup import redact_home, redact_urls
 
@@ -49,7 +50,7 @@ _CLEAN_EXIT_LINE = "-- clean exit --"
 _crash_file = None
 
 
-def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) -> str | None:
+def install_crash_diagnostics(log_dir: str) -> str | None:
     """충돌 진단을 켠다 — 앞 실행의 충돌 기록을 앱 로그로 옮기고, faulthandler와 예외 훅을 건다.
 
     앱 시작 때 앱 로그 설정(``setup_logging``) 뒤에 한 번만 부른다 — 다시 부르면 예외 훅이 겹쳐
@@ -57,16 +58,14 @@ def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) ->
 
     Args:
         log_dir: 충돌 기록 파일을 둘 로그 폴더 (없으면 만든다)
-        file_name: 충돌 기록 파일 이름. 엔진 프로세스는 앱과 다른 파일을 쓴다 (#825)
 
     Returns:
         이 파일을 쓴 앞 실행이 충돌로 끝났으면 그 기록, 아니면 None (#882). 홈 폴더와 주소의 토큰은 앱 로그와
         같은 함수로 가렸다. 기록을 읽지 못했거나 비우지 못했으면 None이다 — 비우지 못한 기록은 다음 시작에도
         남아 같은 충돌을 또 알리게 된다
     """
-    global _crash_file
     os.makedirs(log_dir, exist_ok=True)
-    path = os.path.join(log_dir, file_name)
+    path = os.path.join(log_dir, CRASH_FILE_NAME)
     record = _previous_crash(path)
     # 앞 기록을 읽지 못했으면 비우지 않고 뒤에 잇는다 — 비우면 옮기지 못한 기록이 사라진다
     mode = "w" if carry_over_previous_crash(path) else "a"
@@ -77,13 +76,19 @@ def install_crash_diagnostics(log_dir: str, file_name: str = CRASH_FILE_NAME) ->
         # 충돌 기록을 못 남겨도 앱은 켠다 — 예외 훅은 그대로 건다
         logger.warning("Could not open the crash record — crash stacks are not kept", exc_info=True)
     else:
-        faulthandler.enable(file=crash_file, all_threads=True)
-        previous, _crash_file = _crash_file, crash_file
-        if previous is not None:
-            previous.close()
+        attach_crash_file(crash_file)
         cleared = mode == "w"
     install_exception_hooks()
     return record if cleared else None
+
+
+def attach_crash_file(crash_file: TextIO) -> None:
+    """충돌 스택을 ``crash_file``에 쓰게 한다 — 이 모듈이 프로세스가 끝날 때까지 파일을 쥔다."""
+    global _crash_file
+    faulthandler.enable(file=crash_file, all_threads=True)
+    previous, _crash_file = _crash_file, crash_file
+    if previous is not None:
+        previous.close()
 
 
 def _previous_crash(path: str) -> str | None:
@@ -146,19 +151,28 @@ def _ended_in_crash(path: str) -> bool:
     """
     try:
         os.rename(path, path)
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 1024))  # 1KB — 표식 한 줄보다 넉넉하다
-            tail = f.read().strip()
+        return record_ends_in_crash(path)
     except OSError:
         return False  # 파일이 없거나 열려 있거나 읽지 못했다 — 까닭은 carry_over_previous_crash가 남긴다
+
+
+def record_ends_in_crash(path: str) -> bool:
+    """충돌 기록이 비어 있지 않고 정상 종료 표식으로 끝나지 않는지 끝부분만 읽어 본다.
+
+    Raises:
+        OSError: 파일이 없거나 읽지 못했을 때
+    """
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - 1024))  # 1KB — 표식 한 줄보다 넉넉하다
+        tail = f.read().strip()
     return bool(tail) and not tail.endswith(_CLEAN_EXIT_LINE.encode("ascii"))
 
 
 def mark_clean_exit() -> None:
     """이번 실행의 기록이 비어 있지 않으면 끝에 정상 종료 표식을 적는다 (#882).
 
-    앱의 이벤트 루프가 끝난 뒤에 부른다. 기록이 비어 있으면 파일을 그대로 비워 둔다. 시작 때 비우지 못한
+    앱은 이벤트 루프가, 엔진은 호스트가 끝난 뒤에 부른다. 기록이 비어 있으면 파일을 그대로 비워 둔다. 시작 때 비우지 못한
     파일에는 적지 않는다 — 앞 실행의 충돌 기록이 정상 종료로 읽히지 않게 한다. 적지 못해도 예외를 내지
     않는다 — 앱 종료를 막지 않는다.
     """

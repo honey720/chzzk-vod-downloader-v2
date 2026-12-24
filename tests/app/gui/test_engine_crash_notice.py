@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 import CVDv2 as main_module
+from app.system.crash_files import CrashFile
 from app.views.crash_notice import CrashNotice, show_crash_notice, show_engine_crash_notice
 from app.views.main_window import VodDownloader
 from core.models.download_state import DownloadState
@@ -27,10 +28,11 @@ from tests.support.engine_transports import PipeEngineTransport
 WAIT_MS = 5000  # 통지가 메인 스레드에 오기를 기다리는 한도(ms)
 
 
-def _crash(transport: PipeEngineTransport, path: Path, record: str) -> None:
+def _crash(transport: PipeEngineTransport, logs_dir: Path, record: str) -> None:
     """엔진이 충돌한 것처럼 기록 파일을 쓰고 통지 파이프를 끊는다."""
-    path.write_text(record, encoding="ascii")
-    transport._crash_path = str(path)
+    crash_file = CrashFile.reserve(str(logs_dir), "engine")
+    Path(crash_file.path).write_text(record, encoding="ascii")
+    transport._crash_file = crash_file
     _die(transport)
 
 
@@ -56,7 +58,7 @@ def test_engine_crash_shows_the_notice_at_once_and_the_card_still_fails(
     win.downloadButton.click()
     qtbot.waitUntil(lambda: len(service.submissions) == 1, timeout=WAIT_MS)
 
-    _crash(factory.made[0], tmp_path / "first.log", "first stack")
+    _crash(factory.made[0], tmp_path, "first stack")
 
     qtbot.waitUntil(lambda: len(_notices(win)) == 1, timeout=WAIT_MS)
     qtbot.waitUntil(lambda: len(service.submissions) == 2, timeout=WAIT_MS)
@@ -88,12 +90,12 @@ def test_a_second_engine_crash_keeps_the_open_notice(
     win.downloadViewModel.engineCrashed.connect(crashes.append)
     win.downloadButton.click()
     qtbot.waitUntil(lambda: len(service.submissions) == 1, timeout=WAIT_MS)
-    _crash(factory.made[0], tmp_path / "first.log", "first stack")
+    _crash(factory.made[0], tmp_path, "first stack")
     qtbot.waitUntil(lambda: len(_notices(win)) == 1, timeout=WAIT_MS)
     qtbot.waitUntil(lambda: len(service.submissions) == 2, timeout=WAIT_MS)
     [shown] = _notices(win)
 
-    _crash(factory.made[1], tmp_path / "second.log", "second stack")
+    _crash(factory.made[1], tmp_path, "second stack")
     qtbot.waitUntil(lambda: second.downloadState == DownloadState.FAILED, timeout=WAIT_MS)
     qtbot.waitUntil(lambda: len(crashes) == 2, timeout=WAIT_MS)
     QApplication.processEvents()

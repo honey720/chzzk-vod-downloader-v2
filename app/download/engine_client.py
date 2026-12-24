@@ -343,7 +343,7 @@ class EngineClient:
         Args:
             on_died: 엔진이 죽었다. 다음 제출이 새 엔진을 띄운다
             on_responsive: 엔진이 멈췄다(False) · 다시 통지가 온다(True)
-            on_crashed: 엔진이 충돌 기록을 남기고 죽었다 — 가려진 기록을 받는다. 죽음 콜백보다 먼저 온다 (#885)
+            on_crashed: 엔진이 충돌 기록을 남기고 죽었다 — 가려진 기록을 받는다. 다른 콜백과 차례가 정해지지 않는다 (#885)
         """
         self._on_died = on_died
         self._on_crashed = on_crashed

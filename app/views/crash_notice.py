@@ -52,7 +52,7 @@ class CrashNotice(QDialog):
         if engine:
             title = self.tr("Download engine crash")
             message = self.tr("The download engine closed unexpectedly.")
-            # 엔진 기록은 다음 엔진이 비운다 — 앱이 app.log에 옮겨 적고, engine.log에는 충돌 전 과정이 있다
+            # 엔진 기록 파일은 홈 폴더를 가리지 않은 원본이다 — 가린 기록이 app.log에, 충돌 전 과정이 engine.log에 있다
             guide = self.tr(
                 "If it keeps happening, report the bug and attach app.log and engine.log "
                 "from the logs folder."
