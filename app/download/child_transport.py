@@ -39,11 +39,12 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import BinaryIO
 
 import config.config as config
 from app.download.engine_process import CRASH_FILE_FLAG, DATA_DIR_FLAG, ENGINE_FLAG, ENGINE_KIND
-from app.system.crash_files import CrashFile
+from app.system.crash_files import BUSY_SECONDS, CrashFile
 from core.models.engine_wire import (
     PROTOCOL,
     HeartbeatNotice,
@@ -331,7 +332,7 @@ class ChildProcessTransport:
             self._report_crash(record)
         # Windows는 통지 EOF가 프로세스의 끝보다 먼저 올 수 있고, 그동안은 이름을 바꾸지 못한다
         if self.process is None or self._wait_ended(KILL_WAIT_SECONDS):
-            crash_file.settle(crashed=bool(record))
+            crash_file.settle(crashed=bool(record), wait=BUSY_SECONDS)
         else:
             crash_file.release()
 
@@ -559,9 +560,7 @@ def _reserve_crash_file(logs_dir: str) -> CrashFile | None:
     try:
         return CrashFile.reserve(logs_dir, ENGINE_KIND)
     except OSError:
-        logger.warning(
-            "엔진의 충돌 기록 파일을 만들지 못했다 — 충돌을 알리지 못한다", exc_info=True
-        )
+        logger.warning("엔진의 충돌 기록 파일을 만들지 못했다", exc_info=True)
         return None
 
 
@@ -794,6 +793,8 @@ def _check_files(logs_dir: str) -> dict[str, str]:
     if not os.path.isdir(logs_dir):
         return files
     for name in sorted(os.listdir(logs_dir)):
-        with open(os.path.join(logs_dir, name), encoding="utf-8", errors="replace") as f:
+        path = os.path.join(logs_dir, name)
+        # 목록을 읽은 뒤 충돌 기록 파일이 정리돼 없을 수 있다 (#885)
+        with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
             files[name] = f.read()[-2000:]
     return files

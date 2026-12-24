@@ -155,6 +155,29 @@ def test_a_file_another_process_reserved_is_left(tmp_path: Path) -> None:
     assert _names(tmp_path) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="flock은 macOS · Linux에만 있다")
+def test_a_new_file_under_the_same_name_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """잠금을 얻는 사이 같은 이름의 새 파일이 생기면 그 파일을 정리하지 않아야 한다.
+
+    빈 .tmp → 정리가 잠그기 직전에 지우고 같은 이름의 빈 파일을 새로 만듦 -> 새 파일 그대로
+    """
+    path = tmp_path / "engine_20260101_000001.tmp"
+    path.touch()
+    lock = crash_files.fcntl.flock
+
+    def replaced_first(descriptor: int, operation: int) -> None:
+        path.unlink()
+        path.touch()
+        lock(descriptor, operation)
+
+    monkeypatch.setattr(crash_files.fcntl, "flock", replaced_first)
+    settle_leftovers(str(tmp_path), "engine")
+
+    assert _names(tmp_path) == [path.name]
+
+
 @pytest.mark.parametrize(("text", "left"), [("", []), (STACK, ["engine-crash.log"])])
 def test_the_shared_record_of_an_older_version(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, text: str, left: list[str]

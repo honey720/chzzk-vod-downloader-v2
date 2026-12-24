@@ -372,10 +372,10 @@ def test_a_restart_right_after_a_crash_keeps_the_first_record(
 def test_a_stalled_record_does_not_hold_the_death_handling(
     engine: _Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """충돌 기록 읽기가 돌아오지 않아도 죽음 콜백 · 프로세스 회수 · 다음 엔진이 이어져야 한다.
+    """충돌 기록 읽기가 돌아오지 않아도 죽음 콜백 · 프로세스 회수 · 읽기 스레드의 끝 · 다음 엔진이 이어져야 한다.
 
     기록 읽기를 붙잡음 → 제출 → 엔진 충돌
-    -> 읽기를 풀기 전에 died · 프로세스 회수 · 다시 제출한 시도가 끝남
+    -> 읽기를 풀기 전에 died · 통지 읽기 스레드 끝남 · 프로세스 회수 · 다시 제출한 시도가 끝남
     """
     release = threading.Event()
 
@@ -385,9 +385,13 @@ def test_a_stalled_record_does_not_hold_the_death_handling(
 
     monkeypatch.setattr(CrashFile, "crash_record", held)
     engine.start()
+    readers = [t for t in threading.enumerate() if t.name == "EngineClient-reader"]
+    assert readers, "전제: 통지를 읽는 스레드가 있다"
     engine.order("crash")
     try:
         engine.wait_for("died")
+        for reader in readers:
+            reader.join(WAIT)
         [transport] = engine.made
         _until(lambda: transport.exited() and transport.process.returncode is not None)
         engine.start()

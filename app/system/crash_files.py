@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from typing import TextIO
 
@@ -35,6 +36,11 @@ if sys.platform != "win32":
     import fcntl
 
 logger = logging.getLogger(__name__)
+
+# Windows에서 아직 열려 있는 파일의 정리를 다시 해 보는 한도 · 간격(초). 띄운 프로세스가 끝나도 그 자식인
+# 실제 엔진(onefile 실행 파일 · venv의 python.exe)은 명령 파이프 EOF를 받고 제 정리 한도(12초) 안에 끝난다
+BUSY_SECONDS = 15.0
+_BUSY_STEP_SECONDS = 0.1
 
 
 class CrashFile:
@@ -88,15 +94,27 @@ class CrashFile:
             return None
         return read_crash_record(self.path)
 
-    def settle(self, *, crashed: bool) -> None:
+    def settle(self, *, crashed: bool, wait: float = 0.0) -> None:
         """끝난 프로세스의 파일을 정리하고 놓는다 — 비었으면 지우고, 아니면 이름을 바꾼다.
 
         예외를 내지 않는다. 정리하지 못한 파일은 다음 시작의 ``settle_leftovers``가 정리한다.
+
+        Args:
+            crashed: 충돌로 끝났는지
+            wait: Windows에서 파일이 아직 열려 있을 때 다시 해 보는 한도(초). 메인 스레드에서는 0으로 부른다
         """
         if sys.platform == "win32":
             self.release()  # Windows는 이 디스크립터가 열려 있으면 이름을 바꾸지 못한다
+        deadline = time.monotonic() + (wait if sys.platform == "win32" else 0.0)
         try:
-            _settle(self.path, crashed=crashed)
+            while True:
+                try:
+                    _settle(self.path, crashed=crashed)
+                    return
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(_BUSY_STEP_SECONDS)
         except FileNotFoundError:
             pass  # 다른 실행이 먼저 정리했다
         except OSError:
@@ -166,6 +184,8 @@ def _settle_leftover(path: str) -> str | None:
     try:
         if sys.platform != "win32":
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not _is_at(descriptor, path):
+                raise FileNotFoundError(path)  # 잠금을 얻는 사이 같은 이름의 새 파일로 바뀌었다
         crashed = record_ends_in_crash(path)
         record = read_crash_record(path) if crashed else None
         if sys.platform != "win32":
