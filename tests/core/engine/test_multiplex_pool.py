@@ -422,7 +422,7 @@ def test_a_stalled_connection_is_replaced_and_streams_resume_on_the_new_one(
 
     stall_seconds=1, 본문 4MB를 1MB 범위 4개로. 서버의 첫 연결이 1MB 보낸 뒤 멈춤.
     작업자는 TransferCancelled면 받은 곳부터 Range로 다시 요청. 연결마다 첫 답이 0초 · 1.3초 뒤이고,
-    답을 받은 연결에서만 멎음을 판정함 (#893)
+    답을 받은 연결에서만 멎음을 판정함 (#895)
     -> 연결 바꿈 1번, 서버가 본 연결 ["h2", "h2"], 끊긴 예외는 모두 TransferCancelled(stall),
        범위마다 바이트 일치
     """

@@ -462,7 +462,7 @@ def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
     """바꾼 연결이 HTTP/1.1로 협상되면 판정이 h1로 바뀌고 그 뒤 요청은 스레드별 전송으로 가야 한다.
 
     첫 연결은 HTTP/2로 첫 답이 0초 · 0.7초 뒤, 200 응답을 받은 뒤부터 stall_seconds=0.5,
-    본문 600KB 뒤 멎음. 그 뒤 연결은 http/1.1만 (#893)
+    본문 600KB 뒤 멎음. 그 뒤 연결은 http/1.1만 (#895)
     -> 멎은 연결은 답을 받은 첫 연결 하나, 첫 GET은 TransferCancelled(stall)이고 판정이 없어짐,
        둘째 GET은 풀 응답 200, 셋째 GET은 CurlResponse
     """
@@ -523,7 +523,7 @@ def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
     """멎은 연결에 새 요청이 계속 붙어도 멎음 판정 시간에 연결을 바꿔야 한다.
 
     첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, 연결이 본문 600KB 뒤 멎음,
-    그 뒤 0.3초마다 새 GET (#893)
+    그 뒤 0.3초마다 새 GET (#895)
     -> 멎은 연결은 답을 받은 첫 연결 하나, 멎은 뒤 2초 안에 연결 바꿈 1번
     """
     pool = CurlMultiplexPool()
@@ -698,7 +698,7 @@ def test_an_idle_connection_gives_a_new_request_the_whole_stall_time(
 ) -> None:
     """요청을 다 받고 쉬던 연결에 새 요청이 붙으면 그때부터 멎음 시간을 세야 한다.
 
-    첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, 1.5초 쉼, 그 뒤 /silent (#893)
+    첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, 1.5초 쉼, 그 뒤 /silent (#895)
     -> 붙은 뒤 0.5초까지 연결 바꿈 0, 멎음 취소까지 1.0초 이상
     """
     pool = CurlMultiplexPool()
