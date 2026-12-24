@@ -788,7 +788,9 @@ class HlsAesDownloader(BaseDownloader):
                 response.raise_for_status()
                 part_start_time = self._now()
                 slow_watch = self._watch_slow(
-                    part_num, integrity.declared_length(getattr(response, "headers", None))
+                    part_num,
+                    integrity.declared_length(getattr(response, "headers", None)),
+                    item=(index, segment),
                 )
 
                 buffer = bytearray()

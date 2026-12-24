@@ -1126,7 +1126,7 @@ class FileDownloader(BaseDownloader):
                 )
                 part_start_time = self._now()
                 slow_watch = self._watch_slow(
-                    part_num, expected=end - range_start + 1, resumes=True
+                    part_num, expected=end - range_start + 1, resumes=True, item=(start, end)
                 )
                 # 디스크 쓰기 누적 시간 — 저속 판정에는 더 이상 반영하지 않는다(#191).
                 # f.write()는 OS 페이지 캐시에 즉시 반환되는 버퍼드 쓰기라 실기
