@@ -299,7 +299,7 @@ def test_unknown_size_is_judged_by_the_threshold_and_the_other_connections_alone
 def test_too_few_peers_are_not_cut_when_restarting_at_100_kb_s_would_not_pay(
     engine, peer_speeds
 ) -> None:
-    """견줄 연결이 3개 미만이면 새 연결을 100 KB/s로 보고, 끊는 것이 이득이 아니면 저속이 아니어야 한다 (#891).
+    """비교할 연결이 3개 미만이면 새 연결을 100 KB/s로 보고, 이득이 아니면 저속이 아니어야 한다 (#891).
 
     처음부터 다시 받는 경로, 10 MB 가운데 7 MB를 받았고 최근 3초는 90 KB/s
     -> False — 그대로 두면 34.1초, 끊으면 (102.4 + 1.0) × 1.5 = 155.1초

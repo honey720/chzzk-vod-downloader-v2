@@ -103,8 +103,8 @@ _SLOW_WINDOW_SECONDS = 3.0
 # 회선 전체가 느려진 순간에는 모든 연결이 임계 아래로 내려간다 — 그때 전부 끊으면 받던 것을
 # 버리고 다시 붙는 일만 는다. 다른 연결들보다 유독 느린 연결만 끊는다
 _SLOW_PEER_RATIO = 0.3  # 다른 연결들의 중앙 속도의 이 비율보다 느려야 저속으로 본다
-_SLOW_MIN_PEERS = 3  # 견줄 연결이 이보다 적으면 견주지 않고 임계와 재시작 이득으로 판정한다
-# 견줄 연결이 모자랄 때 새 연결이 낼 것으로 보는 속도(KB/s) — 저속 임계와 같은 값이다 (#891).
+_SLOW_MIN_PEERS = 3  # 비교할 연결이 이보다 적으면 임계와 재시작 이득만으로 판정한다
+# 비교할 연결이 모자랄 때 새 연결이 낼 것으로 보는 속도(KB/s) — 저속 임계와 같은 값이다 (#891).
 # 임계만으로 끊으면 새 연결도 느린 회선에서 같은 세그먼트를 끝없이 다시 받는다
 _FEW_PEER_RESTART_KB_S = 100.0
 _PEER_FRESH_SECONDS = 2.0  # 이보다 오래 속도를 알리지 않은 연결과는 견주지 않는다
@@ -529,7 +529,7 @@ class _SlowWatch:
         self._part_num = part_num
         self._expected = expected  # 이 응답이 줄 본문의 길이(바이트). 모르면 None
         self._resumes = resumes  # 끊은 뒤 받은 데서 이어받는가(아니면 처음부터 다시 받는다)
-        self._item = item  # 받는 항목(세그먼트 · 파트) — 견줄 연결이 모자랄 때 끊은 것을 센다
+        self._item = item  # 받는 항목(세그먼트 · 파트) — 비교할 연결이 모자랄 때 끊은 것을 센다
         self._window: deque[tuple[float, int]] = deque([(0.0, 0)])  # (경과 시간, 받은 양)
 
     def is_slow(self, elapsed: float, received: int) -> bool:
@@ -568,7 +568,7 @@ class _SlowWatch:
         return self._restart_pays(self._expected, received, speed_kb_s, peer_speed_kb_s)
 
     def _cut_with_few_peers(self, received: int, speed_kb_s: float) -> bool:
-        """견줄 연결이 모자랄 때, 임계보다 느린 이 연결을 끊을지 정한다 (#891).
+        """비교할 연결이 모자랄 때, 임계보다 느린 이 연결을 끊을지 정한다 (#891).
 
         새 연결도 느리면 끊을수록 늦어지므로 한 항목은 한 번만 끊는다. 새 연결의 속도는
         ``_FEW_PEER_RESTART_KB_S``로 보고 이득일 때만 끊는다. 받을 양을 모르면 이득을 셈하지 않는다.
@@ -589,8 +589,8 @@ class _SlowWatch:
         """끊고 다시 받는 쪽이 그대로 두는 쪽보다 뚜렷이 빨리 끝나는가.
 
         그대로 두면 남은 양 ÷ 이 연결의 최근 속도, 끊으면 다시 받을 양 ÷ 다른 연결들의 중앙
-        속도(모자라면 가정한 속도) + 새 요청의 시작 비용이 든다. 다시 받을 양은 이어받는 경로면 남은 양, 아니면
-        응답 전체다.
+        속도(모자라면 가정한 속도) + 새 요청의 시작 비용이 든다. 다시 받을 양은 이어받는 경로면
+        남은 양, 아니면 응답 전체다.
         """
         remaining = expected - received
         if remaining <= 0:
@@ -717,7 +717,7 @@ class BaseDownloader(ABC):
         self._logged_at: float | None = None  # 속도 줄을 마지막으로 남긴 시각 — 1초에 한 번
         # 슬롯 → (알린 시각, KB/s). 저속 판정이 다른 연결과 견주는 데 쓴다 (#347)
         self._conn_speeds: dict[int, tuple[float, float]] = {}
-        # 견줄 연결이 모자랄 때 저속으로 끊은 항목 — 한 항목은 한 번만 그렇게 끊는다 (#891)
+        # 비교할 연결이 모자랄 때 저속으로 끊은 항목 — 한 항목은 한 번만 그렇게 끊는다 (#891)
         self._few_peer_cuts: set[object] = set()
         self._on_progress: ProgressCallback = on_progress or (lambda event: None)
         self._on_finished: FinishedCallback = on_finished or (lambda: None)
@@ -800,7 +800,7 @@ class BaseDownloader(ABC):
         Args:
             expected: 이 응답이 줄 본문의 길이(바이트). 모르면 None — 그러면 재시작 이득을 셈하지 않는다
             resumes: 끊은 뒤 받은 데서 이어받는 경로인가. 아니면 처음부터 다시 받는 것으로 셈한다
-            item: 받는 항목(재큐할 때 넣는 값) — 견줄 연결이 모자랄 때 항목마다 한 번만 끊게 한다
+            item: 받는 항목(재큐할 때 넣는 값) — 비교할 연결이 모자랄 때 항목마다 한 번만 끊게 한다
         """
         self._conn_speeds.pop(part_num, None)
         return _SlowWatch(self, part_num, expected, resumes, item)
