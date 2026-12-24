@@ -122,6 +122,7 @@ class H2TestServer:
         self.h1_delay = h1_delay
         self.h2_delay = h2_delay
         self.blocked: list[float] = []  # 막은 HTTP/2 연결마다 ClientHello를 받은 시각(monotonic)
+        self.stalled: list[int] = []  # stall_after로 멎은 HTTP/2 연결의 번호(1부터)
         self.h1_at: list[float] = []  # HTTP/1.1 GET을 받은 시각(monotonic)
         self.pace = pace
         self.trickle_bytes = trickle_bytes
@@ -399,9 +400,14 @@ class _H2Connection:
             else:
                 del self.trickles[stream_id]
 
+    def _stall(self) -> None:
+        if not self.stalled:
+            self.stalled = True
+            self.server.stalled.append(self.number)
+
     def _pump(self) -> None:
         if self.server.stall_after == 0 and self.number <= self.server.stall_connections:
-            self.stalled = True  # 응답 머리만 보내고 멎는다
+            self._stall()  # 응답 머리만 보내고 멎는다
             self._flush()
         while not self.stalled:
             progressed = False
@@ -425,7 +431,7 @@ class _H2Connection:
                 stall_after = self.server.stall_after
                 stalls = stall_after is not None and self.number <= self.server.stall_connections
                 if stalls and self.sent >= stall_after:
-                    self.stalled = True
+                    self._stall()
                     break
             self._flush()
             if progressed and self.server.pace:

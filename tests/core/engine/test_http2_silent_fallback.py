@@ -28,6 +28,7 @@ from core.engine.transport import (
 from core.models.download_state import DownloadState
 from tests.core.engine.test_http2_route import (
     CONTENT,
+    LATE_ANSWER,
     STALL_AFTER,
     RouteRig,
     _download,
@@ -120,17 +121,42 @@ def test_http2_connections_that_are_reset_move_the_download_to_http1(
     assert rig.summaries()[0].endswith(NO_ANSWER)
 
 
+def _judge_only_silent_connections(monkeypatch: pytest.MonkeyPatch, server: H2TestServer) -> None:
+    """서버가 침묵시킨 연결만 풀이 멎음으로 판정하게 한다. 늦게 답하는 연결은 판정하지 않는다."""
+    judge = CurlMultiplexPool._watch_stall
+
+    def silent_only(pool: CurlMultiplexPool) -> None:
+        if len(server.stalled) + len(server.blocked) > pool.replacements:
+            judge(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", silent_only)
+    # 엔진의 멎음 취소 · 회선 끊김 판정은 서버를 보지 않는다 — 제품 값으로 두어 풀이 먼저 판정한다
+    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", LIMITS[1])
+    monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", LIMITS[2])
+
+
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_http2_going_silent_mid_download_resumes_the_parts_over_http1(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """받던 연결이 멎고 새 HTTP/2 연결이 침묵하면 받은 곳부터 HTTP/1.1로 이어받아야 한다.
 
-    첫 HTTP/2 연결이 600KB 뒤 멎음, 그 뒤 HTTP/2 연결은 침묵, HTTP/1.1에는 정상
+    첫 HTTP/2 연결이 0초 · 0.7초 뒤 답하고 600KB 뒤 멎음, 그 뒤 HTTP/2 연결은 침묵, HTTP/1.1에는
+    정상, 풀의 멎음 판정 0.5초 (#887)
     -> 산출물 = 원본, 버린 바이트 0, 실패 수 0, 막힌 HTTP/2 연결 1개, 연결 바꿈 2
     """
     with _serve(
-        certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_block=BLOCK_HELLO, h2_open=1
+        certificate,
+        stall_after=STALL_AFTER,
+        mute_stalled=True,
+        h2_block=BLOCK_HELLO,
+        h2_open=1,
+        h2_delay=first_answer,
     ) as server:
+        _judge_only_silent_connections(monkeypatch, server)
         rig = _download(tmp_path, server)
         blocked = len(server.blocked)
 
