@@ -71,6 +71,7 @@ from dataclasses import dataclass
 import requests
 
 from core.engine import http2_route, transport
+from core.engine.latency import LatencyRecord, recording
 from core.engine.segment_space import SectionUse, SegmentSpace, check_space
 from core.engine.thread_control import (
     EVAL_FILL,
@@ -103,7 +104,10 @@ _SLOW_WINDOW_SECONDS = 3.0
 # 회선 전체가 느려진 순간에는 모든 연결이 임계 아래로 내려간다 — 그때 전부 끊으면 받던 것을
 # 버리고 다시 붙는 일만 는다. 다른 연결들보다 유독 느린 연결만 끊는다
 _SLOW_PEER_RATIO = 0.3  # 다른 연결들의 중앙 속도의 이 비율보다 느려야 저속으로 본다
-_SLOW_MIN_PEERS = 3  # 견줄 연결이 이보다 적으면 견주지 않고 임계만으로 판정한다
+_SLOW_MIN_PEERS = 3  # 비교할 연결이 이보다 적으면 임계와 재시작 이득만으로 판정한다
+# 비교할 연결이 모자랄 때 새 연결이 낼 것으로 보는 속도(KB/s) — 저속 임계와 같은 값이다 (#891).
+# 임계만으로 끊으면 새 연결도 느린 회선에서 같은 세그먼트를 끝없이 다시 받는다
+_FEW_PEER_RESTART_KB_S = 100.0
 _PEER_FRESH_SECONDS = 2.0  # 이보다 오래 속도를 알리지 않은 연결과는 견주지 않는다
 # 느린 연결이라도 끊는 것이 이득일 때만 끊는다 — 그대로 두면 남은 양을 받는 데 걸릴 시간이,
 # 끊고 다시 받는 데 걸릴 시간보다 뚜렷이 길 때다. 세그먼트는 처음부터 다시 받아야 해서
@@ -515,12 +519,18 @@ class _SlowWatch:
     """
 
     def __init__(
-        self, engine: "BaseDownloader", part_num: int, expected: int | None, resumes: bool
+        self,
+        engine: "BaseDownloader",
+        part_num: int,
+        expected: int | None,
+        resumes: bool,
+        item: object,
     ) -> None:
         self._engine = engine
         self._part_num = part_num
         self._expected = expected  # 이 응답이 줄 본문의 길이(바이트). 모르면 None
         self._resumes = resumes  # 끊은 뒤 받은 데서 이어받는가(아니면 처음부터 다시 받는다)
+        self._item = item  # 받는 항목(세그먼트 · 파트) — 비교할 연결이 모자랄 때 끊은 것을 센다
         self._window: deque[tuple[float, int]] = deque([(0.0, 0)])  # (경과 시간, 받은 양)
 
     def is_slow(self, elapsed: float, received: int) -> bool:
@@ -529,8 +539,9 @@ class _SlowWatch:
         응답 시작 뒤 ``_SLOW_WINDOW_SECONDS``가 지나기 전에는 판정하지 않는다. 그 뒤로는
         최근 그 시간 동안의 속도가 임계 미만이고, 다른 연결들의 중앙 속도보다도 뚜렷이
         느리고, 끊고 다시 받는 쪽이 뚜렷이 빠를 때만 참이다(``_restart_pays``). 견줄 연결이
-        모자라면 임계만으로, 받을 양을 모르면 임계와 다른 연결과의 비교만으로 판정한다 —
-        그 셈을 할 수 없을 때 끊지 않기로 하면 혼자 받는 느린 연결이 끝까지 남는다.
+        모자라면 다른 연결과의 비교를 빼고 판정한다(``_cut_with_few_peers``). 받을 양을 모르면
+        이득을 셈하지 않는다 — 그 셈을 할 수 없을 때 끊지 않기로 하면 혼자 받는 느린 연결이
+        끝까지 남는다. 참이면 호출자는 반드시 끊는다 — 끊은 것으로 세어 둔다.
         """
         window = self._window
         window.append((elapsed, received))
@@ -549,7 +560,7 @@ class _SlowWatch:
             return False
         peers = engine._peer_speeds(self._part_num, now)
         if len(peers) < _SLOW_MIN_PEERS:
-            return True  # 견줄 연결이 모자라다 — 임계만으로 판정한다
+            return self._cut_with_few_peers(received, speed_kb_s)
         peer_speed_kb_s = statistics.median(peers)
         if speed_kb_s >= _SLOW_PEER_RATIO * peer_speed_kb_s:
             return False  # 다른 연결들도 느리다 — 회선 전체의 일이다
@@ -557,14 +568,30 @@ class _SlowWatch:
             return True  # 받을 양을 모른다 — 이득을 셈할 수 없어 여기까지의 판정으로 끊는다
         return self._restart_pays(self._expected, received, speed_kb_s, peer_speed_kb_s)
 
+    def _cut_with_few_peers(self, received: int, speed_kb_s: float) -> bool:
+        """비교할 연결이 모자랄 때, 임계보다 느린 이 연결을 끊을지 정한다 (#891).
+
+        새 연결도 느리면 끊을수록 늦어지므로 한 항목은 한 번만 끊는다. 새 연결의 속도는
+        ``_FEW_PEER_RESTART_KB_S``로 보고 이득일 때만 끊는다. 받을 양을 모르면 이득을 셈하지 않는다.
+        """
+        cuts = self._engine._few_peer_cuts
+        if self._item in cuts:
+            return False
+        if self._expected is not None and not self._restart_pays(
+            self._expected, received, speed_kb_s, _FEW_PEER_RESTART_KB_S
+        ):
+            return False
+        cuts.add(self._item)
+        return True
+
     def _restart_pays(
         self, expected: int, received: int, speed_kb_s: float, peer_speed_kb_s: float
     ) -> bool:
         """끊고 다시 받는 쪽이 그대로 두는 쪽보다 뚜렷이 빨리 끝나는가.
 
         그대로 두면 남은 양 ÷ 이 연결의 최근 속도, 끊으면 다시 받을 양 ÷ 다른 연결들의 중앙
-        속도 + 새 요청의 시작 비용이 든다. 다시 받을 양은 이어받는 경로면 남은 양, 아니면
-        응답 전체다.
+        속도(모자라면 가정한 속도) + 새 요청의 시작 비용이 든다. 다시 받을 양은 이어받는 경로면
+        남은 양, 아니면 응답 전체다.
         """
         remaining = expected - received
         if remaining <= 0:
@@ -660,6 +687,7 @@ class BaseDownloader(ABC):
         # 중지하면 실행 루프가 모두 취소한다
         self._watches: dict[int, transport.TransferWatch] = {}
         self._route: http2_route.SegmentRoute | None = None  # 작업자의 HTTP/2 전송 (#867)
+        self._latency: LatencyRecord | None = None  # 이번 실행의 연결 · 첫 응답 시간 (#889)
         # 이번 실행을 실패로 끝내기로 정했는가 — 락 안에서 한 번만 정하고, 정한 뒤에는 새로
         # 꺼내지도 다시 알리지도 않는다 (#329)
         self._fatal_claimed = False
@@ -691,6 +719,8 @@ class BaseDownloader(ABC):
         self._logged_at: float | None = None  # 속도 줄을 마지막으로 남긴 시각 — 1초에 한 번
         # 슬롯 → (알린 시각, KB/s). 저속 판정이 다른 연결과 견주는 데 쓴다 (#347)
         self._conn_speeds: dict[int, tuple[float, float]] = {}
+        # 비교할 연결이 모자랄 때 저속으로 끊은 항목 — 한 항목은 한 번만 그렇게 끊는다 (#891)
+        self._few_peer_cuts: set[object] = set()
         self._on_progress: ProgressCallback = on_progress or (lambda event: None)
         self._on_finished: FinishedCallback = on_finished or (lambda: None)
         self._on_failed: FailedCallback = on_failed or (lambda exc: None)
@@ -761,16 +791,21 @@ class BaseDownloader(ABC):
         return self._now() - started
 
     def _watch_slow(
-        self, part_num: int, expected: int | None = None, resumes: bool = False
+        self,
+        part_num: int,
+        expected: int | None = None,
+        resumes: bool = False,
+        item: object = None,
     ) -> _SlowWatch:
         """요청 하나의 저속 판정 창을 만든다 — 응답을 받기 시작할 때 부른다.
 
         Args:
             expected: 이 응답이 줄 본문의 길이(바이트). 모르면 None — 그러면 재시작 이득을 셈하지 않는다
             resumes: 끊은 뒤 받은 데서 이어받는 경로인가. 아니면 처음부터 다시 받는 것으로 셈한다
+            item: 받는 항목(재큐할 때 넣는 값) — 비교할 연결이 모자랄 때 항목마다 한 번만 끊게 한다
         """
         self._conn_speeds.pop(part_num, None)
-        return _SlowWatch(self, part_num, expected, resumes)
+        return _SlowWatch(self, part_num, expected, resumes, item)
 
     def _publish_speed(self, part_num: int, speed_kb_s: float, now: float) -> None:
         """이 슬롯의 지금 속도를 알린다 — 다른 연결의 저속 판정이 견준다."""
@@ -803,7 +838,7 @@ class BaseDownloader(ABC):
         실행 루프가 모두 취소한다. 감시를 둔 뒤에 중지를 한 번 더 본다 — 실행 루프가 취소를 돈
         다음에 둔 감시도 중지로 끊기게 한다.
         """
-        with transport.watching(self._route) as watch:
+        with recording(self._latency), transport.watching(self._route) as watch:
             self._watches[part_num] = watch
             try:
                 if self.state == DownloadState.WAITING:
@@ -1501,13 +1536,15 @@ class BaseDownloader(ABC):
         phase = "prepare"  # 지금 도는 단계 — 일이 그만두라는 답을 받아 멈췄을 때 적는다 (#410)
         finish_notified = False  # 완료를 알렸는가 — 그 뒤의 정리 실패는 결과를 바꾸지 않는다 (#603)
         self._failure_notified = False
+        self._latency = LatencyRecord()
         try:
             self.s.start_time = tm.time()
             # 모델이 세는 일시정지 시간은 모델이 사는 동안의 합이다 — 같은 모델로 다시 실행하면
             # 앞 실행의 것이 들어 있다. 이번 실행의 것만 쓰도록 시작할 때의 값을 적어 둔다
             paused_before = self.s.model.paused_seconds
             rested_before = rest_totals()
-            plan = self.prepare(self.s.content)
+            with recording(self._latency):
+                plan = self.prepare(self.s.content)
             phase = "transfer"
             # 준비(받을 것을 정하는 단계 — 구간 다운로드는 여기서 moov · 플레이리스트를 받는다)에
             # 걸린 시간. 전송 시간(Transfer)은 이것을 포함한 채로 둔다 — 그 줄의 뜻을 바꾸지
@@ -1537,7 +1574,8 @@ class BaseDownloader(ABC):
             self.s.threads_progress = [0] * min(self.s.total_ranges, slots)
             self.logger.log_download_start(*self._download_start_log_args())
 
-            self._prepare_output()
+            with recording(self._latency):  # 초기화 세그먼트를 여기서 받는다
+                self._prepare_output()
 
             # 준비가 끝났다 — 받기 전에 진행을 한 번 알린다 (#309). 표시 계층은 이 통지로
             # "준비 중"을 걷고, 받을 크기(total_size)를 안다. 관측 스레드의 첫 통지는 첫 표본
@@ -1571,6 +1609,7 @@ class BaseDownloader(ABC):
                     self.future_dict = {}
                     self._error_requeues = {}
                     self._stall_requeues = {}
+                    self._few_peer_cuts = set()
                     self._retry_at = {}
                     self._retry_heap = []
                     self._failing_slots = set()
@@ -1626,6 +1665,7 @@ class BaseDownloader(ABC):
                     # 돌아오기를 기다리는데, 멎은 요청이 읽기 시간 제한까지 서 있지 않게 한다
                     self._cancel_watches(transport.CANCEL_STOP)
 
+            self._log_latency()
             # 전송이 끝났다 — 후처리는 관측 대상이 아니므로 관측 스레드를 먼저
             # 정지한다 (#89). 병합 중 스레드 수가 절반씩 줄어드는 로그 꼬리와
             # 무의미한 speed 0.00 관측이 사라진다. 후처리 진행 통지는
@@ -1757,6 +1797,7 @@ class BaseDownloader(ABC):
                 self._notify_failed(e)
                 self.logger.log_exception("Download failed", e)
             finally:
+                self._log_latency()
                 self._cleanup_after_failure()
                 self.logger.save_and_close()
 
@@ -1765,6 +1806,7 @@ class BaseDownloader(ABC):
             # 실패 후 상태가 RUNNING인 채 남는 경로(헤드리스 등)에서는 기존
             # 관측 루프가 상태 변화만 기다리며 영원히 돌았다
             self._stop_monitor(monitor)
+            self._log_latency()
             self._release_after_run()
 
     def _cleanup_after_failure(self) -> None:
@@ -1777,6 +1819,15 @@ class BaseDownloader(ABC):
             self._cleanup_partial()
         except Exception as e:
             self.logger.log_error("Cleanup after failure failed — partial files may remain", e)
+
+    def _log_latency(self) -> None:
+        """연결 · 첫 응답 시간 요약을 실행마다 한 줄 남긴다 — 로거를 닫기 전에 부른다 (#889).
+
+        받기가 끝난 자리, 받기 전에 실패한 자리, 그 밖의 끝(받기 전 중단)에서 부른다. 먼저 온 것만 남긴다.
+        """
+        record, self._latency = self._latency, None
+        if record is not None:
+            self._log_if_supported("info", record.summary())
 
     def _release_after_run(self) -> None:
         """실행이 끝난 뒤(완료 · 실패 · 중단 모두) 실행 동안만 쓰는 큰 데이터를 놓는다 (기본: 없음).

@@ -37,6 +37,7 @@ from tests.support.tls_segment_server import make_certificate
 
 CHUNK = 8192  # 받기 루프가 쓰는 조각 크기(바이트)
 FINISH = 15.0  # 받기 스레드가 끝나기를 기다리는 한도(초) — 루프백에서 몇 MB를 받는 데 넉넉하다
+LATE_ANSWER = 0.7  # 줄인 멎음 판정(0.5초)보다 늦은 첫 답(초)
 CANCEL_RETURN = (
     1.0  # 취소를 건 뒤 작업자가 돌아와야 하는 한도(초) — 기다림 한 번(0.1초)보다 넉넉하다
 )
@@ -161,19 +162,26 @@ def test_twelve_concurrent_streams_share_one_http2_connection(
 # ================================================================ 배압
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_stream_nobody_reads_pauses_alone_and_resumes_when_read(
-    needs_h2: None, certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+    needs_h2: None,
+    certificate: tuple[Path, Path],
+    pools: Callable[..., CurlMultiplexPool],
+    first_answer: float,
 ) -> None:
     """한 스트림을 안 읽으면 그 스트림만 멈추고 다른 스트림은 끝나며, 읽으면 이어 받아야 한다.
 
     high_water=256KB, low_water=64KB, stall_seconds=0.5, timeout=1, 본문 2MB 스트림 4개.
-    스트림 0은 2초 동안 읽지 않음, 1 ~ 3은 바로 읽음
+    스트림 0은 2초 동안 읽지 않음, 1 ~ 3은 바로 읽음. 서버의 첫 답이 0초 · 0.7초 뒤이고, 그 답을 받은
+    연결에서 잼
     -> 1 ~ 3 끝남, 스트림 0 버퍼 최고치 ≤ 512KB, 연결 바꿈 0번, 스트림 0을 읽으면 바이트 일치
     """
     high = 256 * 1024
-    pool = pools(high_water=high, low_water=64 * 1024, stall_seconds=0.5)
+    pool = pools(high_water=high, low_water=64 * 1024)
     size = 2 << 20
-    with _serve(certificate, size=size) as server:
+    with _serve(certificate, size=size, h2_delay=first_answer) as server:
+        pool.get(server.url("/status/200"), timeout=FINISH)
+        pool.stall_seconds = 0.5  # 첫 답을 기다린 시간은 멎음으로 세지 않는다
         idle = pool.get(server.url(), stream=True, timeout=1)
         assert isinstance(idle, MultiplexResponse)
         others: dict[int, bool] = {}
@@ -557,20 +565,29 @@ def test_draining_a_paused_stream_after_close_ends_as_a_stop_cancel(
     assert body == pattern_bytes(0, len(body) - 1)
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_trickling_stream_is_never_seen_as_stalled(
-    needs_h2: None, certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+    needs_h2: None,
+    certificate: tuple[Path, Path],
+    pools: Callable[..., CurlMultiplexPool],
+    first_answer: float,
 ) -> None:
     """바이트가 느리게라도 오면 엔진의 멎음 판정이 그 스트림을 취소하지 않아야 한다.
 
     /trickle: 1KB씩 0.2초마다, 본문 16KB(조각 8KB를 채우는 데 1.6초).
-    감시 스레드가 0.05초마다 cancel_if_stalled(0.5)
+    감시 스레드가 0.05초마다 cancel_if_stalled(0.5). 서버의 첫 답이 0초 · 0.7초 뒤이고, 그 답을 받은
+    연결에서 잼
     -> 취소 0번, 본문 16KB 바이트 일치
     """
     pool = pools()
     size = 16 * 1024
     cancelled: list[bool] = []
     body: list[bytes] = []
-    with _serve(certificate, size=size, trickle_bytes=1024, trickle_gap=0.2) as server:
+    with _serve(
+        certificate, size=size, trickle_bytes=1024, trickle_gap=0.2, h2_delay=first_answer
+    ) as server:
+        # 감시를 걸기 전에 받는다 — 첫 답을 기다린 시간은 멎음으로 세지 않는다
+        pool.get(server.url("/status/200"), timeout=FINISH)
         with transport_module.watching() as watch:
             done = threading.Event()
 

@@ -27,6 +27,7 @@ HTTP/1.1로만 협상한다. ``dead_after``를 주면 그 수를 넘는 연결�
 연결에는 그대로 답한다(HTTP/2만 막는 네트워크). 값은 막는 방법이다 — ``BLOCK_HELLO`` · ``BLOCK_TLS`` ·
 ``BLOCK_RESET``.
 ``h1_delay``는 HTTP/1.1 GET에 답하기 전에 기다리는 시간(초)이다.
+``h2_delay``는 HTTP/2 연결마다 TLS를 맺은 뒤 첫 바이트를 보내기 전에 기다리는 시간(초)이다.
 ``pace``는 HTTP/2 본문을 스트림마다 한 조각씩 보낼 때마다 쉬는 시간(초)이다.
 """
 
@@ -103,6 +104,7 @@ class H2TestServer:
         h2_block: str | None = None,
         h2_open: int = 0,
         h1_delay: float = 0.0,
+        h2_delay: float = 0.0,
         pace: float = 0.0,
         trickle_bytes: int = 1024,
         trickle_gap: float = 0.2,
@@ -118,7 +120,9 @@ class H2TestServer:
         self.h2_block = h2_block
         self.h2_open = h2_open
         self.h1_delay = h1_delay
+        self.h2_delay = h2_delay
         self.blocked: list[float] = []  # 막은 HTTP/2 연결마다 ClientHello를 받은 시각(monotonic)
+        self.stalled: list[int] = []  # stall_after로 멎은 HTTP/2 연결의 번호(1부터)
         self.h1_at: list[float] = []  # HTTP/1.1 GET을 받은 시각(monotonic)
         self.pace = pace
         self.trickle_bytes = trickle_bytes
@@ -311,6 +315,8 @@ class _H2Connection:
     def serve(self) -> None:
         import h2.events
 
+        if self.server.stopping.wait(self.server.h2_delay):
+            return
         self.conn.initiate_connection()
         self._flush()
         while not self.server.stopping.is_set():
@@ -394,9 +400,14 @@ class _H2Connection:
             else:
                 del self.trickles[stream_id]
 
+    def _stall(self) -> None:
+        if not self.stalled:
+            self.stalled = True
+            self.server.stalled.append(self.number)
+
     def _pump(self) -> None:
         if self.server.stall_after == 0 and self.number <= self.server.stall_connections:
-            self.stalled = True  # 응답 머리만 보내고 멎는다
+            self._stall()  # 응답 머리만 보내고 멎는다
             self._flush()
         while not self.stalled:
             progressed = False
@@ -420,7 +431,7 @@ class _H2Connection:
                 stall_after = self.server.stall_after
                 stalls = stall_after is not None and self.number <= self.server.stall_connections
                 if stalls and self.sent >= stall_after:
-                    self.stalled = True
+                    self._stall()
                     break
             self._flush()
             if progressed and self.server.pace:

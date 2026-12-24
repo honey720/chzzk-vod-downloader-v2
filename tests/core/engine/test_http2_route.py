@@ -8,6 +8,7 @@
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pycurl
@@ -25,6 +26,7 @@ from core.engine.http2_route import (
     segment_route,
 )
 from core.engine.multiplex import (
+    STALL_SECONDS,
     VERDICT_H1,
     VERDICT_H2,
     CurlMultiplexPool,
@@ -53,7 +55,9 @@ pytest.importorskip("h2")
 SIZE = 4 << 20  # 해상도 144 → 파트 1MB → 4파트
 CONTENT = pattern_bytes(0, SIZE - 1)
 STALL = 0.5  # 줄인 연결 멎음 판정(초)
+LATE_ANSWER = STALL + 0.2  # 줄인 멎음 판정보다 늦은 첫 답(초)
 STALL_AFTER = 600 * 1024  # 연결이 멎기 전에 보내는 본문(바이트) — 네 파트 모두 받다 만다
+LOST = 1.3  # 줄인 회선 끊김 판정(초) — 멎음 세 번(1.5초)보다 짧다
 IO_THREAD = "cvdv2-http2-io"  # 풀의 I/O 스레드 이름
 
 
@@ -97,6 +101,38 @@ def _download(tmp_path: Path, server: H2TestServer) -> RouteRig:
     assert rig.failures == []
     assert rig.output.read_bytes() == CONTENT[: server.size]
     return rig
+
+
+def _judge_only_after_an_answer(
+    monkeypatch: pytest.MonkeyPatch, *, lost_at_third_stall: bool = False
+) -> None:
+    """풀과 엔진이 답을 받은 HTTP/2 연결에서만 멎음을 판정하게 한다. 판정 시간은 바꾸지 않는다.
+
+    첫 답을 기다린 시간을 세면 답이 늦은 연결이 멎은 연결로 판정돼 HTTP/1.1로 넘어간다 (#893).
+
+    Args:
+        lost_at_third_stall: 참이면 세 번째 연결이 답한 뒤에 엔진의 회선 끊김 판정을 LOST초로 줄인다.
+            첫 답이 늦어도 두 번째 멎음까지는 판정에 걸리지 않고, 세 번째 멎음 때는 이미 지나 있다
+    """
+    judge = CurlMultiplexPool._watch_stall
+    cancel = TransferWatch.cancel_if_stalled
+    current: list[CurlMultiplexPool] = []  # 지금 다운로드의 풀 하나
+
+    def judge_answered(pool: CurlMultiplexPool) -> None:
+        current[:] = [pool]
+        if not pool._answered:
+            return
+        if lost_at_third_stall and pool.answered_stalls == MAX_ANSWERED_STALLS - 1:
+            monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", LOST)
+        judge(pool)
+
+    def cancel_answered(watch: TransferWatch, limit: float) -> bool:
+        if not any(p._answered and time.monotonic() - p._heard >= limit for p in current):
+            return False
+        return cancel(watch, limit)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", judge_answered)
+    monkeypatch.setattr(TransferWatch, "cancel_if_stalled", cancel_answered)
 
 
 def _io_threads() -> list[threading.Thread]:
@@ -151,15 +187,21 @@ def test_a_download_switched_off_uses_only_thread_connections(
     assert rig.summaries() == []
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_download_switched_on_receives_every_part_on_one_http2_connection(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """켜면 준비 요청은 HTTP/1.1, 파트는 모두 HTTP/2 연결 하나로 받고 끝에 풀을 닫아야 한다.
 
-    CVDV2_HTTP2=1, 4파트
+    CVDV2_HTTP2=1, 4파트, 멎음 판정은 제품 값, HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤 (#887)
     -> 서버가 본 연결 ["http/1.1", "h2"], 요약 줄 1개(h2 · 연결 바꿈 0 · 전환 no), I/O 스레드 0개
     """
-    with _serve(certificate) as server:
+    # 멎음을 재지 않는다 — 줄인 판정을 쓰면 첫 답이 늦은 실행이 HTTP/1.1로 넘어간다
+    monkeypatch.setattr(route_module, "STALL_SECONDS", STALL_SECONDS)
+    with _serve(certificate, h2_delay=first_answer) as server:
         rig = _download(tmp_path, server)
         connections = list(server.log.connections)
 
@@ -206,16 +248,23 @@ def test_a_server_without_http2_is_received_over_thread_connections(
     assert summary.endswith("Switched to HTTP/1.1: server answered HTTP/1.1")
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_one_stalled_connection_is_replaced_and_the_download_stays_on_http2(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """연결이 한 번 멎으면 새 HTTP/2 연결로 바꿔 받은 곳부터 이어받아야 한다.
 
-    첫 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5
+    첫 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5, HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> 서버가 본 연결 ["http/1.1", "h2", "h2"], 연결 바꿈 1 · 전환 no, 버린 바이트 0, 실패 수 0,
        가장 긴 멎음 0.5초 이상
     """
-    with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+    _judge_only_after_an_answer(monkeypatch)
+    with _serve(
+        certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_delay=first_answer
+    ) as server:
         rig = _download(tmp_path, server)
         connections = list(server.log.connections)
 
@@ -229,17 +278,26 @@ def test_one_stalled_connection_is_replaced_and_the_download_stays_on_http2(
     assert rig.stall_warnings()
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_three_stalled_connections_move_the_rest_to_http1_and_the_next_download_starts_on_http2(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """받던 연결이 세 번 멎으면 남은 요청을 HTTP/1.1로 받고, 다음 다운로드는 HTTP/2로 시작해야 한다.
 
-    모든 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5
+    모든 HTTP/2 연결이 600KB 뒤 멎음, STALL_SECONDS=0.5, HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> HTTP/2 연결 3개 뒤로는 http/1.1만, 산출물 = 원본, 실패 0, 버린 바이트 0, 까닭 "connection
        stalled 3 times". 같은 서버의 다음 다운로드가 HTTP/2 연결을 다시 맺음
     """
+    _judge_only_after_an_answer(monkeypatch)
     with _serve(
-        certificate, stall_after=STALL_AFTER, mute_stalled=True, stall_connections=99
+        certificate,
+        stall_after=STALL_AFTER,
+        mute_stalled=True,
+        stall_connections=99,
+        h2_delay=first_answer,
     ) as server:
         rig = _download(tmp_path, server)
         first = list(server.log.connections)
@@ -256,18 +314,23 @@ def test_three_stalled_connections_move_the_rest_to_http1_and_the_next_download_
     assert len(again.summaries()) == 1
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_connections_that_stall_after_the_headers_still_get_an_http1_try(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """응답 머리만 주고 세 번 멎으면 회선 끊김으로 끝내지 않고 HTTP/1.1로 받아야 한다.
 
     4파트, 모든 HTTP/2 연결이 머리만 보내고 멎음, STALL_SECONDS · _STALL_CANCEL_SECONDS=0.5,
-    _STALLED_LOST_SECONDS=1.3(세 번째 멎음보다 먼저 지난다)
+    _STALLED_LOST_SECONDS는 세 번째 연결이 답한 뒤 1.3(세 번째 멎음보다 먼저 지난다),
+    HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> 산출물 = 원본, 실패 0, HTTP/2 연결 3개, 까닭 "connection stalled 3 times"
     """
-    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 1.3)
+    _judge_only_after_an_answer(monkeypatch, lost_at_third_stall=True)
     monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", STALL)
-    with _serve(certificate, stall_after=0, stall_connections=99) as server:
+    with _serve(certificate, stall_after=0, stall_connections=99, h2_delay=first_answer) as server:
         rig = _download(tmp_path, server)
         connections = list(server.log.connections)
 
@@ -510,13 +573,18 @@ class _StalledGet:
         assert not self._thread.is_alive()
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_stalls_the_engine_cancels_first_still_move_the_rest_to_http1(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """멎을 때마다 엔진이 풀보다 먼저 취소해도 세 번째 멎음 뒤 HTTP/1.1로 받아야 한다.
 
     1파트, 모든 HTTP/2 연결이 머리만 보내고 멎음, STALL_SECONDS · _STALL_CANCEL_SECONDS=0.5,
-    풀의 판정만 0.5초 늦춤, _STALLED_LOST_SECONDS=1.8(세 번째 취소보다 먼저 지난다)
+    풀의 판정만 0.5초 늦춤, _STALLED_LOST_SECONDS는 세 번째 연결이 답한 뒤 1.3(세 번째 취소보다 먼저
+    지난다), HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> 산출물 = 원본, 실패 0, HTTP/2 연결 3개, 까닭 "connection stalled 3 times"
     """
     judge = CurlMultiplexPool._watch_stall
@@ -527,9 +595,11 @@ def test_stalls_the_engine_cancels_first_still_move_the_rest_to_http1(
         judge(pool)
 
     monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", late)
-    monkeypatch.setattr(base_module, "_STALLED_LOST_SECONDS", 1.8)
+    _judge_only_after_an_answer(monkeypatch, lost_at_third_stall=True)
     monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", STALL)
-    with _serve(certificate, size=1 << 20, stall_after=0, stall_connections=99) as server:
+    with _serve(
+        certificate, size=1 << 20, stall_after=0, stall_connections=99, h2_delay=first_answer
+    ) as server:
         rig = _download(tmp_path, server)
         connections = list(server.log.connections)
 
@@ -906,15 +976,24 @@ def test_a_paused_download_is_not_counted_as_a_stalled_connection(
     assert cut.reason == CANCEL_STALL
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_download_paused_longer_than_the_stall_limit_finishes_on_the_same_connection(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """멎음 판정보다 오래 일시정지했다가 재개해도 같은 HTTP/2 연결로 끝까지 받아야 한다.
 
-    본문을 조각마다 0.03초 쉬며 보냄, 받는 중 1.5초 일시정지, STALL_SECONDS=0.5
+    본문을 조각마다 0.03초 쉬며 보냄, 스트림 버퍼 64KB, 받는 중 1.5초 일시정지, STALL_SECONDS=0.5,
+    HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> 산출물 = 원본, HTTP/2 연결 1개, 멎음 취소 줄 0, 상태 FINISHED
     """
-    with _serve(certificate, pace=0.03) as server:
+    # 제품의 버퍼(1MB)에는 파트가 다 들어가 일시정지 동안에도 연결이 조용해지지 않는다
+    small = partial(CurlMultiplexPool, high_water=64 * 1024, low_water=16 * 1024)
+    monkeypatch.setattr(route_module, "CurlMultiplexPool", small)
+    _judge_only_after_an_answer(monkeypatch)
+    with _serve(certificate, pace=0.03, h2_delay=first_answer) as server:
         rig = RouteRig(tmp_path, server)
         rig.start()
         rig.wait_for_progress()
