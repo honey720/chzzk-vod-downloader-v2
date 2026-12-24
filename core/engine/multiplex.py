@@ -401,6 +401,8 @@ class CurlMultiplexPool:
         import pycurl
 
         attached = self._active.pop(id(easy), None) is not None
+        if attached:  # 붙기 전에 거절한 handle은 이미 닫혔다 — 읽으면 예외가 풀을 끝낸다
+            response._latency.read(easy, response._headers_ready)
         try:
             self._multi.remove_handle(easy)
         except pycurl.error:
@@ -534,6 +536,7 @@ class CurlMultiplexPool:
         for easy, _response in entries:
             del self._active[id(easy)]
         for easy, response in entries:
+            response._latency.read(easy, response._headers_ready)
             try:
                 self._multi.remove_handle(easy)
             except pycurl.error:

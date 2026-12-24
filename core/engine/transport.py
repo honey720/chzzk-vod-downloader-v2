@@ -37,6 +37,7 @@ import requests.utils
 from requests.structures import CaseInsensitiveDict
 
 from core.engine import session as requests_sessions
+from core.engine.latency import RequestLatency
 
 if TYPE_CHECKING:
     # pycurl은 CurlTransport를 처음 만들 때 불러온다 — 실행 파일에 빠져도 앱이 뜨고 환경 변수로
@@ -536,6 +537,7 @@ class CurlResponse:
         self._transport = transport
         self._easy: "pycurl.Curl | None" = easy
         self._watch = _current_watch()
+        self._latency = RequestLatency()
         self._follow = follow
         self._chunks: deque[bytes] = deque()  # 받아 두었지만 아직 내주지 않은 본문 조각
         self._buffered = 0  # _chunks의 바이트 합
@@ -642,6 +644,7 @@ class CurlResponse:
                 self._headers = self._block_headers
                 self._headers_ready = True
                 self._elapsed = timedelta(seconds=time.monotonic() - self._started)
+        self._latency.read(easy, self._headers_ready)
         self._done = True
         self._easy = None
         self._transport._release(easy)
@@ -651,6 +654,7 @@ class CurlResponse:
         easy = self._easy
         if easy is None:
             return
+        self._latency.read(easy, self._headers_ready)
         self._done = True
         self._easy = None
         self._transport._release(easy, abort=True)
@@ -665,6 +669,7 @@ class CurlResponse:
             # 리다이렉트를 따라갔으면 옮긴 주소다 — hook · raise_for_status가 본다. libcurl 콜백
             # 안에서는 getinfo를 부를 수 없어 펌프가 돌아온 뒤에 읽는다
             self.url = self._easy.getinfo(pycurl.EFFECTIVE_URL) or self.url
+            self._latency.read(self._easy, self._headers_ready)
         if self._headers_ready:
             self._call_session_hooks()
 
