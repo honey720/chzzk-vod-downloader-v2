@@ -8,6 +8,7 @@
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pycurl
@@ -984,10 +985,13 @@ def test_a_download_paused_longer_than_the_stall_limit_finishes_on_the_same_conn
 ) -> None:
     """멎음 판정보다 오래 일시정지했다가 재개해도 같은 HTTP/2 연결로 끝까지 받아야 한다.
 
-    본문을 조각마다 0.03초 쉬며 보냄, 받는 중 1.5초 일시정지, STALL_SECONDS=0.5,
+    본문을 조각마다 0.03초 쉬며 보냄, 스트림 버퍼 64KB, 받는 중 1.5초 일시정지, STALL_SECONDS=0.5,
     HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤
     -> 산출물 = 원본, HTTP/2 연결 1개, 멎음 취소 줄 0, 상태 FINISHED
     """
+    # 제품의 버퍼(1MB)에는 파트가 다 들어가 일시정지 동안에도 연결이 조용해지지 않는다
+    small = partial(CurlMultiplexPool, high_water=64 * 1024, low_water=16 * 1024)
+    monkeypatch.setattr(route_module, "CurlMultiplexPool", small)
     _judge_only_after_an_answer(monkeypatch)
     with _serve(certificate, pace=0.03, h2_delay=first_answer) as server:
         rig = RouteRig(tmp_path, server)
