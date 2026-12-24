@@ -25,6 +25,7 @@ from core.engine.http2_route import (
     segment_route,
 )
 from core.engine.multiplex import (
+    STALL_SECONDS,
     VERDICT_H1,
     VERDICT_H2,
     CurlMultiplexPool,
@@ -53,6 +54,7 @@ pytest.importorskip("h2")
 SIZE = 4 << 20  # 해상도 144 → 파트 1MB → 4파트
 CONTENT = pattern_bytes(0, SIZE - 1)
 STALL = 0.5  # 줄인 연결 멎음 판정(초)
+LATE_ANSWER = STALL + 0.2  # 줄인 멎음 판정보다 늦은 첫 답(초)
 STALL_AFTER = 600 * 1024  # 연결이 멎기 전에 보내는 본문(바이트) — 네 파트 모두 받다 만다
 IO_THREAD = "cvdv2-http2-io"  # 풀의 I/O 스레드 이름
 
@@ -151,15 +153,21 @@ def test_a_download_switched_off_uses_only_thread_connections(
     assert rig.summaries() == []
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_download_switched_on_receives_every_part_on_one_http2_connection(
-    tmp_path: Path, certificate: tuple[Path, Path]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
 ) -> None:
     """켜면 준비 요청은 HTTP/1.1, 파트는 모두 HTTP/2 연결 하나로 받고 끝에 풀을 닫아야 한다.
 
-    CVDV2_HTTP2=1, 4파트
+    CVDV2_HTTP2=1, 4파트, 멎음 판정은 제품 값, HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤 (#887)
     -> 서버가 본 연결 ["http/1.1", "h2"], 요약 줄 1개(h2 · 연결 바꿈 0 · 전환 no), I/O 스레드 0개
     """
-    with _serve(certificate) as server:
+    # 멎음을 재지 않는다 — 줄인 판정을 쓰면 첫 답이 늦은 실행이 HTTP/1.1로 넘어간다
+    monkeypatch.setattr(route_module, "STALL_SECONDS", STALL_SECONDS)
+    with _serve(certificate, h2_delay=first_answer) as server:
         rig = _download(tmp_path, server)
         connections = list(server.log.connections)
 

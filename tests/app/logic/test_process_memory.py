@@ -1,14 +1,34 @@
 """앱 프로세스의 메모리를 읽어 로그로 남기는 것 (#309) — ``app/system/process_memory.py``."""
 
+import json
 import logging
-import mmap
+import subprocess
 import sys
+from pathlib import Path
 
 import app.system.process_memory as process_memory
 from app.system.process_memory import log_process_memory, read_process_memory
 from typing import Never
 
+import pytest
+
 MB = 1024 * 1024
+HELD = 128 * MB  # 새 프로세스가 쥐는 양(바이트) — 파이썬만 띄운 프로세스의 메모리보다 훨씬 크다
+CHILD_TIMEOUT = 60  # 자식 프로세스가 끝나기를 기다리는 한도(초)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+# 자식 프로세스 — 쥐기 전과 쥔 채로 읽은 값을 JSON으로 낸다. 0이 아닌 값으로 채워야 페이지가 상주한다
+_HOLDER = """
+import json
+import sys
+
+from app.system.process_memory import read_process_memory
+
+before = read_process_memory()
+held = bytearray(b"\\x01") * int(sys.argv[1])
+after = read_process_memory()
+print(json.dumps([before, after]))
+"""
 
 
 def test_reading_returns_positive_sizes_on_this_platform() -> None:
@@ -29,38 +49,40 @@ def test_reading_returns_positive_sizes_on_this_platform() -> None:
     assert all(isinstance(size, int) and size > 0 for size in values.values())
 
 
-def _take_fresh_pages(size: int) -> bytearray | mmap.mmap:
-    """size 바이트를 OS에서 새로 받은 페이지로 쥔다 — Windows 밖에서는 malloc을 거치지 않는다.
+def _read_around_holding(size: int) -> tuple[dict[str, int], dict[str, int]]:
+    """새 프로세스가 size 바이트를 쥐기 전과 쥔 채로 읽은 값을 돌려준다.
 
-    macOS malloc은 free한 큰 블록을 상주한 채 들고 있다가 다음 큰 할당에 다시 내준다. 그때는 RSS도
-    ``phys_footprint``도 늘지 않는다 — 128 MiB를 놓은 프로세스가 다시 128 MiB를 쥐면 +0이었고,
-    ``malloc_zone_pressure_relief``를 불러도 같았다(#796). 익명 mmap은 커널이 새 페이지를 주므로
-    페이지마다 한 바이트를 쓰면 쓴 만큼 상주한다. Windows는 큰 heap 할당이 VirtualAlloc로 가고
-    읽는 값(개인 작업 집합 · 커밋)이 그 private 메모리를 세므로 bytearray를 그대로 쓴다
+    pytest 프로세스에서 재면 재는 사이에 다른 테스트가 쓰던 메모리가 빠지거나, malloc이 풀어 둔
+    블록을 다시 내줘 쥔 양보다 적게 늘어난다(#796). 새 프로세스에는 그런 메모리가 없다
     """
-    if sys.platform == "win32":
-        return bytearray(b"\x01") * size
-    pages = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-    for offset in range(0, size, mmap.PAGESIZE):
-        pages[offset] = 1
-    return pages
+    result = subprocess.run(
+        [sys.executable, "-c", _HOLDER, str(size)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=CHILD_TIMEOUT,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    before, after = json.loads(result.stdout)
+    return before, after
 
 
 def test_reading_follows_memory_the_process_takes() -> None:
-    """프로세스가 새 페이지 128 MiB를 쥐면 읽은 값이 96 MiB 이상 늘어야 한다.
+    """프로세스가 128 MiB를 쥐면 읽은 값이 64 MiB 미만에서 128 MiB 이상으로 늘어야 한다.
 
-    익명 mmap(Windows는 bytearray) 128 MiB의 페이지마다 한 바이트를 씀
-    -> 읽은 값(가장 큰 것) 증가 >= 96 MiB. 읽지 못하는 OS에서는 재지 않는다 (#796)
+    새 프로세스가 0이 아닌 값으로 채운 128 MiB를 쥠, 읽은 값 가운데 가장 큰 것
+    -> 쥐기 전 < 64 MiB, 쥔 뒤 >= 128 MiB. 읽지 못하면 건너뛴다 (#887)
     """
-    before = read_process_memory()
+    before, after = _read_around_holding(HELD)
     if not before:
-        return
-    held = _take_fresh_pages(128 * MB)
+        pytest.skip("이 OS에서 프로세스 메모리를 읽지 못했다")
 
-    after = read_process_memory()
-
-    assert max(after.values()) - max(before.values()) >= 96 * MB
-    assert len(held) == 128 * MB  # 재는 동안 쥐고 있다
+    assert max(before.values()) < HELD // 2
+    # 다른 메모리가 얼마나 빠져도 쥔 양보다 작을 수 없다 — 증가량은 그렇지 않다. Windows에서 가장 큰
+    # 값은 커밋이라 할당한 양을 잰다. 작업 집합은 메모리가 모자라면 OS가 줄이므로 단언하지 않는다
+    assert max(after.values()) >= HELD
 
 
 def test_log_line_names_the_point_and_each_size_in_megabytes(monkeypatch, caplog) -> None:
