@@ -38,6 +38,8 @@ from tests.support.tls_segment_server import make_certificate
 CHUNK = 8192  # 받기 루프가 쓰는 조각 크기(바이트)
 FINISH = 15.0  # 받기 스레드가 끝나기를 기다리는 한도(초) — 루프백에서 몇 MB를 받는 데 넉넉하다
 LATE_ANSWER = 0.7  # 줄인 멎음 판정(0.5초)보다 늦은 첫 답(초)
+POOL_STALL = 1.0  # 연결을 바꾸는 테스트의 줄인 멎음 판정(초)
+POOL_LATE_ANSWER = POOL_STALL + 0.3  # 그 판정보다 늦은 첫 답(초)
 CANCEL_RETURN = (
     1.0  # 취소를 건 뒤 작업자가 돌아와야 하는 한도(초) — 기다림 한 번(0.1초)보다 넉넉하다
 )
@@ -408,21 +410,34 @@ def test_a_first_request_cancelled_before_it_is_sent_lets_the_next_request_judge
 # ================================================================ 연결 멎음
 
 
+@pytest.mark.parametrize("first_answer", [0.0, POOL_LATE_ANSWER])
 def test_a_stalled_connection_is_replaced_and_streams_resume_on_the_new_one(
-    needs_h2: None, certificate: tuple[Path, Path], pools: Callable[..., CurlMultiplexPool]
+    needs_h2: None,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    pools: Callable[..., CurlMultiplexPool],
+    first_answer: float,
 ) -> None:
     """연결 전체가 멎으면 새 연결로 바꾸고 스트림이 멎음 취소로 끝나 이어 받아야 한다.
 
     stall_seconds=1, 본문 4MB를 1MB 범위 4개로. 서버의 첫 연결이 1MB 보낸 뒤 멈춤.
-    작업자는 TransferCancelled면 받은 곳부터 Range로 다시 요청
+    작업자는 TransferCancelled면 받은 곳부터 Range로 다시 요청. 연결마다 첫 답이 0초 · 1.3초 뒤이고,
+    답을 받은 연결에서만 멎음을 판정함 (#893)
     -> 연결 바꿈 1번, 서버가 본 연결 ["h2", "h2"], 끊긴 예외는 모두 TransferCancelled(stall),
        범위마다 바이트 일치
     """
+    judge = CurlMultiplexPool._watch_stall
+
+    def judge_answered(pool: CurlMultiplexPool) -> None:
+        if pool._answered:  # 첫 답을 기다린 시간은 멎음으로 세지 않는다 — 바꾼 연결도 늦게 답한다
+            judge(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", judge_answered)
     part = 1 << 20
-    pool = pools(stall_seconds=1.0)
+    pool = pools(stall_seconds=POOL_STALL)
     cuts: list[BaseException] = []
     results: dict[int, bool] = {}
-    with _serve(certificate, size=4 * part, stall_after=part) as server:
+    with _serve(certificate, size=4 * part, stall_after=part, h2_delay=first_answer) as server:
 
         def fetch(n: int) -> None:
             first, last = n * part, (n + 1) * part - 1

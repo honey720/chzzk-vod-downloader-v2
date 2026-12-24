@@ -56,6 +56,8 @@ SIZE = 4 << 20  # 해상도 144 → 파트 1MB → 4파트
 CONTENT = pattern_bytes(0, SIZE - 1)
 STALL = 0.5  # 줄인 연결 멎음 판정(초)
 LATE_ANSWER = STALL + 0.2  # 줄인 멎음 판정보다 늦은 첫 답(초)
+POOL_STALL = 1.0  # 풀을 바로 만드는 테스트의 줄인 연결 멎음 판정(초)
+POOL_LATE_ANSWER = POOL_STALL + 0.3  # 그 판정보다 늦은 첫 답(초)
 STALL_AFTER = 600 * 1024  # 연결이 멎기 전에 보내는 본문(바이트) — 네 파트 모두 받다 만다
 LOST = 1.3  # 줄인 회선 끊김 판정(초) — 멎음 세 번(1.5초)보다 짧다
 IO_THREAD = "cvdv2-http2-io"  # 풀의 I/O 스레드 이름
@@ -453,20 +455,28 @@ def _get_until_cut(get: Callable[..., object], url: str) -> requests.RequestExce
     return None
 
 
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
 def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
-    certificate: tuple[Path, Path],
+    certificate: tuple[Path, Path], first_answer: float
 ) -> None:
     """바꾼 연결이 HTTP/1.1로 협상되면 판정이 h1로 바뀌고 그 뒤 요청은 스레드별 전송으로 가야 한다.
 
-    첫 연결은 HTTP/2로 600KB 뒤 멎음, 그 뒤 연결은 http/1.1만
-    -> 첫 GET은 TransferCancelled(stall)이고 판정이 없어짐, 둘째 GET은 풀 응답 200, 셋째 GET은
-       CurlResponse
+    첫 연결은 HTTP/2로 첫 답이 0초 · 0.7초 뒤, 200 응답을 받은 뒤부터 stall_seconds=0.5,
+    본문 600KB 뒤 멎음. 그 뒤 연결은 http/1.1만 (#893)
+    -> 멎은 연결은 답을 받은 첫 연결 하나, 첫 GET은 TransferCancelled(stall)이고 판정이 없어짐,
+       둘째 GET은 풀 응답 200, 셋째 GET은 CurlResponse
     """
-    pool = CurlMultiplexPool(stall_seconds=STALL)
+    pool = CurlMultiplexPool()
     try:
         with _serve(
-            certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_connections=1
+            certificate,
+            stall_after=STALL_AFTER,
+            mute_stalled=True,
+            h2_connections=1,
+            h2_delay=first_answer,
         ) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            pool.stall_seconds = STALL  # 첫 답을 기다린 시간은 멎음으로 세지 않는다
             cut = _get_until_cut(pool.get, server.url())
             after_cut = pool.verdict
             second = pool.get(server.url(), timeout=10)
@@ -474,6 +484,8 @@ def test_a_replacement_connection_that_speaks_http1_changes_the_verdict(
     finally:
         pool.close()
 
+    assert server.stalled == [1]  # 서버가 본문을 보내다 멎었다
+    assert pool.answered_stalls == 1  # 풀이 끊은 연결은 답을 받은 연결이다
     assert isinstance(cut, TransferCancelled)
     assert cut.reason == CANCEL_STALL
     assert after_cut is None
@@ -504,18 +516,24 @@ def test_an_http1_answer_ends_the_http2_verdict_for_good() -> None:
     assert seen == [VERDICT_H2, VERDICT_H1, VERDICT_H1]
 
 
+@pytest.mark.parametrize("first_answer", [0.0, POOL_LATE_ANSWER])
 def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
-    certificate: tuple[Path, Path],
+    certificate: tuple[Path, Path], first_answer: float
 ) -> None:
     """멎은 연결에 새 요청이 계속 붙어도 멎음 판정 시간에 연결을 바꿔야 한다.
 
-    stall_seconds=1.0, 연결이 600KB 뒤 멎음, 그 뒤 0.3초마다 새 GET
-    -> 멎은 뒤 2초 안에 연결 바꿈 1번
+    첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, 연결이 본문 600KB 뒤 멎음,
+    그 뒤 0.3초마다 새 GET (#893)
+    -> 멎은 연결은 답을 받은 첫 연결 하나, 멎은 뒤 2초 안에 연결 바꿈 1번
     """
-    pool = CurlMultiplexPool(stall_seconds=1.0)
+    pool = CurlMultiplexPool()
     threads: list[threading.Thread] = []
     try:
-        with _serve(certificate, stall_after=STALL_AFTER, mute_stalled=True) as server:
+        with _serve(
+            certificate, stall_after=STALL_AFTER, mute_stalled=True, h2_delay=first_answer
+        ) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            pool.stall_seconds = POOL_STALL  # 첫 답을 기다린 시간은 멎음으로 세지 않는다
             deadline = time.monotonic() + 3.0
             while pool.replacements == 0 and time.monotonic() < deadline:
                 thread = threading.Thread(
@@ -525,12 +543,16 @@ def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
                 threads.append(thread)
                 time.sleep(0.3)
             replaced = pool.replacements
+            answered_stalls = pool.answered_stalls
+            stalled = list(server.stalled)
             pool.close()
             for thread in threads:
                 thread.join(FINISH_TIMEOUT)
     finally:
         pool.close()
 
+    assert stalled == [1]  # 서버가 본문을 보내다 멎었다
+    assert answered_stalls == 1  # 풀이 바꾼 연결은 답을 받은 연결이다
     assert replaced == 1
 
 
@@ -670,18 +692,20 @@ def test_a_stall_is_counted_even_when_the_worker_stops_waiting_for_the_count(
     assert counted == 1
 
 
+@pytest.mark.parametrize("first_answer", [0.0, POOL_LATE_ANSWER])
 def test_an_idle_connection_gives_a_new_request_the_whole_stall_time(
-    certificate: tuple[Path, Path],
+    certificate: tuple[Path, Path], first_answer: float
 ) -> None:
     """요청을 다 받고 쉬던 연결에 새 요청이 붙으면 그때부터 멎음 시간을 세야 한다.
 
-    stall_seconds=1.0, 200 응답 뒤 1.5초 쉼, 그 뒤 /silent
+    첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, 1.5초 쉼, 그 뒤 /silent (#893)
     -> 붙은 뒤 0.5초까지 연결 바꿈 0, 멎음 취소까지 1.0초 이상
     """
-    pool = CurlMultiplexPool(stall_seconds=1.0)
+    pool = CurlMultiplexPool()
     try:
-        with _serve(certificate) as server:
+        with _serve(certificate, h2_delay=first_answer) as server:
             pool.get(server.url("/status/200"), timeout=10)
+            pool.stall_seconds = POOL_STALL  # 첫 답을 기다린 시간은 멎음으로 세지 않는다
             time.sleep(1.5)
             sent = time.monotonic()
             silent = _StalledGet(pool, server.url("/silent"))
