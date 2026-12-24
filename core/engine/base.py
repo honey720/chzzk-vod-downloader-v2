@@ -1604,6 +1604,7 @@ class BaseDownloader(ABC):
                     self.future_dict = {}
                     self._error_requeues = {}
                     self._stall_requeues = {}
+                    self._few_peer_cuts = set()
                     self._retry_at = {}
                     self._retry_heap = []
                     self._failing_slots = set()

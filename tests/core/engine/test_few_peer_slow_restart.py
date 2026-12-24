@@ -20,6 +20,7 @@ from core.sources.file_downloader import FileDownloader
 from core.sources.hls_aes_downloader import HlsAesDownloader
 from core.sources.m3u8_downloader import M3U8Downloader
 from tests.core.engine.fmp4_samples import media_segment, split, ts_segment
+from tests.core.sources import test_m3u8_downloader_run as m3u8_run
 
 KB = 1024
 MB = 1024 * KB
@@ -298,3 +299,28 @@ def test_enough_peers_judge_by_their_own_speed_not_the_assumed_one(engine: FileD
     -> 저속 (100KB/s로 셈하면 그대로 102.4초 < 끊고 155.1초라 저속이 아니다)
     """
     assert _is_cut(engine, "a", (900.0, 900.0, 900.0), 90.0) is True
+
+
+# ================================================================ 실행의 시작
+
+
+def test_starting_a_run_forgets_the_items_cut_in_an_earlier_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """엔진을 다시 실행하면 앞 실행에서 끊은 항목의 기록이 비어 있어야 한다.
+
+    앞 실행이 항목 (0, "seg_0.m4v")을 끊었다고 적어 둠 → 실행해 끝까지 받음 -> 실패 0건, 기록 없음
+    """
+    engine, data, _logger, _output, finished, failures, _merge = m3u8_run._make_engine(
+        tmp_path, monkeypatch
+    )
+    engine._slow_speed_threshold_kb_s = 0  # 러너 속도에 따른 저속 재큐를 끈다 (#160)
+    engine._few_peer_cuts.add((0, "seg_0.m4v"))
+
+    data.model.start()
+    thread = m3u8_run._run_in_thread(engine)
+    assert finished.wait(timeout=60), "완료 콜백이 호출되지 않았다"
+    thread.join(timeout=10)
+
+    assert failures == []
+    assert engine._few_peer_cuts == set()
