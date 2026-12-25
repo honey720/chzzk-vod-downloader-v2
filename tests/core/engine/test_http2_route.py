@@ -34,6 +34,7 @@ from core.engine.multiplex import (
 )
 from core.engine.transport import (
     CANCEL_STALL,
+    CANCEL_STOP,
     TRANSPORT_ENV,
     CurlResponse,
     CurlTransport,
@@ -53,6 +54,7 @@ from tests.support.tls_segment_server import make_certificate
 pytest.importorskip("h2")
 
 SIZE = 4 << 20  # 해상도 144 → 파트 1MB → 4파트
+PARTS = 4  # SIZE를 나눈 파트 수
 CONTENT = pattern_bytes(0, SIZE - 1)
 STALL = 0.5  # 줄인 연결 멎음 판정(초)
 LATE_ANSWER = STALL + 0.2  # 줄인 멎음 판정보다 늦은 첫 답(초)
@@ -578,14 +580,16 @@ class _StalledGet:
             self.cut = _get_until_cut(self._pool.get, self._url)
             self.stalls_when_cut = self._pool.answered_stalls
 
-    def cancel_when_stalled(self, limit: float) -> None:
-        """멎은 시간이 limit초가 되면 엔진처럼 취소하고 작업자가 돌아오기를 기다린다."""
+    def cancel_when_stalled(self, limit: float, *, join: bool = True) -> None:
+        """멎은 시간이 limit초가 되면 엔진처럼 취소한다. join이면 작업자가 돌아오기를 기다린다."""
         assert self._watching.wait(FINISH_TIMEOUT)
         assert self._watch is not None
         deadline = time.monotonic() + FINISH_TIMEOUT
         while not self._watch.cancel_if_stalled(limit):
             assert time.monotonic() < deadline, "요청이 멎지 않음"
             time.sleep(0.005)
+        if not join:
+            return
         self.join()
         assert isinstance(self.cut, TransferCancelled)
         assert self.cut.reason == CANCEL_STALL
@@ -690,6 +694,207 @@ def test_a_stall_is_counted_even_when_the_worker_stops_waiting_for_the_count(
 
     assert stalled.stalls_when_cut == 0
     assert counted == 1
+
+
+class _LateIoAtThirdStall:
+    """세 번째 연결이 멎음 시간을 넘기기 직전에 풀의 I/O 스레드를 멈춰 엔진이 먼저 취소하게 한다.
+
+    취소된 작업자 넷이 모두 떼기 명령을 넣을 때까지 멈춘다. 그 뒤 스트림을 하나 뗄 때마다 잠깐 쉬어,
+    먼저 깨어난 작업자가 I/O 스레드의 다음 처리보다 먼저 판정하게 한다 (#904).
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.queued = 0  # I/O 스레드가 돌아왔을 때 기다리던 떼기 명령 수 — 0이면 멈춘 적이 없다
+        self.counted = -1  # 그 순간 풀이 센 멎음 수
+        apply = CurlMultiplexPool._apply_commands
+        detach = MultiplexResponse._detach
+
+        def late_apply(pool: CurlMultiplexPool) -> None:
+            if (
+                not self.queued
+                and pool.answered_stalls == MAX_ANSWERED_STALLS - 1
+                and pool._answered
+                and len(pool._active) == PARTS
+                and time.monotonic() - pool._heard >= STALL - 0.1
+            ):
+                deadline = time.monotonic() + FINISH_TIMEOUT
+                while pool._commands.qsize() < PARTS and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.queued, self.counted = pool._commands.qsize(), pool.answered_stalls
+            apply(pool)
+
+        def slow_detach(response: MultiplexResponse) -> None:
+            detach(response)
+            if self.queued:
+                time.sleep(0.05)
+
+        monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", late_apply)
+        monkeypatch.setattr(MultiplexResponse, "_detach", slow_detach)
+
+
+@pytest.mark.parametrize("first_answer", [0.0, LATE_ANSWER])
+def test_a_third_stall_the_engine_cancels_on_every_part_moves_the_rest_to_http1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: tuple[Path, Path],
+    first_answer: float,
+) -> None:
+    """세 번째 멎음 때 I/O 스레드가 늦어 엔진이 네 파트를 먼저 취소해도 HTTP/1.1로 받아야 한다.
+
+    4파트, 모든 HTTP/2 연결이 머리만 보내고 멎음, STALL_SECONDS · _STALL_CANCEL_SECONDS=0.5,
+    _STALLED_LOST_SECONDS는 세 번째 연결이 답한 뒤 1.3, HTTP/2 서버의 첫 답이 0초 · 0.7초 뒤 (#904)
+    -> I/O 스레드가 돌아왔을 때 떼기 명령 4개 · 센 멎음 2, 산출물 = 원본, 실패 0, HTTP/2 연결 3개,
+       연결 바꿈 3, 까닭 "connection stalled 3 times"
+    """
+    _judge_only_after_an_answer(monkeypatch, lost_at_third_stall=True)
+    monkeypatch.setattr(base_module, "_STALL_CANCEL_SECONDS", STALL)
+    late = _LateIoAtThirdStall(monkeypatch)
+    with _serve(certificate, stall_after=0, stall_connections=99, h2_delay=first_answer) as server:
+        rig = RouteRig(tmp_path, server)
+        rig.start()
+        assert rig.thread is not None
+        rig.thread.join(FINISH_TIMEOUT)
+        connections = list(server.log.connections)
+
+    assert (late.queued, late.counted) == (PARTS, MAX_ANSWERED_STALLS - 1)  # 늦은 상황이 생겼다
+    assert rig.failures == []
+    assert rig.output.read_bytes() == CONTENT
+    assert connections.count("h2") == 3
+    (summary,) = rig.summaries()
+    assert "Reconnects: 3 " in summary
+    assert summary.endswith("Switched to HTTP/1.1: connection stalled 3 times")
+
+
+class _HeldIo:
+    """풀의 I/O 스레드가 명령을 처리하기 직전에 세워 두고, 놓을 때까지 연결 멎음도 판정하지 않게 한다."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._free = threading.Event()
+        self._free.set()
+        apply = CurlMultiplexPool._apply_commands
+
+        def held_apply(pool: CurlMultiplexPool) -> None:
+            self._free.wait(FINISH_TIMEOUT)
+            apply(pool)
+
+        monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", held_apply)
+
+    def hold(self) -> None:
+        self._free.clear()
+
+    def release(self) -> None:
+        self._free.set()
+
+
+def _wait_until(ready: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + FINISH_TIMEOUT
+    while not ready():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def test_a_stall_is_counted_once_before_any_of_its_cancelled_workers_returns(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path]
+) -> None:
+    """멎음 시간을 넘긴 연결의 두 스트림을 엔진이 취소하면 첫 작업자가 깨기 전에 한 번만 세야 한다.
+
+    답한 적 있는 연결, stall_seconds=1.0, /silent 둘이 붙은 뒤 I/O 스레드를 세우고 1.0초 멎음에
+    둘 다 취소, 떼기 명령 2개가 쌓인 뒤 I/O 스레드를 놓음 (#904)
+    -> 두 작업자에게 취소가 올라온 순간 멎음 1, 0.3초 뒤에도 멎음 1 · 연결 바꿈 1
+    """
+    io = _HeldIo(monkeypatch)
+    pool = CurlMultiplexPool(stall_seconds=1.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            stalled = [_StalledGet(pool, server.url("/silent")) for _ in range(2)]
+            _wait_until(lambda: len(pool._active) == 2)
+            io.hold()
+            for get in stalled:
+                get.cancel_when_stalled(1.0, join=False)
+            _wait_until(lambda: pool._commands.qsize() == 2)
+            before = pool.answered_stalls
+            io.release()
+            for get in stalled:
+                get.join()
+            time.sleep(0.3)
+            counted = pool.answered_stalls, pool.replacements
+    finally:
+        io.release()
+        pool.close()
+
+    assert before == 0
+    assert [get.stalls_when_cut for get in stalled] == [1, 1]
+    assert counted == (1, 1)
+
+
+def test_a_stalled_stream_is_not_counted_while_its_connection_is_within_the_stall_time(
+    certificate: tuple[Path, Path],
+) -> None:
+    """연결이 멎음 시간을 넘기지 않았고 다른 스트림이 남았으면 취소된 스트림을 세지 않아야 한다.
+
+    답한 적 있는 연결, stall_seconds=5, /silent 둘 가운데 하나를 0.3초 멎음에 취소 (#904)
+    -> 취소 뒤 멎음 0 · 연결 바꿈 0, 남은 스트림은 그대로 붙어 있음
+    """
+    pool = CurlMultiplexPool(stall_seconds=5.0)
+    try:
+        with _serve(certificate) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            first, second = (_StalledGet(pool, server.url("/silent")) for _ in range(2))
+            _wait_until(lambda: len(pool._active) == 2)
+            first.cancel_when_stalled(0.3)
+            counted = pool.answered_stalls, pool.replacements
+            attached = len(pool._active)
+            pool.close()
+            second.join()
+    finally:
+        pool.close()
+
+    assert first.stalls_when_cut == 0
+    assert counted == (0, 0)
+    assert attached == 1
+
+
+@pytest.mark.parametrize("cut", ["stop", "slow restart"])
+def test_a_stream_cut_for_another_reason_is_not_counted_as_a_stall(
+    monkeypatch: pytest.MonkeyPatch, certificate: tuple[Path, Path], cut: str
+) -> None:
+    """연결이 멎음 시간을 넘겼어도 중지나 저속 재시작으로 끊은 스트림은 멎음으로 세지 않아야 한다.
+
+    답한 적 있는 연결, stall_seconds=0.5, /hold(본문 앞부분만 줌) 둘, 풀의 멎음 판정은 끔, 0.7초 뒤
+    하나를 중지 취소(stop) · 응답 닫기(slow restart)로 끊음 (#904)
+    -> 끊은 스트림이 떼인 뒤 연결은 0.5초 이상 조용했고 멎음 0 · 연결 바꿈 0, 남은 스트림 1개
+    """
+    monkeypatch.setattr(CurlMultiplexPool, "_watch_stall", lambda _pool: None)
+    pool = CurlMultiplexPool(stall_seconds=STALL)
+    try:
+        with _serve(certificate) as server, watching() as watch:
+            pool.get(server.url("/status/200"), timeout=10)
+            first, second = (
+                pool.get(server.url("/hold"), stream=True, timeout=10) for _ in range(2)
+            )
+            _wait_until(lambda: len(pool._active) == 2)
+            time.sleep(STALL + 0.2)
+            if cut == "stop":
+                watch.cancel(CANCEL_STOP)
+                with pytest.raises(TransferCancelled) as stopped:
+                    for _chunk in first.iter_content(SIZE):
+                        pass
+                assert stopped.value.reason == CANCEL_STOP
+            else:
+                first.close()
+            _wait_until(lambda: len(pool._active) == 1)
+            quiet = time.monotonic() - pool._heard
+            _wait_until(lambda: first._detached)  # type: ignore[attr-defined]
+            counted = pool.answered_stalls, pool.replacements
+            attached = len(pool._active)
+            second.close()
+    finally:
+        pool.close()
+
+    assert quiet >= STALL
+    assert counted == (0, 0)
+    assert attached == 1
 
 
 @pytest.mark.parametrize("first_answer", [0.0, POOL_LATE_ANSWER])
