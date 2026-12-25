@@ -522,6 +522,7 @@ class CurlMultiplexPool:
         self._multi.close()
         self._multi = self._new_multi()
         self._heard = time.monotonic()
+        self._carried = 0.0  # 새 연결은 자기가 조용했던 시간만 센다
         self._answered = False
 
     def _hear(self) -> float:

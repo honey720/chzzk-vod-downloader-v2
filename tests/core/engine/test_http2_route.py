@@ -766,7 +766,10 @@ def test_a_third_stall_the_engine_cancels_on_every_part_moves_the_rest_to_http1(
 
 
 class _HeldIo:
-    """풀의 I/O 스레드가 명령을 처리하기 직전에 세워 두고, 놓을 때까지 연결 멎음도 판정하지 않게 한다."""
+    """풀의 I/O 스레드가 명령을 처리하기 직전에 세워 두고, 놓을 때까지 연결 멎음도 판정하지 않게 한다.
+
+    스트림을 하나 뗄 때마다 잠깐 쉬어, 깨어난 작업자가 I/O 스레드의 다음 처리보다 먼저 멎음 수를 읽는다.
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._free = threading.Event()
@@ -777,7 +780,14 @@ class _HeldIo:
             self._free.wait(FINISH_TIMEOUT)
             apply(pool)
 
+        detach = MultiplexResponse._detach
+
+        def slow_detach(response: MultiplexResponse) -> None:
+            detach(response)
+            time.sleep(0.05)
+
         monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", held_apply)
+        monkeypatch.setattr(MultiplexResponse, "_detach", slow_detach)
 
     def hold(self) -> None:
         self._free.clear()
@@ -827,6 +837,38 @@ def test_a_stall_is_counted_once_before_any_of_its_cancelled_workers_returns(
     assert before == 0
     assert [get.stalls_when_cut for get in stalled] == [1, 1]
     assert counted == (1, 1)
+
+
+def test_a_replaced_connection_does_not_inherit_the_carried_quiet_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """이어 세던 조용한 시간이 남은 채 연결을 바꾸면 새 연결의 멎음 시계는 0부터 시작해야 한다.
+
+    받을 스트림이 없는 풀, 이어 세던 시간 1.5초, I/O 스레드가 연결을 바꾼 뒤 0.2초 쉼 (#904)
+    -> 연결 바꿈 1, 새 연결이 조용했던 시간 1.0초 미만
+    """
+    apply = CurlMultiplexPool._apply_commands
+    replaced = threading.Event()
+
+    def replace_once(pool: CurlMultiplexPool) -> None:
+        if not replaced.is_set():
+            pool._carried = 1.5
+            pool._replace(1.5)
+            replaced.set()
+        apply(pool)
+
+    monkeypatch.setattr(CurlMultiplexPool, "_apply_commands", replace_once)
+    pool = CurlMultiplexPool(stall_seconds=2.0)
+    try:
+        assert replaced.wait(FINISH_TIMEOUT)
+        time.sleep(0.2)
+        quiet = time.monotonic() - pool._heard
+        replacements = pool.replacements
+    finally:
+        pool.close()
+
+    assert replacements == 1
+    assert quiet < 1.0
 
 
 def test_a_stalled_stream_is_not_counted_while_its_connection_is_within_the_stall_time(
