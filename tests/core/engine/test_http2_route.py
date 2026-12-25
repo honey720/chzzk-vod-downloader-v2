@@ -813,6 +813,7 @@ def test_a_stall_is_counted_once_before_any_of_its_cancelled_workers_returns(
             for get in stalled:
                 get.cancel_when_stalled(1.0, join=False)
             _wait_until(lambda: pool._commands.qsize() == 2)
+            _wait_until(lambda: time.monotonic() - pool._heard >= pool.stall_seconds)
             before = pool.answered_stalls
             io.release()
             for get in stalled:
