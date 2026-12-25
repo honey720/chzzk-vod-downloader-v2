@@ -46,7 +46,7 @@ from core.engine.transport import (
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from tests.core.engine.test_stall_cancel import FINISH_TIMEOUT, Rig
-from tests.support.h2_server import H2TestServer, pattern_bytes
+from tests.support.h2_server import BLOCK_HELLO, H2TestServer, pattern_bytes
 from tests.support.scripted_server import isolate_loopback
 from tests.support.tls_segment_server import make_certificate
 
@@ -554,6 +554,41 @@ def test_new_requests_on_a_stalled_connection_do_not_restart_the_stall_clock(
     assert stalled == [1]  # 서버가 본문을 보내다 멎었다
     assert answered_stalls == 1  # 풀이 바꾼 연결은 답을 받은 연결이다
     assert replaced == 1
+
+
+@pytest.mark.parametrize("first_answer", [0.0, POOL_LATE_ANSWER])
+def test_a_connection_that_never_answers_is_not_counted_as_an_answered_stall(
+    certificate: tuple[Path, Path], first_answer: float
+) -> None:
+    """한 바이트도 받지 못한 연결이 멎으면 연결만 바꾸고 answered_stalls는 늘지 않아야 한다.
+
+    첫 연결은 첫 답이 0초 · 1.3초 뒤, 200 응답을 받은 뒤부터 stall_seconds=1.0, /silent로 멎음.
+    둘째 연결은 ClientHello만 받고 아무것도 보내지 않음 (#900)
+    -> 첫 멎음 뒤 (연결 바꿈, answered_stalls) = (1, 1), 둘째 멎음 뒤 (2, 1)
+    """
+    pool = CurlMultiplexPool()
+    try:
+        with _serve(certificate, h2_block=BLOCK_HELLO, h2_open=1, h2_delay=first_answer) as server:
+            pool.get(server.url("/status/200"), timeout=10)
+            pool.stall_seconds = POOL_STALL  # 첫 답을 기다린 시간은 멎음으로 세지 않는다
+            answered_cut = _get_until_cut(pool.get, server.url("/silent"))
+            after_answered = pool.replacements, pool.answered_stalls
+            unanswered_before = len(server.blocked)
+            unanswered_cut = _get_until_cut(pool.get, server.url())
+            after_unanswered = pool.replacements, pool.answered_stalls
+            unanswered = len(server.blocked)
+            connections = list(server.log.connections)
+    finally:
+        pool.close()
+
+    assert unanswered_before == 0
+    assert unanswered == 1  # 둘째 요청의 연결은 서버에 닿았지만 답을 받지 못했다
+    assert connections == ["h2"]  # TLS를 맺은 연결은 답한 첫 연결뿐이다
+    for cut in (answered_cut, unanswered_cut):
+        assert isinstance(cut, TransferCancelled)
+        assert cut.reason == CANCEL_STALL
+    assert after_answered == (1, 1)
+    assert after_unanswered == (2, 1)
 
 
 # ================================================================ 엔진이 풀보다 먼저 취소한 멎음
