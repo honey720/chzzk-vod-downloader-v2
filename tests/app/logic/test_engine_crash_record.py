@@ -99,6 +99,7 @@ class _Engine:
         self.calls: list[str] = []
         self.records: list[str] = []
         self._changed = threading.Condition()
+        self._threads_before = set(threading.enumerate())  # 앞 테스트가 남긴 스레드
         self.client = EngineClient(self._launch)
         self.client.watch(partial(self.add, "died"), lambda _responsive: None, self._crashed)
 
@@ -161,6 +162,24 @@ class _Engine:
             _until(lambda transport=transport: transport._settler is not None)
             transport._settler.join(WAIT)
             assert not transport._settler.is_alive()
+
+    def readers(self) -> list[threading.Thread]:
+        """이 대리의 통지 읽기 스레드 가운데 살아 있는 것.
+
+        앞 테스트가 남긴 같은 이름의 스레드는 뺀다 — 같은 프로세스 전송의 읽기 스레드는 EOF가 없어 프로세스가
+        끝날 때까지 남는다 (#898).
+        """
+        return [
+            thread
+            for thread in threading.enumerate()
+            if thread.name == "EngineClient-reader" and thread not in self._threads_before
+        ]
+
+    def wait_readers_ended(self, readers: list[threading.Thread]) -> None:
+        """받은 읽기 스레드가 모두 끝나기를 기다린다. 한도 안에 끝나지 않으면 실패한다."""
+        for reader in readers:
+            reader.join(WAIT)
+            assert not reader.is_alive(), "통지 읽기 스레드가 끝나지 않았다"
 
     def leave_a_record(self) -> None:
         """엔진이 죽지 않고 충돌 기록만 남기게 한다 — Windows에서 처리된 예외가 남기는 것과 같은 상태."""
@@ -257,8 +276,7 @@ def test_an_engine_the_app_ended_is_not_reported_as_a_crash(engine: _Engine, end
     getattr(engine.client, end)(*([job] if end == "abandon" else []))
 
     engine.wait_settled()
-    for reader in [t for t in threading.enumerate() if t.name == "EngineClient-reader"]:
-        reader.join(WAIT)
+    engine.wait_readers_ended(engine.readers())
     assert engine.names() == ["engine.log"]
     assert "crashed" not in engine.calls
     assert "died" not in engine.calls
@@ -385,13 +403,12 @@ def test_a_stalled_record_does_not_hold_the_death_handling(
 
     monkeypatch.setattr(CrashFile, "crash_record", held)
     engine.start()
-    readers = [t for t in threading.enumerate() if t.name == "EngineClient-reader"]
+    readers = engine.readers()
     assert readers, "전제: 통지를 읽는 스레드가 있다"
     engine.order("crash")
     try:
         engine.wait_for("died")
-        for reader in readers:
-            reader.join(WAIT)
+        engine.wait_readers_ended(readers)
         [transport] = engine.made
         _until(lambda: transport.exited() and transport.process.returncode is not None)
         engine.start()
