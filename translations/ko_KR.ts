@@ -253,6 +253,18 @@ The file could not be saved. Check the download path and free disk space.</sourc
 <context>
     <name>CrashNotice</name>
     <message>
+        <source>Download engine crash</source>
+        <translation>다운로드 엔진 비정상 종료</translation>
+    </message>
+    <message>
+        <source>The download engine closed unexpectedly.</source>
+        <translation>다운로드 엔진이 비정상 종료되었습니다.</translation>
+    </message>
+    <message>
+        <source>If it keeps happening, report the bug and attach app.log and engine.log from the logs folder.</source>
+        <translation>계속 반복되면 로그 폴더의 app.log와 engine.log를 첨부해 버그를 신고해 주세요.</translation>
+    </message>
+    <message>
         <source>Unexpected exit</source>
         <translation>비정상 종료</translation>
     </message>

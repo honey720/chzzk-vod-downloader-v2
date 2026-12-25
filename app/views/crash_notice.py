@@ -1,4 +1,7 @@
-"""앞 실행이 충돌로 끝났음을 알리는 창 — 충돌 기록과 로그 폴더 · 오류 내용 복사 · 버그 신고 버튼 (#882)."""
+"""비정상 종료를 알리는 창 — 충돌 기록과 로그 폴더 · 오류 내용 복사 · 버그 신고 버튼.
+
+앞 실행의 앱 충돌은 다음 시작 때(#882), 다운로드 엔진의 충돌은 그 자리에서 바로 알린다(#885).
+"""
 
 from PySide6.QtCore import QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFontDatabase
@@ -34,31 +37,41 @@ class CrashNotice(QDialog):
     한다. 닫기 버튼 · Esc · 창의 ✕로 닫는다. 메인 창이 닫히면 함께 닫힌다.
     """
 
-    def __init__(self, parent: QWidget, record: str) -> None:
+    def __init__(self, parent: QWidget, record: str, *, engine: bool = False) -> None:
         """
         Args:
             parent: 메인 창
-            record: `install_crash_diagnostics`가 돌려준 가려진 충돌 기록 — 이 창은 다시 가리지 않는다
+            record: 가려진 충돌 기록(`read_crash_record`) — 이 창은 다시 가리지 않는다
+            engine: 앱이 아니라 다운로드 엔진의 충돌이다 (#885)
         """
         super().__init__(parent)
         self._record = record
-        self.setObjectName("crashNotice")
+        self.setObjectName("engineCrashNotice" if engine else "crashNotice")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setWindowTitle(self.tr("Unexpected exit"))
+        if engine:
+            title = self.tr("Download engine crash")
+            message = self.tr("The download engine closed unexpectedly.")
+            # 엔진 기록 파일은 홈 폴더를 가리지 않은 원본이다 — 가린 기록이 app.log에, 충돌 전 과정이 engine.log에 있다
+            guide = self.tr(
+                "If it keeps happening, report the bug and attach app.log and engine.log "
+                "from the logs folder."
+            )
+        else:
+            title = self.tr("Unexpected exit")
+            message = self.tr("The app closed unexpectedly.")
+            guide = self.tr(
+                "If it keeps happening, report the bug and attach app.log from the logs folder."
+            )
+        self.setWindowTitle(title)
 
-        self.messageLabel = QLabel(self.tr("The app closed unexpectedly."), self)
+        self.messageLabel = QLabel(message, self)
         self.recordView = QPlainTextEdit(record, self)
         self.recordView.setReadOnly(True)
         self.recordView.setTabChangesFocus(True)
         self.recordView.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.recordView.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        self.guideLabel = QLabel(
-            self.tr(
-                "If it keeps happening, report the bug and attach app.log from the logs folder."
-            ),
-            self,
-        )
+        self.guideLabel = QLabel(guide, self)
         self.guideLabel.setWordWrap(True)
 
         # 진단 정보는 ffmpeg 버전을 워커 스레드에서 읽은 뒤 온다 — 설정 창의 진단 정보 복사와 같은 길이다
@@ -129,5 +142,19 @@ class CrashNotice(QDialog):
 def show_crash_notice(window: QWidget, record: str) -> CrashNotice:
     """메인 창 위에 비정상 종료 알림을 띄우고 바로 돌아온다 — 메인 창이 뜬 뒤에 부른다."""
     notice = CrashNotice(window, record)
+    notice.show()
+    return notice
+
+
+def show_engine_crash_notice(window: QWidget, record: str) -> CrashNotice | None:
+    """다운로드 엔진이 충돌로 죽었음을 메인 창 위에 바로 알린다 (#885). 메인 스레드에서 부른다.
+
+    엔진 알림이 이미 떠 있으면 그 창을 그대로 둔다 — 읽거나 복사하는 중인 기록이 바뀌지 않게 한다. 새
+    기록은 앱 로그에 있다. 메인 창이 닫혔으면 띄우지 않는다.
+    """
+    shown = window.findChildren(CrashNotice, "engineCrashNotice")
+    if not window.isVisible() or any(notice.isVisible() for notice in shown):
+        return None
+    notice = CrashNotice(window, record, engine=True)
     notice.show()
     return notice

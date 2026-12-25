@@ -254,6 +254,18 @@ The file could not be saved. Check the download path and free disk space.</trans
 <context>
     <name>CrashNotice</name>
     <message>
+        <source>Download engine crash</source>
+        <translation>Download engine crash</translation>
+    </message>
+    <message>
+        <source>The download engine closed unexpectedly.</source>
+        <translation>The download engine closed unexpectedly.</translation>
+    </message>
+    <message>
+        <source>If it keeps happening, report the bug and attach app.log and engine.log from the logs folder.</source>
+        <translation>If it keeps happening, report the bug and attach app.log and engine.log from the logs folder.</translation>
+    </message>
+    <message>
         <source>Unexpected exit</source>
         <translation>Unexpected exit</translation>
     </message>

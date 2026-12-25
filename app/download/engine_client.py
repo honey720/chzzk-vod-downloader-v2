@@ -325,8 +325,14 @@ class EngineClient:
         self._watch_generation = 0
         self._on_died: Callable[[], None] | None = None
         self._on_responsive: Callable[[bool], None] | None = None
+        self._on_crashed: Callable[[str], None] | None = None
 
-    def watch(self, on_died: Callable[[], None], on_responsive: Callable[[bool], None]) -> None:
+    def watch(
+        self,
+        on_died: Callable[[], None],
+        on_responsive: Callable[[bool], None],
+        on_crashed: Callable[[str], None] | None = None,
+    ) -> None:
         """엔진의 죽음 · 멈춤을 받을 콜백을 건다. 제출 전에 한 번 부른다 (#825).
 
         콜백은 읽기 · 감시 스레드에서 불린다 — 받는 쪽은 큐 연결 시그널로 메인 스레드에 넘긴다.
@@ -337,8 +343,10 @@ class EngineClient:
         Args:
             on_died: 엔진이 죽었다. 다음 제출이 새 엔진을 띄운다
             on_responsive: 엔진이 멈췄다(False) · 다시 통지가 온다(True)
+            on_crashed: 엔진이 충돌 기록을 남기고 죽었다 — 가려진 기록을 받는다. 다른 콜백과 차례가 정해지지 않는다 (#885)
         """
         self._on_died = on_died
+        self._on_crashed = on_crashed
         self._on_responsive = on_responsive
 
     def unresponsive(self) -> bool:
@@ -538,6 +546,8 @@ class EngineClient:
                 logger.exception("엔진 프로세스를 띄우지 못했다 — 이 다운로드를 실패로 끝낸다")
                 transport = None
             if transport is not None:
+                if _heartbeats(transport):
+                    transport.on_crashed = self._on_crashed
                 self._transport = transport
                 self._launched_at = _clock()
                 self._last_notice = self._launched_at

@@ -24,6 +24,8 @@
   차도 부른 스레드(메인)가 막히지 않는다 (#825)
 - 앱이 엔진을 끝낼 때(``close`` · ``kill``)는 ``closing``을 먼저 세운다 — 대리는 그 뒤의 EOF를 엔진의
   죽음으로 세지 않는다. 끝나지 않으면 ``terminate`` → ``KILL_WAIT_SECONDS`` 뒤 ``kill``(설계 3.3)
+- 엔진마다 충돌 기록 파일을 하나 예약해 ``--crash-file``로 넘긴다 (#885). 엔진이 끝나면 따로 띄운 스레드가
+  기록을 읽어 ``on_crashed``로 넘기고 파일을 정리한다 — 저장소가 답하지 않아도 끝 처리가 기다리지 않는다
 - 엔진이 죽었는지(EOF · ``exited``) · 멈췄는지(heartbeat)를 가리는 일은 대리(``EngineClient``)가 한다
 """
 
@@ -36,11 +38,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import BinaryIO
 
 import config.config as config
-from app.download.engine_process import DATA_DIR_FLAG, ENGINE_FLAG
+from app.download.engine_process import CRASH_FILE_FLAG, DATA_DIR_FLAG, ENGINE_FLAG, ENGINE_KIND
+from app.system.crash_files import BUSY_SECONDS, CrashFile
 from core.models.engine_wire import (
     PROTOCOL,
     HeartbeatNotice,
@@ -62,6 +66,8 @@ _CREATE_NO_WINDOW = 0x08000000
 CLOSE_WAIT_SECONDS = 2.0
 # terminate 뒤 끝나기를 기다리는 한도(초). 넘으면 kill한다(설계 3.3 — 오너 12-16 J694-3)
 KILL_WAIT_SECONDS = 2.0
+# 앱을 닫을 때 충돌 기록 파일의 정리를 기다리는 한도(초). 넘으면 다음 시작이 정리한다 (#885)
+SETTLE_WAIT_SECONDS = 1.0
 # 회수하지 않고 엔진의 끝을 되풀이해 볼 때 쉬는 시간의 처음 값 · 상한(초) — Popen.wait와 같다
 _PEEK_FIRST_SECONDS = 0.0005
 _PEEK_MAX_SECONDS = 0.05
@@ -129,10 +135,17 @@ class ChildProcessTransport:
         # 엔진이 스스로 끝났다(앱이 끝내기 전의 통지 EOF · 프로세스 끝) — 누가 회수하든 그 전에
         # 그룹에 남은 프로세스를 kill한다 (#836)
         self._died = False
+        # ``_died``와 ``closing``은 먼저 선 쪽이 이긴다 — 이 잠금 안에서만 세운다 (#885)
+        self._verdict_lock = threading.Lock()
         # 앱이 엔진을 끝내는 중이다 — 그 뒤의 EOF는 엔진의 죽음이 아니다. 대리가 읽는다
         self.closing = False
         # 통지 EOF 뒤 강제로 끝내도 엔진의 끝을 확인하지 못했다 — 대리가 다시 끝낸다 (#836)
         self.unended = False
+        # 이 엔진만 쓰는 충돌 기록 파일 — ``launch``가 세운다. 정리를 맡은 스레드가 가져가면 None (#885)
+        self._crash_file: CrashFile | None = None
+        self._settler: threading.Thread | None = None  # 충돌 기록을 넘기고 파일을 정리하는 스레드
+        # 충돌 기록(가려진 글)을 받을 콜백 — 대리가 세운다. 정리 스레드에서 불린다 (#885)
+        self.on_crashed: Callable[[str], None] | None = None
         self.unusable = False  # 프로토콜 번호가 달라 쓰지 않는 엔진이다 — 대리가 끝낸다
         # newline="\n" — LF를 OS 줄 바꿈 문자로 바꾸지 않는다(Windows에서 "\r\n"이 되지 않게)
         self._commands = io.TextIOWrapper(
@@ -176,17 +189,25 @@ class ChildProcessTransport:
         argv = list(command) if command is not None else engine_command(data_dir)
         windows = sys.platform == "win32"
         flags = _CREATE_NO_WINDOW if windows else 0
-        with open(os.path.join(logs_dir, ENGINE_STDERR_NAME), "wb") as stderr_file:
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=stderr_file,
-                creationflags=flags,
-                # macOS · Linux: 새 세션 = 엔진 pid를 id로 하는 새 프로세스 그룹. 엔진이 띄운 ffmpeg도
-                # 이 그룹에 든다 — 강제로 끝낼 때 그룹째 끝낸다 (#832)
-                start_new_session=not windows,
-            )
+        crash_file = _reserve_crash_file(logs_dir)
+        if crash_file is not None:
+            argv += [CRASH_FILE_FLAG, crash_file.path]
+        try:
+            with open(os.path.join(logs_dir, ENGINE_STDERR_NAME), "wb") as stderr_file:
+                process = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr_file,
+                    creationflags=flags,
+                    # macOS · Linux: 새 세션 = 엔진 pid를 id로 하는 새 프로세스 그룹. 엔진이 띄운 ffmpeg도
+                    # 이 그룹에 든다 — 강제로 끝낼 때 그룹째 끝낸다 (#832)
+                    start_new_session=not windows,
+                )
+        except OSError:
+            if crash_file is not None:
+                crash_file.settle(crashed=False)
+            raise
         joined = end_with_parent(process)
         logger.info(
             "엔진 프로세스를 띄웠다: pid %d · 앱과 함께 끝내기 %s",
@@ -195,6 +216,7 @@ class ChildProcessTransport:
         )
         transport = cls(process.stdin, process.stdout, process)
         transport.own_group = not windows
+        transport._crash_file = crash_file
         return transport
 
     def send(self, line: str) -> None:
@@ -220,12 +242,11 @@ class ChildProcessTransport:
             raw = self._notices.readline()
             if not raw:
                 # 파이프를 닫기 전에 적는다 — 그 사이 close가 엔진을 회수해도 그룹을 정리하게
-                died = not self.closing
-                if died:
-                    self._died = True
+                died = self._mark_died()
                 self._release()
                 if died:
                     self._end_dead_engine()
+                    self._settle_crash_file()
                 return None
             line = raw.rstrip("\n")
             if self.ready is not None:
@@ -255,14 +276,75 @@ class ChildProcessTransport:
         if self.process is None or not self._ended():
             return False
         # 끝난 것을 본 뒤에 closing을 읽는다 — 앱이 끝낸 엔진을 스스로 끝난 것으로 보지 않게
-        if self.own_group and not self.closing:
-            self._died = True
+        if not self._mark_died():
+            return True
+        if self.own_group:
             if self._end_lock.acquire(blocking=False):
                 try:
                     self._reap()
                 finally:
                     self._end_lock.release()
+        self._settle_crash_file()
         return True
+
+    def _mark_died(self) -> bool:
+        """엔진이 스스로 끝난 것으로 적는다. 앱이 먼저 끝내기 시작했으면 적지 않고 False (#885)."""
+        with self._verdict_lock:
+            if self.closing:
+                return False
+            self._died = True
+            return True
+
+    def _mark_closing(self) -> None:
+        """앱이 엔진을 끝내기 시작했다고 적는다 — 그 뒤로 ``_died``는 바뀌지 않는다 (#885)."""
+        with self._verdict_lock:
+            self.closing = True
+
+    def _settle_crash_file(self) -> None:
+        """끝난 엔진의 충돌 기록을 넘기고 파일을 정리하는 스레드를 띄운다 — 엔진마다 한 번 (#885).
+
+        ``_mark_died``나 ``_mark_closing`` 뒤에 부른다. 기다리지 않는다.
+        """
+        with self._verdict_lock:
+            crash_file, self._crash_file = self._crash_file, None
+            if crash_file is None:
+                return
+            self._settler = threading.Thread(
+                target=self._settle_loop, args=(crash_file,), name="EngineChild-crash", daemon=True
+            )
+            self._settler.start()
+
+    def _settle_loop(self, crash_file: CrashFile) -> None:
+        """스스로 끝난 엔진이 충돌 기록을 남겼으면 넘기고, 엔진의 끝을 확인한 뒤 파일을 정리한다 (#885).
+
+        기록 없이 죽었거나 앱이 끝낸 엔진은 넘기지 않는다. 이름은 넘긴 뒤에 바꾼다 — 바꾸지 못해도 알림과
+        앱 로그는 남는다. 읽지 못했거나 엔진이 아직 돌면 파일을 그대로 둔다 — 다음 시작이 정리한다.
+        """
+        record = None
+        if self._died:
+            try:
+                record = crash_file.crash_record()
+            except OSError:
+                logger.warning("엔진의 충돌 기록을 읽지 못했다", exc_info=True)
+                crash_file.release()
+                return
+        if record:
+            self._report_crash(record)
+        # Windows는 통지 EOF가 프로세스의 끝보다 먼저 올 수 있고, 그동안은 이름을 바꾸지 못한다
+        if self.process is None or self._wait_ended(KILL_WAIT_SECONDS):
+            crash_file.settle(crashed=bool(record), wait=BUSY_SECONDS)
+        else:
+            crash_file.release()
+
+    def _report_crash(self, record: str) -> None:
+        """충돌 기록을 앱 로그에 적고 ``on_crashed``로 넘긴다. 콜백의 예외는 기록하고 삼킨다 (#885)."""
+        logger.error("엔진이 충돌로 끝났다 — 충돌 기록:\n%s", record)
+        if self.on_crashed is None:
+            return
+        try:
+            self.on_crashed(record)
+        except Exception:
+            logger.exception("엔진 충돌을 넘기지 못했다")
 
     def _end_dead_engine(self) -> None:
         """스스로 끝난 엔진의 그룹에 남은 프로세스를 kill하고 엔진을 회수한다. 읽기 스레드가 EOF에서 부른다.
@@ -330,11 +412,15 @@ class ChildProcessTransport:
         스레드가 다 쓴 뒤 파이프를 닫는다. 엔진이 명령을 읽지 않아 쓰기가 막혀 있으면 한도가 지나
         terminate가 엔진을 끝내 막힌 쓰기가 풀린다. 앱을 닫을 때(``EngineClient.shutdown``) 부른다.
         """
-        self.closing = True
+        self._mark_closing()
         self._outbox.put(None)
         self._writer.join(timeout)
         if self.process is not None:
             self._end_process(timeout)
+            self._settle_crash_file()
+            settler = self._settler
+            if settler is not None:
+                settler.join(SETTLE_WAIT_SECONDS)
 
     def kill(self) -> bool:
         """엔진을 기다리지 않고 끝낸다 — terminate 뒤 ``KILL_WAIT_SECONDS`` 안에 안 끝나면 kill.
@@ -346,12 +432,14 @@ class ChildProcessTransport:
             엔진 프로세스가 끝난 것을 확인했는지. kill 뒤에도 끝나지 않았으면 False — 그 엔진의
             시도는 아직 파일을 쓰고 있을 수 있다. 테스트의 파이프(프로세스 없음)는 True
         """
-        self.closing = True
+        self._mark_closing()
         self._outbox.put(None)
         if self.process is None:
             return True
         self._kill_requested = True
-        return self._end_process(0.0)
+        ended = self._end_process(0.0)
+        self._settle_crash_file()
+        return ended
 
     def _end_process(self, grace: float) -> bool:
         """엔진 프로세스가 ``grace``초 안에 끝나지 않으면 terminate하고, 또 안 끝나면 kill한다.
@@ -465,6 +553,15 @@ class ChildProcessTransport:
         self.ready = notice
         logger.info("엔진 준비: pid %d · 프로토콜 %d", notice.pid, notice.protocol)
         return True
+
+
+def _reserve_crash_file(logs_dir: str) -> CrashFile | None:
+    """새 엔진의 충돌 기록 파일을 예약한다. 만들지 못하면 None — 엔진은 그대로 띄운다 (#885)."""
+    try:
+        return CrashFile.reserve(logs_dir, ENGINE_KIND)
+    except OSError:
+        logger.warning("엔진의 충돌 기록 파일을 만들지 못했다", exc_info=True)
+        return None
 
 
 def _signal_group(group: int, sig: int) -> None:
@@ -696,6 +793,8 @@ def _check_files(logs_dir: str) -> dict[str, str]:
     if not os.path.isdir(logs_dir):
         return files
     for name in sorted(os.listdir(logs_dir)):
-        with open(os.path.join(logs_dir, name), encoding="utf-8", errors="replace") as f:
+        path = os.path.join(logs_dir, name)
+        # 목록을 읽은 뒤 충돌 기록 파일이 정리돼 없을 수 있다 (#885)
+        with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
             files[name] = f.read()[-2000:]
     return files

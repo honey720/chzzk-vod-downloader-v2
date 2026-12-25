@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import QTranslator, QLocale
 
+from app.download.engine_process import settle_engine_leftovers
 from app.views.crash_notice import show_crash_notice
 from app.views.main_window import VodDownloader
 from app.system import settings
@@ -183,6 +184,8 @@ if __name__ == "__main__":
     setup_logging()
     # 충돌 순간의 스택 · 처리되지 않은 예외를 로그 폴더에 남긴다 (#427) — 앱 로그 설정 뒤에 건다
     crash_record = install_crash_diagnostics(settings.logs_dir())
+    # 앞 실행이 정리하지 못한 엔진의 충돌 기록 파일을 정리한다 (#885)
+    settle_engine_leftovers(settings.logs_dir())
     # CVDV2_DEBUG_CRASH=1일 때만 여기서 일부러 충돌한다 — 실행 파일에서 충돌 기록을 보는 시험 경로
     crash_if_requested()
     # 백그라운드 일이 도는 동안 화면이 굼떠지지 않게 한다 (#309) — Windows에서만 움직인다
