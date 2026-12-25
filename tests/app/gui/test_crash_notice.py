@@ -3,6 +3,7 @@
 시작 경로는 별도 프로세스에서 진입점(`CVDv2.py`)을 그대로 돌려 본다. 앱 데이터 폴더는 임시 폴더다.
 """
 
+import logging
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from pytestqt.qtbot import QtBot
 from shiboken6 import isValid
 
 import app.system.crash_diagnostics as diagnostics
+import app.system.crash_files as crash_files
 import app.system.diagnostics as system_diagnostics
 import app.system.settings as settings_module
 import app.views.crash_notice as notice_module
@@ -33,9 +35,17 @@ ROOT = Path(__file__).resolve().parents[3]
 CLEAN_EXIT = "-- clean exit --"  # 정상 종료 표식 — 제품 상수를 쓰지 않고 따로 적는다
 STACK = 'Fatal Python error: Segmentation fault\n\nThread 0x1 (most recent call first):\n  File "a.py", line 1 in f\n'
 BUG_FORM = "https://github.com/honey720/chzzk-vod-downloader-v2/issues/new?template=bug.yml"
+LEFT = "app_20260101_000001"  # 앞 실행이 남긴 충돌 기록 파일의 이름(확장자 앞)
 WAIT_MS = 3000  # 창 활성 · 표시를 기다리는 한도(ms)
 
 # ============ 충돌 판정 ============
+
+
+def _names(folder: Path) -> list[str]:
+    """폴더의 파일 이름 — 이번 실행이 연 빈 .tmp는 이름이 시각이라 뺀다."""
+    own = diagnostics._crash_file
+    own_name = "" if own is None else os.path.basename(own.name)
+    return sorted(path.name for path in folder.iterdir() if path.name != own_name)
 
 
 @pytest.fixture
@@ -54,7 +64,7 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[
 
     def start_run() -> str | None:
         end_previous_run()
-        return diagnostics.install_crash_diagnostics(str(tmp_path))
+        return crash_files.install_crash_diagnostics(str(tmp_path))
 
     yield start_run
     end_previous_run()
@@ -78,15 +88,17 @@ def test_start_reports_whether_the_previous_run_crashed(
 ) -> None:
     """충돌 기록이 있고 정상 종료 표식으로 끝나지 않을 때만 시작이 앞 실행의 충돌을 알려야 한다.
 
-    crash.log = 매개변수의 글(None이면 파일 없음)
-    -> crashed면 install_crash_diagnostics가 스택이 든 글, 아니면 None
+    앞 실행의 .tmp = 매개변수의 글(None이면 파일 없음)
+    -> crashed면 시작이 스택이 든 글을 돌려주고 파일 이름이 app-crash_….log, 아니면 None이고 crash 이름 없음
     """
     if record is not None:
-        (tmp_path / "crash.log").write_text(record, encoding="ascii")
+        (tmp_path / f"{LEFT}.tmp").write_text(record, encoding="ascii")
 
     reported = start()
 
     assert (reported is not None) is crashed
+    kept = "app-crash_20260101_000001.log" if crashed else f"{LEFT}.log"
+    assert _names(tmp_path) == ([kept] if record else [])
     if crashed:
         assert STACK.strip() in reported
 
@@ -96,9 +108,9 @@ def test_the_same_crash_is_reported_only_once(
 ) -> None:
     """충돌 뒤 두 번째 시작은 같은 충돌을 다시 알리지 않아야 한다.
 
-    crash.log = 스택, 시작 두 번 -> 스택, None
+    앞 실행의 .tmp = 스택, 시작 두 번 -> 스택, None
     """
-    (tmp_path / "crash.log").write_text(STACK, encoding="ascii")
+    (tmp_path / f"{LEFT}.tmp").write_text(STACK, encoding="ascii")
 
     assert [start(), start()] == [STACK.strip(), None]
 
@@ -108,61 +120,109 @@ def test_an_engine_crash_is_not_reported_as_an_app_crash(
 ) -> None:
     """엔진 프로세스의 충돌 기록만 있으면 앱 시작이 충돌을 알리지 않아야 한다.
 
-    engine-crash.log = 스택, crash.log 없음 -> None, engine-crash.log는 그대로
+    엔진의 .tmp와 정리된 엔진 기록 = 스택 -> None, 두 파일 그대로
     """
-    engine_record = tmp_path / "engine-crash.log"
-    engine_record.write_text(STACK, encoding="ascii")
+    names = ["engine-crash_20260101_000001.log", "engine_20260101_000002.tmp"]
+    for name in names:
+        (tmp_path / name).write_text(STACK, encoding="ascii")
 
     assert start() is None
-    assert engine_record.read_text(encoding="ascii") == STACK
+    assert _names(tmp_path) == names
+    assert all((tmp_path / name).read_text(encoding="ascii") == STACK for name in names)
 
 
-@pytest.mark.parametrize("refused", ["read", "clear"])
-def test_a_record_that_cannot_be_read_or_cleared_is_not_reported(
+@pytest.mark.parametrize("refused", ["read", "rename"])
+def test_a_record_that_cannot_be_read_or_renamed_is_not_reported(
     tmp_path: Path, start: Callable[[], str | None], monkeypatch: pytest.MonkeyPatch, refused: str
 ) -> None:
-    """충돌 기록을 읽지 못하거나 비우지 못하면 시작이 예외 없이 끝나고 충돌을 알리지 않아야 한다.
+    """충돌 기록을 읽거나 이름을 바꾸지 못하면 시작이 예외 없이 끝나고 충돌을 알리지 않아야 한다.
 
-    crash.log = 스택, 읽기("r" · "rb") 또는 비우기("w")가 PermissionError -> None
+    앞 실행의 .tmp = 스택, 읽기("r" · "rb") 또는 이름 바꾸기가 PermissionError -> None, 파일 그대로
     """
-    path = tmp_path / "crash.log"
+    path = tmp_path / f"{LEFT}.tmp"
     path.write_text(STACK, encoding="ascii")
-    modes = ("r", "rb") if refused == "read" else ("w",)
-    real_open = open
+    real_open, real_rename = open, os.rename
     hits: list[str] = []
 
-    def refusing(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
-        if mode in modes and os.fspath(file) == str(path):
+    def refusing_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+        if mode in ("r", "rb") and os.fspath(file) == str(path):
             hits.append(mode)
             raise PermissionError("denied")
         return real_open(file, mode, *args, **kwargs)
 
-    monkeypatch.setattr(diagnostics, "open", refusing, raising=False)
+    def refusing_rename(source: str, target: str) -> None:
+        if os.fspath(source) == str(path):
+            hits.append("rename")
+            raise PermissionError("denied")
+        real_rename(source, target)
+
+    if refused == "read":
+        monkeypatch.setattr(diagnostics, "open", refusing_open, raising=False)
+    else:
+        monkeypatch.setattr(crash_files.os, "rename", refusing_rename)
 
     assert start() is None
     assert hits  # 전제: 거부가 실제로 걸렸다
     assert path.read_text(encoding="ascii") == STACK
 
 
-def test_a_record_another_run_is_still_writing_is_not_reported(
+def test_a_folder_that_cannot_be_written_does_not_stop_the_start(
     tmp_path: Path, start: Callable[[], str | None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """다른 실행이 충돌 기록을 열고 있으면 시작이 충돌을 알리지 않아야 한다.
+    """로그 폴더에 새 파일을 만들 수 없으면 시작이 예외 없이 끝나고 처리되지 않은 예외의 훅은 걸려야 한다.
 
-    crash.log = 스택, 그 파일을 연 채로 시작 -> None. 열린 파일의 이름을 바꿀 수 있는 OS에서는
-    os.rename이 PermissionError를 내게 한다(Windows는 실제 동작)
+    충돌 기록 파일 만들기(os.open)가 PermissionError -> None, 연 기록 없음, sys.excepthook이 바뀜
     """
-    path = tmp_path / "crash.log"
-    path.write_text(STACK, encoding="ascii")
-    if sys.platform != "win32":
 
-        def refuse(_source: str, _target: str) -> None:
-            raise PermissionError("in use")
+    def refuse(*_args: Any) -> int:
+        raise PermissionError("denied")
 
-        monkeypatch.setattr(diagnostics.os, "rename", refuse)
-
-    with open(path, "a", encoding="ascii"):
+    hook = sys.excepthook
+    with monkeypatch.context() as patch:
+        patch.setattr(crash_files.os, "open", refuse)
         assert start() is None
+
+    assert diagnostics._crash_file is None
+    assert sys.excepthook is not hook
+    diagnostics.mark_clean_exit()  # 연 기록이 없어도 앱 종료를 막지 않는다
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_only_the_newest_of_several_crashes_is_reported(
+    tmp_path: Path, start: Callable[[], str | None], caplog: pytest.LogCaptureFixture
+) -> None:
+    """남은 충돌 기록이 여럿이면 모두 앱 로그에 적고, 가장 나중에 적힌 것 하나만 알려야 한다.
+
+    먼저 뜬 앱(이름의 시각이 이르다)이 나중에 충돌: 기록이 적힌 때 first 200 · second 100
+    -> first, ERROR 레코드 2개, 두 파일 모두 app-crash_….log
+    """
+    for name, text, written in (("000001", "first", 200), ("000002", "second", 100)):
+        path = tmp_path / f"app_20260101_{name}.tmp"
+        path.write_text(text, encoding="ascii")
+        os.utime(path, (written, written))
+
+    with caplog.at_level(logging.ERROR):
+        assert start() == "first"
+
+    errors = [r.getMessage() for r in caplog.records if r.name == "app.system.crash_files"]
+    assert len(errors) == 2
+    assert "first" in errors[0] and "second" in errors[1]
+    assert _names(tmp_path) == ["app-crash_20260101_000001.log", "app-crash_20260101_000002.log"]
+
+
+@pytest.mark.parametrize(("text", "left"), [("", []), (STACK, ["crash.log"])])
+def test_the_record_of_an_older_version_is_not_reported(
+    tmp_path: Path, start: Callable[[], str | None], text: str, left: list[str]
+) -> None:
+    """앞 버전의 crash.log는 비었으면 지우고, 내용이 있으면 그대로 두고 알리지 않아야 한다.
+
+    crash.log = 빈 글 또는 스택 -> None, 매개변수의 파일이 내용 그대로
+    """
+    (tmp_path / "crash.log").write_text(text, encoding="ascii")
+
+    assert start() is None
+    assert _names(tmp_path) == left
+    assert all((tmp_path / name).read_text(encoding="ascii") == text for name in left)
 
 
 def test_clean_exit_leaves_an_empty_record_empty(
@@ -170,12 +230,13 @@ def test_clean_exit_leaves_an_empty_record_empty(
 ) -> None:
     """기록이 비어 있으면 정상 종료가 표식을 적지 않아야 한다.
 
-    시작 → mark_clean_exit -> crash.log는 빈 파일
+    시작 → mark_clean_exit -> 이번 실행의 .tmp는 빈 파일
     """
     start()
     diagnostics.mark_clean_exit()
 
-    assert (tmp_path / "crash.log").read_bytes() == b""
+    [record] = tmp_path.iterdir()
+    assert record.read_bytes() == b""
 
 
 def test_a_record_kept_unread_is_reported_after_a_clean_run(
@@ -183,10 +244,10 @@ def test_a_record_kept_unread_is_reported_after_a_clean_run(
 ) -> None:
     """읽지 못해 남겨 둔 충돌 기록은 그 실행이 정상 종료해도 다음 시작에서 알려야 한다.
 
-    crash.log = 스택. 읽기가 PermissionError인 시작 → mark_clean_exit → 읽기가 되는 시작
+    앞 실행의 .tmp = 스택. 읽기가 PermissionError인 시작 → mark_clean_exit → 읽기가 되는 시작
     -> None, 표식 없음, 스택
     """
-    path = tmp_path / "crash.log"
+    path = tmp_path / f"{LEFT}.tmp"
     path.write_text(STACK, encoding="ascii")
     real_open = open
 
@@ -210,14 +271,17 @@ def test_a_record_from_a_run_that_exited_cleanly_is_not_reported(
     """실행 중 스택이 적혔어도 정상 종료했으면 다음 시작이 충돌을 알리지 않아야 한다.
 
     시작 → 파일 디스크립터에 스택을 씀(faulthandler와 같은 길) → mark_clean_exit → 시작
-    -> 기록이 표식으로 끝남, 두 번째 시작은 None
+    -> 기록이 표식으로 끝남, 두 번째 시작은 None이고 파일은 crash 없는 이름으로 남음
     """
     start()
     os.write(diagnostics._crash_file.fileno(), STACK.encode("ascii"))
     diagnostics.mark_clean_exit()
 
-    assert (tmp_path / "crash.log").read_text(encoding="ascii").rstrip().endswith(CLEAN_EXIT)
+    [record] = tmp_path.iterdir()
+    assert record.read_text(encoding="ascii").rstrip().endswith(CLEAN_EXIT)
     assert start() is None
+    assert record.with_suffix(".log").name in _names(tmp_path)
+    assert not any("crash" in name for name in _names(tmp_path))
 
 
 def test_the_reported_record_hides_the_home_folder_and_url_tokens(
@@ -225,14 +289,14 @@ def test_the_reported_record_hides_the_home_folder_and_url_tokens(
 ) -> None:
     """시작이 돌려주는 충돌 기록에는 홈 폴더 경로와 주소의 토큰이 없어야 한다.
 
-    crash.log = 홈 폴더 아래의 파일 줄 + 토큰이 든 주소 -> "~"와 파일 이름은 있고 홈 폴더 · 토큰은 없다
+    앞 실행의 .tmp = 홈 폴더 아래의 파일 줄 + 토큰이 든 주소 -> "~"와 파일 이름은 있고 홈 폴더 · 토큰은 없다
     """
     home = os.path.expanduser("~")
     record = (
         f'{STACK}  File "{os.path.join(home, "work", "b.py")}", line 2 in g\n'
         "https://cdn.example/v.m3u8?token=secret-value\n"
     )
-    (tmp_path / "crash.log").write_text(record, encoding="ascii", errors="backslashreplace")
+    (tmp_path / f"{LEFT}.tmp").write_text(record, encoding="ascii", errors="backslashreplace")
 
     reported = start()
 

@@ -25,11 +25,8 @@ from app.views.crash_notice import show_crash_notice
 from app.views.main_window import VodDownloader
 from app.system import settings
 import app.theme as theme
-from app.system.crash_diagnostics import (
-    crash_if_requested,
-    install_crash_diagnostics,
-    mark_clean_exit,
-)
+from app.system.crash_diagnostics import crash_if_requested, mark_clean_exit
+from app.system.crash_files import install_crash_diagnostics
 from app.system.log_setup import apply_verbose, setup_logging
 from app.system.platform_adapter import enable_responsive_timing
 from app.system.ui_language import resolve_language
