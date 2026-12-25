@@ -617,6 +617,10 @@ _START = textwrap.dedent(
     real_exec = QApplication.exec
 
     def look_and_close():
+        if "TEST_HANDLED_RECORD" in os.environ:
+            from app.system import crash_diagnostics
+            # faulthandler와 같은 길로 쓴다 — Windows는 처리된 예외에도 스택을 남긴다
+            os.write(crash_diagnostics._crash_file.fileno(), b"handled exception\\n")
         shown = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
         print("main", sum(isinstance(w, QMainWindow) for w in shown))
         notices = [w for w in shown if w.objectName() == "crashNotice"]
@@ -647,11 +651,13 @@ def run_app(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
     data.mkdir()
     places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
 
-    def run(crash: bool = False) -> subprocess.CompletedProcess[str]:
+    def run(crash: bool = False, handled: bool = False) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, **dict.fromkeys(places, str(data)), "PYTHONIOENCODING": "utf-8"}
         env.pop("CVDV2_DEBUG_CRASH", None)
         if crash:
             env["CVDV2_DEBUG_CRASH"] = "1"
+        if handled:
+            env["TEST_HANDLED_RECORD"] = "1"
         return subprocess.run(
             [sys.executable, str(script), str(ROOT), str(data)],
             capture_output=True,
@@ -683,3 +689,22 @@ def test_app_start_shows_the_notice_once_after_a_crash(
     for done, notices in ((first, 0), (after_crash, 1), (last, 0)):
         assert done.returncode == 0, done.stderr
         assert done.stdout.split() == ["main", "1", "notice", str(notices), "all", str(notices)]
+
+
+def test_app_start_shows_no_notice_after_a_clean_exit_with_a_record(
+    run_app: Callable[..., subprocess.CompletedProcess[str]], tmp_path: Path
+) -> None:
+    """실행 중 처리된 예외의 스택이 적힌 앱이 정상 종료했으면 다음 시작에서 알림이 뜨지 않아야 한다.
+
+    진입점 두 번: 실행 중 충돌 기록 파일에 글을 씀 → 정상
+    -> 둘 다 종료 코드 0, 둘째의 알림 0, 첫 기록은 crash 없는 app_….log
+    """
+    first = run_app(handled=True)
+    second = run_app()
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.split() == ["main", "1", "notice", "0", "all", "0"]
+    [record] = tmp_path.rglob("app_*.log")
+    assert record.read_text(encoding="ascii").startswith("handled exception")
+    assert list(tmp_path.rglob("app-crash_*")) == []
