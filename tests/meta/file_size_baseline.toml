@@ -15,7 +15,7 @@
 "app/views/section_dialog.py" = 1332
 "app/widgets/tip_bubble.py" = 851
 "app/widgets/card_list.py" = 1418
-"app/widgets/card.py" = 1663
+"app/widgets/card.py" = 1665
 "core/engine/base.py" = 2419
 "core/engine/transport.py" = 1009
 "core/media/mp4.py" = 1369
