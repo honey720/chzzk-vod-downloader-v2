@@ -183,15 +183,17 @@ def install_own_crash_record(log_dir: str, kind: str, path: str | None = None) -
         kind: 프로세스 종류. ``path``가 없을 때 이름을 만드는 데 쓴다
         path: 띄운 쪽이 예약한 파일. None이면 여기서 예약한다
     """
+    reserved = None
     try:
         reserved = CrashFile.reserve(log_dir, kind) if path is None else None
         crash_file = _open_shared(path if reserved is None else reserved.path)
-        if reserved is not None:
-            reserved.release()  # 이제 crash_file이 잠금을 쥔다
     except OSError:
         logger.warning("Could not open the crash record — crash stacks are not kept", exc_info=True)
     else:
         attach_crash_file(crash_file)
+    finally:
+        if reserved is not None:
+            reserved.release()  # 열었으면 이제 crash_file이 잠금을 쥔다
     install_exception_hooks()
 
 
@@ -231,6 +233,10 @@ def _settle_leftover(path: str) -> tuple[float, str] | None:
     Raises:
         OSError: 다른 실행이 쓰고 있거나, 읽거나 이름을 바꾸지 못했을 때
     """
+    if sys.platform == "win32":
+        # 도는 프로세스가 열어 두었으면 PermissionError다. 읽기 전에 본다 — 읽은 뒤에 그 프로세스가 기록이나
+        # 정상 종료 표식을 쓰고 끝나면 낡은 판정으로 정리하게 된다
+        os.rename(path, path)
     descriptor = os.open(path, os.O_RDWR)
     try:
         if sys.platform != "win32":
@@ -244,7 +250,7 @@ def _settle_leftover(path: str) -> tuple[float, str] | None:
     finally:
         os.close(descriptor)
     if sys.platform == "win32":
-        _settle(path, crashed=crashed)  # 도는 프로세스가 열어 두었으면 PermissionError다
+        _settle(path, crashed=crashed)  # Windows는 디스크립터를 닫아야 이름을 바꿀 수 있다
     return crash
 
 

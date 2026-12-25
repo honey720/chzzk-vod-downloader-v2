@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QTimer
 
+from app.system import crash_files
 from app.system.crash_diagnostics import install_exception_hooks
 from app.system.crash_files import settle_leftovers
 from core.utils.logging_setup import LOG_FORMAT, RedactingFormatter
@@ -330,6 +331,28 @@ def test_a_running_app_keeps_its_file_and_is_not_reported(tmp_path: Path, record
         assert before.stat().st_size == len(record)
 
     assert settle_leftovers(str(tmp_path), "app") == ([record.strip()] if record else [])
+
+
+def test_the_record_of_a_running_app_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """도는 다른 앱의 기록은 충돌인지 판정하지 않아야 한다 — 판정 뒤에 내용이 바뀔 수 있다.
+
+    기록이 적힌 앱이 도는 중 → 정리 → 그 앱이 끝난 뒤 정리 -> 판정한 파일 0개, 1개
+    """
+    judged: list[str] = []
+
+    def judge(path: str) -> bool:
+        judged.append(path)
+        return True
+
+    monkeypatch.setattr(crash_files, "record_ends_in_crash", judge)
+    with _running_app(tmp_path, "handled\n"):
+        settle_leftovers(str(tmp_path), "app")
+        assert judged == []
+
+    settle_leftovers(str(tmp_path), "app")
+    assert len(judged) == 1
 
 
 @pytest.fixture

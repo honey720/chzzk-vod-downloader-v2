@@ -188,6 +188,33 @@ def test_a_folder_that_cannot_be_written_does_not_stop_the_start(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_record_that_cannot_be_opened_releases_the_reserved_file(
+    tmp_path: Path, start: Callable[[], str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """예약한 파일을 쓰기로 다시 열지 못하면 예약할 때 연 디스크립터를 닫아야 한다.
+
+    예약은 되고 쓰기로 열기가 PermissionError -> None, 예약한 디스크립터로 fstat이 OSError
+    """
+    descriptors: list[int] = []
+    real_open = os.open
+
+    def recording(*args: Any) -> int:
+        descriptors.append(real_open(*args))
+        return descriptors[-1]
+
+    def refuse(*_args: Any, **_kwargs: Any) -> IO[Any]:
+        raise PermissionError("denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(crash_files.os, "open", recording)
+        patch.setattr(crash_files, "open", refuse, raising=False)
+        assert start() is None
+
+    [descriptor] = descriptors
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
 def test_only_the_newest_of_several_crashes_is_reported(
     tmp_path: Path, start: Callable[[], str | None], caplog: pytest.LogCaptureFixture
 ) -> None:
