@@ -415,15 +415,25 @@ class CurlMultiplexPool:
         response._detach()
 
     def _count_cut(self, response: MultiplexResponse) -> None:
-        """엔진이 멎음으로 취소한 스트림이 마지막이었으면 연결의 멎음으로 센다.
+        """엔진이 멎음으로 취소한 스트림을 뗄 때 연결의 멎음인지 보고 센다.
 
+        연결이 멎음 시간을 넘겼으면 다른 스트림이 남아 있어도 센다 — 이 뒤에 깨어나는 작업자가 멎음
+        수를 보고 HTTP/1.1로 넘길지 회선 끊김으로 끝낼지 정한다 (#904). 세면서 남은 스트림을 모두
+        떼므로 같은 멎음을 두 번 세지 않는다. 멎음 시간을 넘기지 않았으면 마지막 스트림일 때만 본다:
         그 스트림이 멎어 있는 동안 다른 스트림이 받았으면 아직 세지 않고 연결이 조용했던 시간만
         남긴다 — 다음 요청이 이어서 센다.
+
+        한계: 떼는 순간 멎음 시간에 조금 못 미쳤고 다른 스트림이 남았으면 세지 않는다. 깨어난 작업자가
+        판정하기 전에 멎음 시간을 넘기면 그 판정은 세기 전의 수를 본다.
         """
-        if self._live() or self._on_hold():
+        if self._on_hold():
             return
         quiet = time.monotonic() - self._heard
-        if quiet >= self.stall_seconds or self._heard == response._heard:
+        if quiet >= self.stall_seconds:
+            self._replace(quiet)
+        elif self._live():
+            return
+        elif self._heard == response._heard:
             self._replace(quiet)
         else:
             self._carried = quiet
@@ -512,6 +522,7 @@ class CurlMultiplexPool:
         self._multi.close()
         self._multi = self._new_multi()
         self._heard = time.monotonic()
+        self._carried = 0.0  # 새 연결은 자기가 조용했던 시간만 센다
         self._answered = False
 
     def _hear(self) -> float:
