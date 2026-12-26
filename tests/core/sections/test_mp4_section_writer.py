@@ -14,7 +14,7 @@ import pytest
 
 from core.media.mp4 import MP4_INVALID, MP4_UNSUPPORTED, Mp4Error, parse_moov, read_mp4_index
 from core.media.mp4_index import Mp4Index
-from core.sections.cut import CutPiece
+from core.sections.cut_model import CutPiece
 from core.sections.mp4_writer import (
     MDAT_HEADER_BYTES,
     SECTION_FILE_FTYP,

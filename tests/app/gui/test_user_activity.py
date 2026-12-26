@@ -26,7 +26,7 @@ import app.section_input.basis as section_basis
 import app.system.user_activity as activity
 import app.viewmodels.download_viewmodel as download_viewmodel
 import app.viewmodels.section_edit as sev
-import core.utils.interaction as interaction
+import core.utils.rest_break as rest_break
 from core.media.mp4 import pending_mp4_head
 from core.models.plan import TimeRange
 
@@ -58,9 +58,9 @@ class _Keys(QWidget):
 def rest_at_every_gap(monkeypatch) -> None:
     """조작 중이면 틈마다 쉬게 한다(쉼 사이 시간 판정 0) — 이 파일은 쉬는 자리를 잰다 (#408).
 
-    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_interaction.py``의 가짜 시계 테스트가 잰다.
+    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_rest_break.py``의 가짜 시계 테스트가 잰다.
     """
-    monkeypatch.setattr(interaction, "REST_AFTER_SECONDS", 0.0)
+    monkeypatch.setattr(rest_break, "REST_AFTER_SECONDS", 0.0)
 
 
 @pytest.fixture
@@ -440,19 +440,19 @@ def test_download_viewmodel_hands_the_question_to_the_service(qapp, monkeypatch)
 def rests(monkeypatch) -> list[int]:
     """쉰 횟수를 담는 리스트 — 쉬는 일을 자지 않고 세기만 하는 대역으로 바꾼다."""
     counted: list[int] = []
-    monkeypatch.setattr(interaction, "_rest", lambda: counted.append(1))
+    monkeypatch.setattr(rest_break, "_rest", lambda: counted.append(1))
     return counted
 
 
 def _gap(*_args) -> tuple[int, int]:
     """조회의 대역 — 조각 사이의 틈을 한 번 흉내 낸다."""
-    interaction.rest_if_user_interacting()
+    rest_break.rest_if_user_interacting()
     return 7, 3
 
 
 def _size_gap(*_args) -> int:
     """크기 세기의 대역 — 조각 사이의 틈을 한 번 흉내 내고 크기 7을 돌려준다."""
-    interaction.rest_if_user_interacting()
+    rest_break.rest_if_user_interacting()
     return 7
 
 
@@ -534,7 +534,7 @@ def test_section_jobs_leave_nothing_set_on_the_thread_after_they_run(
     _run_refit_job()
     assert len(rests) == 2
 
-    interaction.rest_if_user_interacting()
+    rest_break.rest_if_user_interacting()
 
     assert len(rests) == 2
 
@@ -579,9 +579,9 @@ def test_size_counted_while_resting_equals_the_size_counted_without_resting(
         monkeypatch.setattr(sev, "user_interacting", lambda answer=answer: answer)
         job, done = sev.SectionSizeJob(pending_mp4_head(raw), wanted, "요청"), []
         job.done.connect(lambda *args, done=done: done.append(args))
-        before = interaction.rest_totals()[0]
+        before = rest_break.rest_totals()[0]
         job.run()
-        rested.append(interaction.rest_totals()[0] - before)
+        rested.append(rest_break.rest_totals()[0] - before)
         ((_token, counted, size),) = done
         results.append((counted, size))
 

@@ -78,13 +78,13 @@ from core.engine.integrity import declared_content_length
 from core.engine.part_ranges import decide_part_size, split_ranges, split_span
 from core.models.content import Content, ContentType
 from core.models.engine_wire import FileRef
-from core.sections.cut import CutFrames, CutPiece, CutPlan, CutResult, CutSection
+from core.sections.cut_model import CutFrames, CutPiece, CutPlan, CutResult, CutSection
 from core.models.download_state import DownloadState
 from core.models.events import ProgressEvent
 from core.media.mp4_index import Mp4Head, Mp4Index
 from core.models.plan import DownloadPlan
 from core.models.section_resume import SectionResume
-from core.sections.hybrid import (
+from core.sections.hybrid_cut import (
     CUT_FAILED,
     CutCancelled,
     CutError,

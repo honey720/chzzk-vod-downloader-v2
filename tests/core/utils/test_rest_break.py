@@ -1,6 +1,6 @@
 """사용자가 조작하는 동안에만 색인 해석과 색인 없는 읽기가 조각 사이에서 쉬는지 잰다 (#309).
 
-쉬는 일(``core.utils.interaction._rest``)은 횟수만 세는 대역으로 바꾼다 — 실제로 자지 않는다.
+쉬는 일(``core.utils.rest_break._rest``)은 횟수만 세는 대역으로 바꾼다 — 실제로 자지 않는다.
 """
 
 import array
@@ -15,7 +15,7 @@ import pytest
 
 import core.media.mp4 as mp4_module
 import core.media.sample_column as column_module
-import core.utils.interaction as interaction
+import core.utils.rest_break as rest_break
 from core.media.mp4 import index_mp4, parse_moov, read_mp4_raw, summarize_moov
 from core.media.mp4_index import Mp4Raw
 from core.models.plan import TimeRange
@@ -27,7 +27,7 @@ from core.media.sample_column import (
     in_chunks,
     reading_tables,
 )
-from core.utils.interaction import (
+from core.utils.rest_break import (
     REST_SECONDS,
     rest_if_user_interacting,
     rest_totals,
@@ -54,16 +54,16 @@ def _raw() -> Mp4Raw:
 def rest_at_every_gap(monkeypatch) -> None:
     """조작 중이면 틈마다 쉬게 한다(쉼 사이 시간 판정 0) — 이 파일은 쉬는 자리를 잰다 (#408).
 
-    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_interaction.py``의 가짜 시계 테스트가 잰다.
+    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_rest_break.py``의 가짜 시계 테스트가 잰다.
     """
-    monkeypatch.setattr(interaction, "REST_AFTER_SECONDS", 0.0)
+    monkeypatch.setattr(rest_break, "REST_AFTER_SECONDS", 0.0)
 
 
 @pytest.fixture
 def rests(monkeypatch) -> list[int]:
     """쉰 횟수를 담는 리스트 — 쉬는 일을 자지 않고 세기만 하는 대역으로 바꾼다."""
     counted: list[int] = []
-    monkeypatch.setattr(interaction, "_rest", lambda: counted.append(1))
+    monkeypatch.setattr(rest_break, "_rest", lambda: counted.append(1))
     return counted
 
 
@@ -162,7 +162,7 @@ def test_rest_sleeps_for_the_rest_time(monkeypatch) -> None:
     -> 적힌 값 == [0.001]
     """
     slept: list[float] = []
-    monkeypatch.setattr(interaction.time, "sleep", slept.append)
+    monkeypatch.setattr(rest_break.time, "sleep", slept.append)
 
     with resting_while(lambda: True):
         rest_if_user_interacting()
@@ -329,7 +329,7 @@ def test_sample_positions_rest_at_least_once_per_index_chunk_of_samples(monkeypa
             placed[-1].append(len(frame.f_locals["offsets"]))
 
     monkeypatch.setattr(mp4_module, "_sample_offsets", recording)
-    monkeypatch.setattr(interaction, "_rest", rest)
+    monkeypatch.setattr(rest_break, "_rest", rest)
 
     with resting_while(lambda: True):
         parse_moov(raw.moov)
@@ -368,7 +368,7 @@ def test_stsc_read_rests_at_least_once_per_index_chunk_of_entries(monkeypatch) -
             read[-1].append(len(frame.f_locals["rows"]))
 
     monkeypatch.setattr(mp4_module, "_u32_table", recording)
-    monkeypatch.setattr(interaction, "_rest", rest)
+    monkeypatch.setattr(rest_break, "_rest", rest)
 
     with resting_while(lambda: True):
         parse_moov(raw.moov)
@@ -405,7 +405,7 @@ def test_ctts_read_rests_at_least_once_per_index_chunk_of_entries(monkeypatch) -
             read[-1].append(len(frame.f_locals["counts"]))
 
     monkeypatch.setattr(mp4_module, "_composition_offsets", recording)
-    monkeypatch.setattr(interaction, "_rest", rest)
+    monkeypatch.setattr(rest_break, "_rest", rest)
 
     with resting_while(lambda: True):
         parse_moov(raw.moov)
@@ -435,7 +435,7 @@ def test_one_chunk_larger_than_a_piece_rests_inside_the_chunk(monkeypatch) -> No
         if frame is not None and "offsets" in frame.f_locals:
             placed.append(len(frame.f_locals["offsets"]))
 
-    monkeypatch.setattr(interaction, "_rest", rest)
+    monkeypatch.setattr(rest_break, "_rest", rest)
 
     with resting_while(lambda: True):
         index = parse_moov(raw.moov)
@@ -469,7 +469,7 @@ def test_chunks_after_a_large_chunk_count_the_samples_after_its_last_rest(monkey
         if frame is not None and "offsets" in frame.f_locals:
             placed.append(len(frame.f_locals["offsets"]))
 
-    monkeypatch.setattr(interaction, "_rest", rest)
+    monkeypatch.setattr(rest_break, "_rest", rest)
 
     with resting_while(lambda: True):
         index = parse_moov(raw.moov)
@@ -731,7 +731,7 @@ def test_rest_totals_count_the_rests_and_the_time_they_took(monkeypatch) -> None
     쉴 때마다 시계가 0.25초 가는 대역. resting_while(늘 참) 안에서 3번 쉼
     -> 앞뒤의 차 == (3, 0.75). 조작 중이 아니라고 답한 틈 2번은 세지 않는다
     """
-    monkeypatch.setattr(interaction, "time", _Ticking(0.25))
+    monkeypatch.setattr(rest_break, "time", _Ticking(0.25))
     before = rest_totals()
 
     with resting_while(lambda: True):
@@ -771,7 +771,7 @@ def test_rest_totals_belong_to_the_thread_that_rested(rests) -> None:
 
 REST_AFTER = 0.008  # 제품 값(REST_AFTER_SECONDS)을 따로 적는다 — 테스트가 그 값을 다시 세운다
 # 모듈을 읽을 때의 제품 값 — 이 파일의 자동 픽스처(rest_at_every_gap)가 0으로 바꾸기 전이다
-PRODUCT_REST_AFTER = interaction.REST_AFTER_SECONDS
+PRODUCT_REST_AFTER = rest_break.REST_AFTER_SECONDS
 
 
 class _WorkClock:
@@ -810,9 +810,9 @@ def work_clock(monkeypatch) -> Callable[[float], _WorkClock]:
 
     def make(work: float) -> _WorkClock:
         clock = _WorkClock(work)
-        monkeypatch.setattr(interaction, "REST_AFTER_SECONDS", REST_AFTER)
-        monkeypatch.setattr(interaction, "_clock", clock)
-        monkeypatch.setattr(interaction, "_rest", clock.rest)
+        monkeypatch.setattr(rest_break, "REST_AFTER_SECONDS", REST_AFTER)
+        monkeypatch.setattr(rest_break, "_clock", clock)
+        monkeypatch.setattr(rest_break, "_rest", clock.rest)
         return clock
 
     return make

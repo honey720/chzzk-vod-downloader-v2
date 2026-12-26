@@ -9,7 +9,7 @@ from fractions import Fraction
 
 from core.media.mp4 import read_mp4_index
 from core.utils.ffmpeg import remux_stream, run_ffmpeg
-from core.sections.hybrid import cut_frames_from_mp4
+from core.sections.hybrid_cut import cut_frames_from_mp4
 from tests.ffmpeg.reference_cut import hybrid_cut
 
 

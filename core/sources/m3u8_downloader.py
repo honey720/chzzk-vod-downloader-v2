@@ -61,7 +61,7 @@ from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.models.content import Content, ContentType
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_model import CutFrames, CutResult
 from core.models.download_state import DownloadState
 from core.models.events import ProgressEvent
 from core.media.fmp4_index import Fmp4Head
@@ -69,7 +69,7 @@ from core.models.plan import DownloadPlan
 from core.models.section_resume import SectionResume
 from core.sections.fmp4_cut import cut_fmp4_section
 from core.sections.fmp4_sections import Fmp4Section, plan_fmp4_sections
-from core.sections.hybrid import CutCancelled, CutError
+from core.sections.hybrid_cut import CutCancelled, CutError
 from core.utils.paths import choose_temp_dir, release_output_paths
 
 

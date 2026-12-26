@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from itertools import islice
 
-from core.utils.interaction import rest_if_user_interacting
+from core.utils.rest_break import rest_if_user_interacting
 from core.utils.stop import check_stop
 from typing import Never
 
@@ -37,7 +37,7 @@ from typing import Never
 # (``core.utils.stop``). 그만둘지 묻는 값을 걸어 두지 않은 스레드에서는 아무 일도 없다
 CHUNK_ITEMS = 1 << 15
 # 색인을 만드는 동안에는 더 잘게 자른다 (#309). 사용자가 조작하는 동안 조각 사이에서 쉬는데
-# (``core.utils.interaction``), 조각이 길면 쉬는 틈이 드물어 화면 일이 그 사이에 걸린다 — 잰 값:
+# (``core.utils.rest_break``), 조각이 길면 쉬는 틈이 드물어 화면 일이 그 사이에 걸린다 — 잰 값:
 # 2**15개 · 1ms 쉼이면 화면 일의 95백분위가 약 32ms, 2**13개면 약 14ms다(쉴 때 약 7ms).
 # 쉬지 않을 때의 해석 시간은 두 크기에서 같다
 INDEX_CHUNK_ITEMS = 1 << 13

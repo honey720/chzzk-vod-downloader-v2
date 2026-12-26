@@ -1,7 +1,7 @@
 """컨텐츠 ↔ 메시지 꼴(ContentSpec) 변환 테스트 (#812)."""
 
 from core.models.content import Content, ContentType, StreamKey
-from core.models.content_spec import content_of, spec_of, stream_key, stream_spec
+from core.models.content_convert import content_of, spec_of, stream_key, stream_spec
 from core.models.engine_wire import ContentSpec, decode, encode, SubmitCommand
 from core.models.plan import TimeRange
 

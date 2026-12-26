@@ -31,9 +31,9 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import accumulate
 
 from core.media.mp4 import Mp4Error, read_mp4_index
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_model import CutFrames, CutResult
 from core.media.ts_index import TsStreams
-from core.sections import hybrid as hc
+from core.sections import hybrid_cut as hc
 from core.utils.ffmpeg import (
     FFmpegCancelledError,
     FFmpegError,
@@ -42,7 +42,7 @@ from core.utils.ffmpeg import (
     remux_stream,
 )
 from core.sections.fmp4_cut import SegmentSource, cut_from_segments
-from core.sections.hybrid import (
+from core.sections.hybrid_cut import (
     CUT_FAILED,
     CUT_TIMEOUT,
     CutCancelled,
@@ -174,7 +174,7 @@ def _remux(
     """세그먼트를 순서대로 ffmpeg에 흘려 mp4로 다시 싸고, 그 파일의 프레임 정보를 읽는다.
 
     세그먼트 · 다시 싼 파일을 읽다 난 ``OSError``는 그 구간만의 실패로 바꾼다 — 글에는 파일
-    이름만, 오류 종류 · 경로는 경고 로그에 남긴다(``hybrid.io_failure``, #604 · #640).
+    이름만, 오류 종류 · 경로는 경고 로그에 남긴다(``hybrid_cut.io_failure``, #604 · #640).
 
     Raises:
         CutError: 다시 싸지 못했거나 다시 싼 파일의 색인을 읽지 못한 경우(``CUT_FAILED``)

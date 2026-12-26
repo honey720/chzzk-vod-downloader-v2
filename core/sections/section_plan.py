@@ -42,9 +42,9 @@ from itertools import accumulate
 from typing import Literal, Protocol
 
 from core.media.hls import HlsPlaylist
-from core.sections.cut import CutFrames
+from core.sections.cut_model import CutFrames
 from core.models.plan import TimeRange
-from core.sections.hybrid import SOURCE_LEAD_SECONDS
+from core.sections.hybrid_cut import SOURCE_LEAD_SECONDS
 from core.sections.selections import (
     SELECTION_CROSSES_BREAK,
     SELECTION_NOT_LOCATED,

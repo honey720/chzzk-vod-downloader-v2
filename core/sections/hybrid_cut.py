@@ -53,7 +53,7 @@ from contextvars import ContextVar
 from itertools import compress, repeat
 from operator import add, le
 
-from core.sections.cut import (
+from core.sections.cut_model import (
     CutFrames,
     CutPiece,
     CutPlan,
@@ -367,7 +367,7 @@ def encode_boundary_pieces(
         plan: 구간의 조각. 다시 인코딩하는 조각(mid가 아닌 것)만 만든다
         work_dir: 조각 파일을 둘 폴더. 없으면 만든다. 지우는 것은 부르는 쪽이 한다
         inspect: True면 조각마다 파라미터·패킷 수를 읽어 결과에 싣는다 —
-            ``core.sections.check.check_cut``이 쓴다. 조각을 한 번씩 더 읽으므로 느리다
+            ``core.sections.cut_check.check_cut``이 쓴다. 조각을 한 번씩 더 읽으므로 느리다
         on_stage: 단계 하나가 끝날 때마다(실패로 끝나도) ``(단계 이름, 걸린 초)``로 부른다.
             단계는 ``probe``(입력의 SPS 읽기)와 조각마다의 ``<번호>_<종류>``다. 걸린 시간에는
             명령을 만드는 계산도 든다

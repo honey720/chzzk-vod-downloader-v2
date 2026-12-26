@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from core.models.content_spec import spec_of
+from core.models.content_convert import spec_of
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.models.download_task import InvalidStateTransitionError

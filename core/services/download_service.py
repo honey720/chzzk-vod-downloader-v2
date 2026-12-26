@@ -40,7 +40,7 @@ from core.sources.file_downloader import FileDownloader
 from core.sources.hls_aes_downloader import HlsAesDownloader
 from core.sources.m3u8_downloader import M3U8Downloader
 from core.models.content import Content
-from core.models.content_spec import stream_spec
+from core.models.content_convert import stream_spec
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.models.download_task import InvalidStateTransitionError
@@ -55,7 +55,7 @@ from core.models.events import (
     ProgressEvent,
 )
 from core.services.failure_keys import failure_message_key
-from core.utils.interaction import resting_while
+from core.utils.rest_break import resting_while
 from core.utils.stop import stoppable
 
 logger = logging.getLogger(__name__)
@@ -265,7 +265,7 @@ class DownloadService:
             base_url_resolver: m3u8 플레이리스트 URL 해석 콜러블 (m3u8 다운로드 시 필수)
             key_resolver: 세그먼트 복호화 키 취득 콜러블 (암호화 VOD 다운로드 시 필수, #57)
             user_interacting: 지금 사용자가 화면을 조작 중인지 답하는 콜러블 (#309). 참인 동안
-                색인 해석이 조각 사이에서 잠깐 쉰다(``core.utils.interaction``). 워커 스레드에서
+                색인 해석이 조각 사이에서 잠깐 쉰다(``core.utils.rest_break``). 워커 스레드에서
                 불린다. 주지 않으면 쉬지 않는다(헤드리스)
             index_watcher: 엔진이 넘겨받은 moov 파일에서 만든 색인(``Mp4Head``)을 넘겨받는 콜러블
                 (#818). 앱은 색인이 메모리에서 사라진 뒤 메모리를 적는 데 쓴다 — 엔진이 만든 색인은

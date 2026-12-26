@@ -17,7 +17,7 @@ import pytest
 from core.media.mp4 import index_mp4, parse_moov, read_mp4_raw
 from core.media.mp4_index import Mp4Index
 from core.models.plan import TimeRange
-from core.sections.hybrid import SOURCE_LEAD_SECONDS
+from core.sections.hybrid_cut import SOURCE_LEAD_SECONDS
 from core.sections.mp4_ranges import (
     estimated_section_file_size,
     sections_download_size,

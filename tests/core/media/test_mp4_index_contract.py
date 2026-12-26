@@ -17,9 +17,9 @@ import pytest
 
 from core.media.mp4 import read_mp4_head
 from core.media.mp4_index import Mp4Head
-from core.sections.cut import CutPiece, CutPlan
+from core.sections.cut_model import CutPiece, CutPlan
 from core.models.plan import TimeRange
-from core.sections.hybrid import cut_frames_from_mp4, plan_cut
+from core.sections.hybrid_cut import cut_frames_from_mp4, plan_cut
 from core.sections.mp4_partial import build_head, plan_partial
 from core.sections.mp4_ranges import sections_download_size, selection_byte_ranges
 from tests.support.mp4_builder import TrackSpec, build_mp4

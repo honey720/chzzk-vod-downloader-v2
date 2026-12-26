@@ -45,10 +45,10 @@ from fractions import Fraction
 from core.media.fmp4 import _seconds, build_fmp4_index, fmp4_origin
 from core.media.hls import HlsPlaylist
 from core.media.mp4 import MP4_INVALID, Mp4Error
-from core.sections.cut import CutFrames
+from core.sections.cut_model import CutFrames
 from core.media.fmp4_index import Fmp4Init, Fmp4Segment
 from core.models.plan import TimeRange
-from core.sections.hybrid import cut_frames_from_fmp4
+from core.sections.hybrid_cut import cut_frames_from_fmp4
 from core.sections.section_plan import (
     FPS_DECLARED,
     FPS_MEASURED,

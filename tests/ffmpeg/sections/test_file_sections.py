@@ -37,8 +37,8 @@ import core.media.mp4 as mp4_module
 import core.engine.base as base_module
 import core.sources.file_downloader as fd_module
 import core.media.sample_column as column_module
-import core.sections.hybrid as cut_module
-import core.utils.interaction as interaction
+import core.sections.hybrid_cut as cut_module
+import core.utils.rest_break as rest_break
 import core.sections.mp4_partial as partial_module
 from core.media.mp4 import (
     MP4_UNSUPPORTED,
@@ -64,8 +64,8 @@ from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
 from core.models.plan import TimeRange
 from core.services.download_service import DownloadService
-from core.sections.check import check_cut
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_check import check_cut
+from core.sections.cut_model import CutFrames, CutResult
 from core.utils.ffmpeg import get_ffmpeg_exe
 from core.sections.mp4_ranges import (
     frames_byte_range,
@@ -73,8 +73,8 @@ from core.sections.mp4_ranges import (
     sections_download_size,
 )
 from core.sections.mp4_writer import section_pieces
-from core.utils.interaction import resting_while
-from core.sections.hybrid import CUT_FAILED, CutError, cut_frames_from_mp4
+from core.utils.rest_break import resting_while
+from core.sections.hybrid_cut import CUT_FAILED, CutError, cut_frames_from_mp4
 from core.utils.paths import (
     build_section_output_paths,
     hold_output_paths,
@@ -154,9 +154,9 @@ def _index(path: str) -> Mp4Index:
 def rest_at_every_gap(monkeypatch) -> None:
     """조작 중이면 틈마다 쉬게 한다(쉼 사이 시간 판정 0) — 이 파일은 쉬는 자리를 잰다 (#408).
 
-    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_interaction.py``의 가짜 시계 테스트가 잰다.
+    쉼을 일한 시간으로 묶는 동작은 ``tests/core/utils/test_rest_break.py``의 가짜 시계 테스트가 잰다.
     """
-    monkeypatch.setattr(interaction, "REST_AFTER_SECONDS", 0.0)
+    monkeypatch.setattr(rest_break, "REST_AFTER_SECONDS", 0.0)
 
 
 @pytest.fixture(scope="module")
@@ -1828,7 +1828,7 @@ def test_prepare_log_adds_the_rests_taken_while_the_user_was_interacting(
        대역이 센 쉰 횟수 > 0, S == N × 0.25
     """
     clock = _RestClock()
-    monkeypatch.setattr(interaction, "time", clock)
+    monkeypatch.setattr(rest_break, "time", clock)
     run = _Run(server, "plain", tmp_path, [TimeRange(_seconds(35), _seconds(80))])
     slept = _slept_when_prepared(run, clock)
 
@@ -1849,13 +1849,13 @@ def test_prepare_log_counts_only_the_rests_of_this_prepare(server, tmp_path, mon
     -> 덧붙인 말의 횟수 == 준비 로그를 남기는 순간까지 대역이 센 횟수에서 앞의 5번을 뺀 값
     """
     clock = _RestClock()
-    monkeypatch.setattr(interaction, "time", clock)
+    monkeypatch.setattr(rest_break, "time", clock)
     run = _Run(server, "plain", tmp_path, [TimeRange(_seconds(35), _seconds(80))])
     slept = _slept_when_prepared(run, clock)
 
     with resting_while(lambda: True):
         for _ in range(5):
-            interaction.rest_if_user_interacting()
+            rest_break.rest_if_user_interacting()
         run.start()
 
     ((_elapsed, note),) = _logged(run, "log_prepare_complete")
@@ -1873,7 +1873,7 @@ def test_prepare_log_says_nothing_of_rests_when_the_user_was_not_interacting(
     -> 덧붙인 말 == "moov fetched", 대역이 센 쉰 횟수 == 0
     """
     clock = _RestClock()
-    monkeypatch.setattr(interaction, "time", clock)
+    monkeypatch.setattr(rest_break, "time", clock)
     run = _Run(server, "plain", tmp_path, [TimeRange(_seconds(35), _seconds(80))])
 
     with resting_while(lambda: False):

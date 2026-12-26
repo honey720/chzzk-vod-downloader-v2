@@ -92,7 +92,7 @@ from core.models.events import (
 from core.models.plan import DownloadPlan
 from core.utils.ffmpeg import FFmpegCancelledError, FFmpegError, read_in_chunks, remux_stream
 from core.utils.filesystem import FAT_MAX_FILE_BYTES, filesystem_name, is_fat
-from core.utils.interaction import rest_totals
+from core.utils.rest_break import rest_totals
 from core.engine.retry import LINK_ERRORS, retry_delay
 from core.utils.stop import StopRequested
 
@@ -400,7 +400,7 @@ class PostprocessError(Exception):
 def _with_rests(note: str, before: tuple[int, float], after: tuple[int, float]) -> str:
     """준비 줄에 덧붙일 말 뒤에, 준비하는 동안 조작 때문에 쉰 횟수 · 시간을 잇는다 (#309).
 
-    사용자가 조작하는 동안 색인 해석은 조각 사이에서 쉰다(``core.utils.interaction``) — 준비가
+    사용자가 조작하는 동안 색인 해석은 조각 사이에서 쉰다(``core.utils.rest_break``) — 준비가
     길었을 때 그 쉼 때문인지를 로그로 가른다. 쉰 적이 없으면 note 그대로다.
 
     Args:

@@ -60,12 +60,12 @@ from core.models.content import StreamKey
 from core.models.download_data import DownloadData
 from core.models.engine_wire import PlaylistFingerprint
 from core.models.plan import TimeRange
-from core.sections.check import check_cut
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_check import check_cut
+from core.sections.cut_model import CutFrames, CutResult
 import core.sections.fmp4_cut as fmp4_cut_module
 import core.sections.ts_cut as ts_cut_module
 from core.utils.ffmpeg import RemuxError, get_ffmpeg_exe
-from core.sections.hybrid import CUT_FAILED, CutError
+from core.sections.hybrid_cut import CUT_FAILED, CutError
 from core.utils.paths import build_section_output_paths
 from core.sections.ts_sections import choose_ts_frame_rate, plan_ts_sections
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure

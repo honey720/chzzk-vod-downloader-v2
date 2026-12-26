@@ -28,7 +28,7 @@ from core.engine.base import PostprocessError
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 from core.models.section_resume import SectionResume
-from core.sections.hybrid import CUT_FAILED, CutError
+from core.sections.hybrid_cut import CUT_FAILED, CutError
 from core.utils.paths import release_output_paths
 from tests.mocks.engine_side import engine_side
 from tests.app.gui.section_input import enter_time

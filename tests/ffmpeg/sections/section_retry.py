@@ -11,10 +11,10 @@ import os
 from collections.abc import Callable, Collection
 from typing import Any
 
-from core.models.content_spec import stream_spec
+from core.models.content_convert import stream_spec
 from core.models.engine_wire import ResumeRecord
 from core.models.section_resume import SectionResume
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_model import CutFrames, CutResult
 from core.utils.paths import release_output_paths, reserve_section_output_paths
 from tests.ffmpeg.sections.midway_cut_failure import MidwayCutFailure
 

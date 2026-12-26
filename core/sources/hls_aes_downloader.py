@@ -77,13 +77,13 @@ from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
 from core.engine.decrypt import DecryptionError, decrypt_segment, looks_like_ts
 from core.models.content import Content, ContentType
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_model import CutFrames, CutResult
 from core.models.download_state import DownloadState
 from core.models.events import ProgressEvent
 from core.models.plan import DownloadPlan
 from core.models.section_resume import SectionResume
 from core.media.ts_index import TsHead, TsStreams
-from core.sections.hybrid import CutCancelled, CutError, io_failure
+from core.sections.hybrid_cut import CutCancelled, CutError, io_failure
 from core.utils.paths import choose_temp_dir, release_output_paths
 from core.sections.section_plan import PlannedSection
 from core.sections.ts_cut import cut_ts_section

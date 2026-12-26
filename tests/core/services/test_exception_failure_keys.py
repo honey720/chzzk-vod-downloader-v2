@@ -17,7 +17,7 @@ from core.engine.base import (
 )
 from core.engine.decrypt import DecryptionError
 from core.engine.integrity import TruncatedSegmentError
-from core.sections.hybrid import CUT_FAILED, CUT_TIMEOUT, CutError
+from core.sections.hybrid_cut import CUT_FAILED, CUT_TIMEOUT, CutError
 from core.utils.ffmpeg import FFmpegNotFoundError, FFmpegTimeoutError, RemuxError
 
 

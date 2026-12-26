@@ -34,8 +34,8 @@ from core.models.content import VideoInfo
 from core.models.download_data import DownloadData
 from core.models.plan import TimeRange
 from core.media.ts_index import TsHead
-from core.sections.check import check_cut
-from core.sections.hybrid import CUT_FAILED, CutError
+from core.sections.cut_check import check_cut
+from core.sections.hybrid_cut import CUT_FAILED, CutError
 from core.utils.paths import build_section_output_paths, release_output_paths, temp_dir_for
 from tests.app.scripts.encrypted_hls import FPS, KEY_EVERY, LEAD, SEGMENT_FRAMES, make_encrypted_hls
 from tests.support.range_host import RangeHost

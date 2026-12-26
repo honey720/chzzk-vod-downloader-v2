@@ -23,7 +23,7 @@ from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.name_template import fill_file_name
 from app.widgets.card_list import ContentListView
-from core.models.content_spec import stream_spec
+from core.models.content_convert import stream_spec
 from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters

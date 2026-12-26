@@ -41,9 +41,9 @@ from itertools import accumulate
 
 from core.media.fmp4 import build_fmp4_index, fmp4_origin
 from core.sections.hls_fmp4 import read_segment_file
-from core.sections.cut import CutFrames, CutPiece, CutPlan, CutResult, PieceInfo
+from core.sections.cut_model import CutFrames, CutPiece, CutPlan, CutResult, PieceInfo
 from core.media.fmp4_index import Fmp4Head, Fmp4Segment
-from core.sections import hybrid as hc
+from core.sections import hybrid_cut as hc
 from core.utils.ffmpeg import (
     FFmpegCancelledError,
     FFmpegError,
@@ -55,7 +55,7 @@ from core.utils.ffmpeg import (
     remux_through,
 )
 from core.sections.fmp4_sections import Fmp4Section
-from core.sections.hybrid import (
+from core.sections.hybrid_cut import (
     CUT_FAILED,
     CUT_TIMEOUT,
     CUT_UNSUPPORTED,
@@ -131,7 +131,7 @@ def cut_fmp4_section(
             번호)로 부른다 — 부르는 쪽이 더 쓰이지 않는 세그먼트를 지운다. 오디오 통과와 경계
             조각으로만 읽힌 세그먼트에는 부르지 않는다
         inspect · on_progress · should_stop · should_pause:
-            ``core.sections.hybrid.encode_boundary_pieces``와 같다. on_progress의 1은 구간
+            ``core.sections.hybrid_cut.encode_boundary_pieces``와 같다. on_progress의 1은 구간
             파일을 다 쓴 뒤에만 나온다
         on_stage: 단계는 ``read``(프레임 읽기) · ``audio``(오디오 통과) · 조각마다의
             ``<번호>_<종류>`` · ``join``(구간 파일 쓰기)이다

@@ -49,7 +49,7 @@ from core.media.mp4 import (
 from core.media.mp4_index import Mp4Index, Mp4Raw, parse_gate
 from core.models.plan import TimeRange
 from core.media.sample_column import CHUNK_ITEMS, between_chunks, in_chunks, reading_tables
-from core.sections.hybrid import SOURCE_LEAD_SECONDS
+from core.sections.hybrid_cut import SOURCE_LEAD_SECONDS
 from core.sections.mp4_partial import _BOX_HEADER_BYTES, merge_ranges
 from core.sections.mp4_ranges import (
     _AUDIO_SEEK_SLACK,

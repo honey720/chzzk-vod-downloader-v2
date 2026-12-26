@@ -32,15 +32,15 @@ from core.media.ts_index import TsStreams
 from core.sections.hls_ts import fetch_ts_head, segment_streams, ts_segment_file_name
 from core.engine.decrypt import sequence_iv
 from core.models.plan import TimeRange
-from core.sections.check import check_cut
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_check import check_cut
+from core.sections.cut_model import CutFrames, CutResult
 from core.utils.ffmpeg import (
     FFmpegCancelledError,
     FFmpegTimeoutError,
     get_ffmpeg_exe,
     run_ffmpeg,
 )
-from core.sections.hybrid import (
+from core.sections.hybrid_cut import (
     CUT_FAILED,
     CUT_TIMEOUT,
     CUT_UNSUPPORTED,

@@ -47,7 +47,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from core.models.content import Content
-from core.models.content_spec import spec_of, stream_spec
+from core.models.content_convert import spec_of, stream_spec
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.models.download_task import DownloadTaskModel
