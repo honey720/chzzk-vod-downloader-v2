@@ -34,7 +34,7 @@ from app.system.crash_diagnostics import (
     crash_if_requested,
     mark_clean_exit,
 )
-from app.system.crash_files import install_own_crash_record, settle_leftovers
+from app.system.crash_files import install_own_crash_record, remove_if_empty, settle_leftovers
 from app.system.platform_adapter import (
     begin_background_work,
     enable_responsive_timing,
@@ -124,18 +124,11 @@ def _finish(host: EngineHost, timeout: float) -> None:
 def settle_engine_leftovers(log_dir: str) -> None:
     """앞 실행의 엔진이 남긴 충돌 기록 파일을 정리한다. 앱 시작 때 앱 로그 설정 뒤에 부른다 (#885).
 
-    앞 버전의 ``engine-crash.log``는 비었으면 지운다 — 충돌하지 않았는데 crash라는 이름이 남지 않게 한다.
-    내용이 있으면 옮기지도 지우지도 않는다. 언제의 기록인지 파일만으로는 알 수 없다. 알림도 띄우지 않는다.
+    앞 버전의 ``engine-crash.log``는 비었으면 지우고, 내용이 있으면 옮기지도 지우지도 않는다.
+    언제의 기록인지 파일만으로는 알 수 없다. 알림도 띄우지 않는다.
     """
     settle_leftovers(log_dir, ENGINE_KIND)
-    old = os.path.join(log_dir, _OLD_CRASH_NAME)
-    try:
-        if os.path.getsize(old) == 0:
-            os.remove(old)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        logger.warning("Could not remove the empty %s", _OLD_CRASH_NAME, exc_info=True)
+    remove_if_empty(os.path.join(log_dir, _OLD_CRASH_NAME))
 
 
 def _value_of(argv: Sequence[str], flag: str) -> str | None:

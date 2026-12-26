@@ -11,17 +11,15 @@ import sys
 import textwrap
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Any
 
 import pytest
 from PySide6.QtCore import QTimer
 
-from app.system.crash_diagnostics import (
-    CRASH_FILE_NAME,
-    carry_over_previous_crash,
-    install_exception_hooks,
-)
+from app.system import crash_files
+from app.system.crash_diagnostics import install_exception_hooks
+from app.system.crash_files import settle_leftovers
 from core.utils.logging_setup import LOG_FORMAT, RedactingFormatter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -43,7 +41,7 @@ _CRASH = textwrap.dedent(
     """
     import faulthandler
     import threading
-    from app.system.crash_diagnostics import install_crash_diagnostics
+    from app.system.crash_files import install_crash_diagnostics
 
     install_crash_diagnostics({log_dir!r})
     parked = threading.Event()
@@ -59,7 +57,7 @@ _CRASH = textwrap.dedent(
 _NEXT_START = textwrap.dedent(
     """
     from core.utils.logging_setup import setup_logging
-    from app.system.crash_diagnostics import install_crash_diagnostics
+    from app.system.crash_files import install_crash_diagnostics
 
     setup_logging({log_dir!r})
     install_crash_diagnostics({log_dir!r})
@@ -71,7 +69,7 @@ _UNHANDLED = textwrap.dedent(
     """
     import os
     from core.utils.logging_setup import setup_logging
-    from app.system.crash_diagnostics import install_crash_diagnostics
+    from app.system.crash_files import install_crash_diagnostics
 
     setup_logging({log_dir!r})
     install_crash_diagnostics({log_dir!r})
@@ -120,7 +118,8 @@ def _run(
 _DEBUG_CRASH = textwrap.dedent(
     """
     import os
-    from app.system.crash_diagnostics import crash_if_requested, install_crash_diagnostics
+    from app.system.crash_diagnostics import crash_if_requested
+    from app.system.crash_files import install_crash_diagnostics
 
     install_crash_diagnostics({log_dir!r})
     crash_if_requested()
@@ -134,6 +133,46 @@ def _read(path) -> str:
         return f.read()
 
 
+def _only(folder: Path, pattern: str) -> Path:
+    """폴더에서 이름이 맞는 파일 하나 — 하나가 아니면 테스트가 실패한다."""
+    [path] = folder.glob(pattern)
+    return path
+
+
+# 진단을 켜고 "ready"를 찍은 뒤, 표준 입력이 닫힐 때까지 도는 앱 자리의 프로세스
+_RUNNING = textwrap.dedent(
+    """
+    import os
+    import sys
+    sys.path.insert(0, sys.argv[1])
+    from app.system import crash_diagnostics
+    from app.system.crash_files import install_crash_diagnostics
+
+    install_crash_diagnostics(sys.argv[2])
+    # faulthandler와 같은 길로 쓴다 — Windows는 처리된 예외에도 스택을 남긴다
+    os.write(crash_diagnostics._crash_file.fileno(), sys.argv[3].encode("ascii"))
+    print("ready", flush=True)
+    sys.stdin.read()
+    """
+)
+
+
+@contextmanager
+def _running_app(log_dir: Path, record: str) -> Iterator[subprocess.Popen[bytes]]:
+    """도는 다른 앱 — 충돌 기록 파일에 ``record``를 적은 채 기다린다. 나올 때 강제로 끝낸다."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", _RUNNING, ROOT, str(log_dir), record],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert process.stdout.readline().strip() == b"ready"
+        yield process
+    finally:
+        process.kill()
+        process.communicate(timeout=30)  # 출력 파이프가 닫힐 때까지 — 실제 프로세스가 끝났다
+
+
 @pytest.fixture
 def crashed(tmp_path) -> Path:
     """별도 프로세스에서 충돌 진단을 켠 뒤 일부러 충돌시킨다 — 그 로그 폴더."""
@@ -143,14 +182,14 @@ def crashed(tmp_path) -> Path:
 
 
 def test_native_crash_leaves_every_threads_stack_in_the_crash_file(crashed) -> None:
-    """충돌 진단을 켠 프로세스가 네이티브 충돌로 끝나면 crash.log에 모든 스레드의 스택이 남아야 한다.
+    """충돌 진단을 켠 프로세스가 네이티브 충돌로 끝나면 그 실행의 .tmp에 모든 스레드의 스택이 남아야 한다.
 
     별도 프로세스: install_crash_diagnostics → 기다리는 스레드 하나 → crash_here_for_test()에서
     faulthandler._sigsegv()
-    -> crash.log에 충돌 머리줄("Fatal Python error" 또는 "Windows fatal exception"),
+    -> app_….tmp에 충돌 머리줄("Fatal Python error" 또는 "Windows fatal exception"),
        "crash_here_for_test", 스레드 머리줄 2개 이상
     """
-    dump = _read(crashed / CRASH_FILE_NAME)
+    dump = _read(_only(crashed, "app_*.tmp"))
 
     assert "Fatal Python error" in dump or "Windows fatal exception" in dump
     assert "crash_here_for_test" in dump
@@ -160,34 +199,39 @@ def test_native_crash_leaves_every_threads_stack_in_the_crash_file(crashed) -> N
 def test_next_start_moves_the_crash_record_to_the_app_log_with_the_home_folder_hidden(
     crashed, tmp_path
 ) -> None:
-    """충돌 뒤 다음 시작은 충돌 기록을 가려서 앱 로그로 옮기고 crash.log를 비워야 한다.
+    """충돌 뒤 다음 시작은 기록을 가려서 앱 로그에 적고, 원본 그대로 이름만 crash로 바꿔야 한다.
 
     위 충돌 뒤 별도 프로세스: setup_logging(같은 로그 폴더) → install_crash_diagnostics → 정상 종료
-    -> app.log에 "Previous run ended abnormally"와 "crash_here_for_test", 홈 폴더 경로 없음,
-       crash.log는 빈 파일
+    -> app.log에 "Previous app process crashed"와 "crash_here_for_test", 홈 폴더 경로 없음,
+       app-crash_….log가 충돌 때의 바이트 그대로, 새 실행의 app_….tmp는 빈 파일
     """
     home = _fake_home(tmp_path)
-    assert home in _read(crashed / CRASH_FILE_NAME)  # 전제: 원본 기록에 홈 폴더 경로가 있다
+    record = _only(crashed, "app_*.tmp")
+    written = record.read_bytes()
+    assert home in _read(record)  # 전제: 원본 기록에 홈 폴더 경로가 있다
 
     done = _run(tmp_path, _NEXT_START)
 
     assert done.returncode == 0, done.stderr
     app_log = _read(crashed / "app.log")
-    assert "Previous run ended abnormally" in app_log
+    assert "Previous app process crashed" in app_log
     assert "crash_here_for_test" in app_log
     assert home not in app_log
-    assert _read(crashed / CRASH_FILE_NAME) == ""
+    kept = _only(crashed, "app-crash_*.log")
+    assert kept.name == record.name.replace("app_", "app-crash_").replace(".tmp", ".log")
+    assert kept.read_bytes() == written
+    assert _only(crashed, "app_*.tmp").read_bytes() == b""
 
 
 def test_next_start_hides_an_escaped_non_ascii_home_in_the_crash_record(tmp_path) -> None:
     r"""홈 폴더 이름이 비ASCII면 충돌 기록에 이스케이프로 적힌 홈 경로도 앱 로그에서 가려져야 한다.
 
-    홈 폴더 이름 "테스터"인 별도 프로세스가 충돌(crash.log에 \ud14c\uc2a4\ud130) → 같은 홈으로 다음 시작
+    홈 폴더 이름 "테스터"인 별도 프로세스가 충돌(기록에 \ud14c\uc2a4\ud130) → 같은 홈으로 다음 시작
     -> app.log에 "crash_here_for_test", 이름 원문 · 이스케이프 모양 둘 다 없음
     """
     escaped = r"\ud14c\uc2a4\ud130"  # "테스터"를 faulthandler가 적는 모양
     assert _run(tmp_path, _CRASH, home_name="테스터").returncode != 0, "전제: 충돌로 끝났다"
-    assert escaped in _read(tmp_path / "logs" / CRASH_FILE_NAME)  # 전제: 이스케이프로 적혔다
+    assert escaped in _read(_only(tmp_path / "logs", "app_*.tmp"))  # 전제: 이스케이프로 적혔다
 
     done = _run(tmp_path, _NEXT_START, home_name="테스터")
 
@@ -215,78 +259,100 @@ def test_app_start_logs_an_unhandled_exception_to_the_app_log_with_the_home_fold
     assert _fake_home(tmp_path) not in app_log
 
 
-def test_empty_crash_record_leaves_nothing_in_the_app_log(tmp_path, caplog) -> None:
-    """앞 실행이 정상으로 끝나 충돌 기록이 비어 있으면 앱 로그에 아무것도 남기지 않아야 한다.
+def test_empty_crash_record_leaves_nothing_in_the_app_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """앞 실행이 정상으로 끝나 충돌 기록이 비어 있으면 앱 로그에 아무것도 남기지 않고 파일을 지워야 한다.
 
-    빈 crash.log -> carry_over_previous_crash가 True(비워도 된다), 이 모듈의 로그 레코드 0개
+    빈 app_….tmp -> 정리가 빈 목록을 돌려준다, 정리 모듈의 로그 레코드 0개, 파일 없음
     """
-    path = tmp_path / CRASH_FILE_NAME
-    path.write_text("", encoding="ascii")
-    marker = logging.getLogger("app.system.crash_diagnostics")
-    with caplog.at_level(logging.DEBUG, logger="app.system.crash_diagnostics"):
+    (tmp_path / "app_20260101_000001.tmp").touch()
+    marker = logging.getLogger("app.system.crash_files")
+    with caplog.at_level(logging.DEBUG, logger="app.system.crash_files"):
         marker.debug("캡처 확인")  # 음성 단언 전에 캡처가 살아 있음을 본다
-        may_clear = carry_over_previous_crash(str(path))
+        records = settle_leftovers(str(tmp_path), "app")
 
     assert caplog.records[0].getMessage() == "캡처 확인"
-    assert may_clear is True
-    assert [r for r in caplog.records if r.name == "app.system.crash_diagnostics"][1:] == []
+    assert records == []
+    assert [r for r in caplog.records if r.name == "app.system.crash_files"][1:] == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_crash_record_longer_than_the_limit_drops_the_line_cut_at_the_limit(
-    tmp_path, caplog
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """옮길 상한(64KiB)보다 긴 충돌 기록은 상한에서 잘린 끝 줄을 옮기지 않고 잘렸다고 적어야 한다.
+    """상한(64KiB)보다 긴 충돌 기록은 상한에서 잘린 끝 줄을 앱 로그에 옮기지 않고 잘렸다고 적어야 한다.
 
-    crash.log = "a" 줄들로 상한 10자 앞까지 채우고, 그 뒤에 홈 폴더 경로가 든 줄이 상한을 넘어 이어짐
-    -> 옮긴 레코드에 그 줄의 어느 부분도 없다("File " 없음), 끝에 "(cut at 65536 characters)"
+    app_….tmp = "a" 줄들로 상한 10자 앞까지 채우고, 그 뒤에 홈 폴더 경로가 든 줄이 상한을 넘어 이어짐
+    -> 앱 로그 레코드에 그 줄의 어느 부분도 없다("File " 없음), 끝에 "(cut at 65536 characters)"
     """
     limit = 64 * 1024  # app.system.crash_diagnostics._CARRIED_CHARS — 테스트가 따로 적는다
     filler = ("a" * 99 + "\n") * ((limit - 10) // 100)
     filler += "b" * (limit - 10 - len(filler) - 1) + "\n"
     cut_line = '  File "' + os.path.join(HOME, "project", "module.py") + '", line 1 in f\n'
-    path = tmp_path / CRASH_FILE_NAME
-    path.write_text(filler + cut_line, encoding="ascii", errors="replace")
+    path = tmp_path / "app_20260101_000001.tmp"
+    path.write_text(filler + cut_line, encoding="ascii", errors="replace", newline="\n")
     assert len(filler) < limit < len(filler) + len(cut_line)  # 전제: 상한이 그 줄 가운데 있다
 
-    with caplog.at_level(logging.ERROR, logger="app.system.crash_diagnostics"):
-        carry_over_previous_crash(str(path))
+    with caplog.at_level(logging.ERROR, logger="app.system.crash_files"):
+        settle_leftovers(str(tmp_path), "app")
 
-    (record,) = [r for r in caplog.records if r.name == "app.system.crash_diagnostics"]
+    (record,) = [r for r in caplog.records if r.name == "app.system.crash_files"]
     message = record.getMessage()
     assert "File " not in message
     assert message.endswith(f"(cut at {limit} characters)")
 
 
-def test_unreadable_crash_record_is_kept_instead_of_cleared(tmp_path, monkeypatch) -> None:
-    """앞 충돌 기록을 읽지 못하면 그 기록을 비우지 않고 이번 실행의 기록을 그 뒤에 이어야 한다.
+def test_a_killed_app_is_not_a_crash(tmp_path: Path) -> None:
+    """강제 종료된 앱의 빈 기록은 다음 정리에서 충돌로 알리지 않고 지워야 한다.
 
-    crash.log = "old record", 그 파일을 읽으려 하면 PermissionError(쓰기는 된다). faulthandler 연결은
-    대역으로 바꾼다(pytest의 것을 덮지 않게)
-    -> crash.log가 "old record"로 시작한다, 연결한 파일의 모드가 "a"
+    기록이 빈 앱 프로세스를 kill → 정리 -> 빈 목록, 파일 없음
     """
-    import app.system.crash_diagnostics as module
+    with _running_app(tmp_path, ""):
+        assert _only(tmp_path, "app_*.tmp").stat().st_size == 0
 
-    path = tmp_path / CRASH_FILE_NAME
-    path.write_text("old record", encoding="ascii")
-    real_open = open
+    assert settle_leftovers(str(tmp_path), "app") == []
+    assert list(tmp_path.iterdir()) == []
 
-    def refusing_read(file, mode="r", *args, **kwargs) -> IO[Any]:
-        if mode == "r" and os.fspath(file) == str(path):
-            raise PermissionError("시험 — 읽을 수 없다")
-        return real_open(file, mode, *args, **kwargs)
 
-    connected = []
-    monkeypatch.setattr(module, "open", refusing_read, raising=False)
-    monkeypatch.setattr(module.faulthandler, "enable", lambda file, **_: connected.append(file))
-    monkeypatch.setattr(module, "_crash_file", None)
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+@pytest.mark.parametrize(
+    "record", ["", "Windows fatal exception: handled\n"], ids=["empty", "stack"]
+)
+def test_a_running_app_keeps_its_file_and_is_not_reported(tmp_path: Path, record: str) -> None:
+    """다른 앱이 도는 동안 켠 앱은 그 앱의 파일을 그대로 두고 충돌로 알리지 않아야 한다.
 
-    module.install_crash_diagnostics(str(tmp_path))
-    connected[0].close()
+    기록이 비었거나 처리된 예외가 적힌 앱이 도는 중 → 정리 → 그 앱이 끝난 뒤 정리
+    -> 도는 중: 빈 목록 · 이름과 내용 그대로. 끝난 뒤: 기록이 있던 쪽만 그 기록
+    """
+    with _running_app(tmp_path, record):
+        before = _only(tmp_path, "app_*.tmp")
+        assert settle_leftovers(str(tmp_path), "app") == []
+        assert [path.name for path in tmp_path.iterdir()] == [before.name]
+        assert before.stat().st_size == len(record)
 
-    assert connected[0].mode == "a"
-    assert _read(path).startswith("old record")
+    assert settle_leftovers(str(tmp_path), "app") == ([record.strip()] if record else [])
+
+
+def test_the_record_of_a_running_app_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """도는 다른 앱의 기록은 충돌인지 판정하지 않아야 한다 — 판정 뒤에 내용이 바뀔 수 있다.
+
+    기록이 적힌 앱이 도는 중 → 정리 → 그 앱이 끝난 뒤 정리 -> 판정한 파일 0개, 1개
+    """
+    judged: list[str] = []
+
+    def judge(path: str) -> bool:
+        judged.append(path)
+        return True
+
+    monkeypatch.setattr(crash_files, "record_ends_in_crash", judge)
+    with _running_app(tmp_path, "handled\n"):
+        settle_leftovers(str(tmp_path), "app")
+        assert judged == []
+
+    settle_leftovers(str(tmp_path), "app")
+    assert len(judged) == 1
 
 
 @pytest.fixture
@@ -368,7 +434,7 @@ def test_debug_crash_does_nothing_unless_the_variable_is_one(tmp_path, monkeypat
     """CVDV2_DEBUG_CRASH가 없거나 "1"이 아니면 시험용 충돌 경로는 아무것도 하지 않아야 한다.
 
     별도 프로세스: install_crash_diagnostics → crash_if_requested → "still running" 출력. 변수는 주석의 값
-    -> 종료 코드 0, "still running" 출력, crash.log는 빈 파일
+    -> 종료 코드 0, "still running" 출력, 기록은 빈 파일
     """
     monkeypatch.delenv("CVDV2_DEBUG_CRASH", raising=False)
     env = {} if value is None else {"CVDV2_DEBUG_CRASH": value}
@@ -377,17 +443,17 @@ def test_debug_crash_does_nothing_unless_the_variable_is_one(tmp_path, monkeypat
 
     assert done.returncode == 0, done.stderr
     assert "still running" in done.stdout
-    assert _read(tmp_path / "logs" / CRASH_FILE_NAME) == ""
+    assert _read(_only(tmp_path / "logs", "app_*.tmp")) == ""
 
 
 def test_debug_crash_with_the_variable_set_leaves_a_crash_record(tmp_path) -> None:
-    """CVDV2_DEBUG_CRASH=1이면 시험용 충돌 경로가 충돌하고 crash.log에 그 스택이 남아야 한다.
+    """CVDV2_DEBUG_CRASH=1이면 시험용 충돌 경로가 충돌하고 기록에 그 스택이 남아야 한다.
 
     별도 프로세스: install_crash_diagnostics → crash_if_requested, CVDV2_DEBUG_CRASH=1
-    -> 0 아닌 종료, "still running" 출력 없음, crash.log에 "crash_if_requested"
+    -> 0 아닌 종료, "still running" 출력 없음, 기록에 "crash_if_requested"
     """
     done = _run(tmp_path, _DEBUG_CRASH, {"CVDV2_DEBUG_CRASH": "1"})
 
     assert done.returncode != 0
     assert "still running" not in done.stdout
-    assert "crash_if_requested" in _read(tmp_path / "logs" / CRASH_FILE_NAME)
+    assert "crash_if_requested" in _read(_only(tmp_path / "logs", "app_*.tmp"))
