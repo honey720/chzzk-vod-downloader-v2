@@ -9,7 +9,7 @@ import pytest
 
 from core.media.mp4 import parse_moov
 from core.media.sample_column import SampleColumn, count_column, float_column, offset_column
-from core.sections.hybrid import cut_frames_from_mp4
+from core.sections.hybrid_cut import cut_frames_from_mp4
 from tests.support.mp4_builder import audio_spec, build_mp4, video_spec
 
 

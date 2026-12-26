@@ -4,7 +4,7 @@ mp4 색인(``Mp4Index``)과 구간(``TimeRange``)으로, 그 구간을 잘라 �
 샘플이 파일의 어느 바이트에 있는지 계산한다. 받기 전에 구간의 크기를 알 수 있고,
 받을 때는 이 범위만 요청하면 된다.
 
-범위는 컷(``core.sections.hybrid``)이 실제로 읽는 샘플을 모두 담는다 (#309).
+범위는 컷(``core.sections.hybrid_cut``)이 실제로 읽는 샘플을 모두 담는다 (#309).
 
 - 시작: 구간의 첫 프레임이 아니라 **첫 프레임보다 조금 앞의 시각을 덮는 키프레임**
   부터다. 컷은 오디오를 구간 시작보다 앞에서 디코드하기 시작하고, 재인코딩 조각도
@@ -26,7 +26,7 @@ from collections.abc import Iterable
 
 from core.media.mp4_index import Mp4Index, Mp4Track, SelectionBytes
 from core.models.plan import TimeRange
-from core.sections.hybrid import SOURCE_LEAD_SECONDS
+from core.sections.hybrid_cut import SOURCE_LEAD_SECONDS
 from core.sections.mp4_partial import plan_partial
 from core.sections.timecode import snap_to_frame
 

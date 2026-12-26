@@ -50,7 +50,7 @@ PLR0912 = ["parse_ts"]
 C901 = ["_cut"]
 PLR0912 = ["_cut"]
 
-["core/sections/hybrid.py"]
+["core/sections/hybrid_cut.py"]
 C901 = ["_read_params"]
 PLR0912 = ["_read_params"]
 

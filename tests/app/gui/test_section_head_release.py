@@ -37,7 +37,7 @@ import app.theme as theme
 import app.viewmodels.section_edit as section_edit_module
 import core.media.mp4 as mp4_module
 import core.sources.file_downloader as fd_module
-import core.sections.hybrid as cut_module
+import core.sections.hybrid_cut as cut_module
 import CVDv2 as main_module
 from app.download.logger import DownloadLogger
 from app.viewmodels.content_item import ContentItem

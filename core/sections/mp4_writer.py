@@ -55,7 +55,7 @@ from core.media.mp4 import (
     _sample_sizes,
     _timescale,
 )
-from core.sections.cut import CutPiece
+from core.sections.cut_model import CutPiece
 from core.media.mp4_index import Mp4Index, Mp4Track
 from core.media.sample_column import (
     CHUNK_ITEMS,

@@ -20,10 +20,10 @@ import pytest
 
 import core.sections.fmp4_cut as fmp4_cut_module
 from core.media.fmp4 import fmp4_origin, parse_media_segment
-from core.sections.cut import CutFrames, CutPiece, CutResult
+from core.sections.cut_model import CutFrames, CutPiece, CutResult
 from core.media.fmp4_index import Fmp4Head, Fmp4Segment
 from core.models.plan import TimeRange
-from core.sections.check import check_cut
+from core.sections.cut_check import check_cut
 from core.utils.ffmpeg import (
     FFmpegCancelledError,
     FFmpegTimeoutError,
@@ -35,7 +35,7 @@ from core.utils.ffmpeg import (
 )
 from core.sections.fmp4_cut import cut_fmp4_section, frame_at
 from core.sections.fmp4_sections import Fmp4Section, plan_fmp4_sections
-from core.sections.hybrid import (
+from core.sections.hybrid_cut import (
     CUT_FAILED,
     CUT_TIMEOUT,
     CUT_UNSUPPORTED,

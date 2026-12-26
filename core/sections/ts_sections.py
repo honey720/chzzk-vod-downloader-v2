@@ -41,7 +41,7 @@ from core.media.mpegts import (
     ts_audio_span,
     ts_origin,
 )
-from core.sections.cut import CutFrames
+from core.sections.cut_model import CutFrames
 from core.models.plan import TimeRange
 from core.media.ts_index import TsStreams
 from core.sections.section_plan import (

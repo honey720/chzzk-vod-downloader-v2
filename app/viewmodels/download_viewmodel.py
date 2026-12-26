@@ -52,7 +52,7 @@ from app.viewmodels.footer_monitor import TransferReading, transfer_reading
 from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name
 from app.viewmodels.section_edit import take_section_head, watch_section_head
 from app.viewmodels.staged_progress import StagedProgress
-from core.models.content_spec import spec_of
+from core.models.content_convert import spec_of
 from core.models.engine_wire import ContentSpec, ResumeRecord
 from core.models.events import DownloadCounters, ProgressEvent
 from core.services.download_service import DownloadService

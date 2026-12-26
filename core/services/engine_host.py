@@ -60,7 +60,7 @@ from collections.abc import Callable
 from typing import Protocol
 from dataclasses import dataclass, field
 
-from core.models.content_spec import content_of
+from core.models.content_convert import content_of
 from core.models.download_data import DownloadData
 from core.models.download_state import DownloadState
 from core.models.download_task import InvalidStateTransitionError

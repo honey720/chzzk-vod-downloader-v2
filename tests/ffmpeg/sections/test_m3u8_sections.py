@@ -65,7 +65,7 @@ import core.sources.m3u8_downloader as m3u8_module
 import core.engine.segment_space as space_module
 import core.utils.ffmpeg as ffmpeg_module
 import core.sections.fmp4_cut as fmp4_cut_module
-import core.sections.hybrid as hybrid_module
+import core.sections.hybrid_cut as hybrid_cut_module
 from core.media.fmp4_index import Fmp4Head, Fmp4Init, Fmp4Segment
 from core.media.fmp4 import build_fmp4_index, fmp4_origin, parse_init_segment, parse_media_segment
 from core.media.hls import parse_media_playlist
@@ -82,11 +82,11 @@ from core.sources.m3u8_downloader import M3U8Downloader
 from core.models.content import StreamKey
 from core.models.download_data import DownloadData
 from core.models.plan import TimeRange
-from core.sections.check import check_cut
+from core.sections.cut_check import check_cut
 from core.utils.ffmpeg import RemuxError, get_ffmpeg_exe, run_ffmpeg
-from core.sections.cut import CutFrames, CutResult
+from core.sections.cut_model import CutFrames, CutResult
 from core.sections.fmp4_sections import Fmp4Section, plan_fmp4_sections
-from core.sections.hybrid import CUT_FAILED, CutError, cut_frames_from_fmp4
+from core.sections.hybrid_cut import CUT_FAILED, CutError, cut_frames_from_fmp4
 from core.utils.paths import build_section_output_paths, temp_dir_for
 from core.sections.selections import (
     SELECTION_CROSSES_BREAK,
@@ -2421,7 +2421,7 @@ _WINDOWS_LOCK = pytest.mark.skipif(
 class _JoinTrouble:
     """잇는 ffmpeg가 뜨기 직전(또는 세그먼트를 넘기는 도중)에 작업 폴더의 조각 하나를 지우거나 잠근다.
 
-    파이프가 있는 잇기는 ``remux_through``를, 없는 잇기는 ``hybrid._run``(인자에 목록 파일이 든
+    파이프가 있는 잇기는 ``remux_through``를, 없는 잇기는 ``hybrid_cut._run``(인자에 목록 파일이 든
     호출만)을 감싼다. 한 일을 ``done``에 적는다 — 주입이 실제로 일어났는지 단언하는 데 쓴다.
 
     action: None(아무것도 안 함) · "delete" · "lock"(공유 모드 0, 잇기가 끝나면 푼다) ·
@@ -2433,7 +2433,7 @@ class _JoinTrouble:
         self.done: list[str] = []
         self.joins = 0  # 잇는 ffmpeg를 부른 수
         self._handles: list[int] = []
-        real_remux, real_run = fmp4_cut_module.remux_through, hybrid_module._run
+        real_remux, real_run = fmp4_cut_module.remux_through, hybrid_cut_module._run
 
         def remux(chunks: Iterator[bytes], *args: object, **kwargs: object) -> str:
             self.joins += 1
@@ -2457,7 +2457,7 @@ class _JoinTrouble:
                 self._release()
 
         monkeypatch.setattr(fmp4_cut_module, "remux_through", remux)
-        monkeypatch.setattr(hybrid_module, "_run", run)
+        monkeypatch.setattr(hybrid_cut_module, "_run", run)
 
     def _before(self, cwd: str) -> None:
         path = os.path.join(cwd, self.name)

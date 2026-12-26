@@ -17,11 +17,11 @@ from typing import NoReturn
 
 import pytest
 
-import core.sections.hybrid as hybrid_module
+import core.sections.hybrid_cut as hybrid_cut_module
 import core.utils.ffmpeg as ffmpeg_module
 from core.media.mp4 import read_mp4_index
-from core.sections.cut import CutFrames, CutPiece
-from core.sections.hybrid import CutError, cut_frames_from_mp4
+from core.sections.cut_model import CutFrames, CutPiece
+from core.sections.hybrid_cut import CutError, cut_frames_from_mp4
 from core.utils.ffmpeg import (
     RemuxError,
     extract_audio_stream,
@@ -226,18 +226,18 @@ def test_boundary_reencode_fails_when_the_video_codec_is_not_locked(
         pytest.skip(f"이 ffmpeg에는 {codec} 테스트 입력을 만드는 인코더가 없다")
     h264 = sources["mp4"]
     frames = _mp4_frames(h264)
-    video = hybrid_module._read_params(str(h264), 1)
+    video = hybrid_cut_module._read_params(str(h264), 1)
     piece = CutPiece("head", 5, 30)
 
     with pytest.raises(CutError):
-        hybrid_module._run(
-            hybrid_module._encode_command(str(given), frames, piece, video, "locked.mp4"),
-            hybrid_module._ENCODE_TIMEOUT,
+        hybrid_cut_module._run(
+            hybrid_cut_module._encode_command(str(given), frames, piece, video, "locked.mp4"),
+            hybrid_cut_module._ENCODE_TIMEOUT,
             str(tmp_path),
         )
-    hybrid_module._run(
-        hybrid_module._encode_command(str(h264), frames, piece, video, "h264.mp4"),
-        hybrid_module._ENCODE_TIMEOUT,
+    hybrid_cut_module._run(
+        hybrid_cut_module._encode_command(str(h264), frames, piece, video, "h264.mp4"),
+        hybrid_cut_module._ENCODE_TIMEOUT,
         str(tmp_path),
     )
 

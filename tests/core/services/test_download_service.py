@@ -653,18 +653,18 @@ class TestUserInteracting:
     @pytest.fixture
     def rests(self, monkeypatch) -> list[str]:
         """쉰 스레드의 이름을 담는 리스트 — 쉬는 일을 자지 않고 적기만 하는 대역으로 바꾼다."""
-        import core.utils.interaction as interaction
+        import core.utils.rest_break as rest_break
 
         rested: list[str] = []
         monkeypatch.setattr(
-            interaction, "_rest", lambda: rested.append(threading.current_thread().name)
+            rest_break, "_rest", lambda: rested.append(threading.current_thread().name)
         )
         return rested
 
     @staticmethod
     def _run_resting(engine) -> None:
         """엔진의 run 대역 — 조각 사이의 틈을 한 번 흉내 내고 끝낸다."""
-        from core.utils.interaction import rest_if_user_interacting
+        from core.utils.rest_break import rest_if_user_interacting
 
         rest_if_user_interacting()
         engine.started.set()

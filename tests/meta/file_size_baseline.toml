@@ -20,7 +20,7 @@
 "core/engine/transport.py" = 1009
 "core/media/mp4.py" = 1369
 "core/models/engine_wire.py" = 1165
-"core/sections/hybrid.py" = 829
+"core/sections/hybrid_cut.py" = 829
 "core/sections/mp4_writer.py" = 1072
 "core/sources/file_downloader.py" = 1283
 "core/sources/hls_aes_downloader.py" = 871

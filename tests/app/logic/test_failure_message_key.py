@@ -23,7 +23,7 @@ from core.engine.base import (
 from core.engine.integrity import TruncatedSegmentError
 from core.sources.hls_aes_downloader import DecryptionError
 from core.utils.ffmpeg import FFmpegNotFoundError, RemuxError
-from core.sections.hybrid import CUT_FAILED, CUT_TIMEOUT, CUT_UNSUPPORTED, CutError
+from core.sections.hybrid_cut import CUT_FAILED, CUT_TIMEOUT, CUT_UNSUPPORTED, CutError
 
 
 class _FakeHttpResponse:

@@ -19,7 +19,7 @@ from app.download import moov_handoff
 from app.viewmodels.content_item import ContentItem
 from app.viewmodels.name_template import fill_file_name
 from app.views.main_window import VodDownloader
-from core.models.content_spec import stream_spec
+from core.models.content_convert import stream_spec
 from core.models.download_state import DownloadState
 from core.models.engine_wire import FileRef
 from core.models.events import DownloadCounters

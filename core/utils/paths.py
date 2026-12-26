@@ -79,7 +79,7 @@ _MAX_PATH_CHARS = 259
 _TEMP_DIR_DEEPEST = os.path.join(f"section_{MAX_SELECTIONS - 1}", "head_source.mp4")
 
 # 구간 컷 임시 폴더(cut_temp_dir_for) 안에서 가장 긴 이름 — 다시 인코딩한 조각
-# <조각 번호>_<종류>.mp4(core/sections/hybrid.py — 조각은 셋까지, 가장 긴 종류는 whole) (#323)
+# <조각 번호>_<종류>.mp4(core/sections/hybrid_cut.py — 조각은 셋까지, 가장 긴 종류는 whole) (#323)
 _CUT_DIR_DEEPEST = "0_whole.mp4"
 
 # 기본 파일명 템플릿 — 템플릿이 생기기 전의 이름과 같다 (#648)
