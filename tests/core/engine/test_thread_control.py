@@ -423,18 +423,47 @@ def test_speed_won_back_by_added_connections_is_not_taken_as_a_returned_line() -
     assert min(line.targets[reached:]) == 12
 
 
+def test_returned_line_goes_back_past_the_levels_raised_after_the_drop() -> None:
+    """떨어진 뒤 두 칸 이상 올렸으면 바로 아래가 아니라 떨어지기 전 목표로 내려가야 한다.
+
+    4에 머물다가(10.0) 연결당 1.0으로 12까지 오름 → 목표와 무관하게 16.0(12의 상한 12.0 × 1.3 초과)
+    -> 12 이상에서 8을 거치지 않고 4로 내려가고, 마지막 목표 4
+    """
+    line = _line_holding_at_4()
+    while line.controller.target < 12:
+        line.tick(float(line.controller.target))
+    raised = len(line.targets)
+
+    line.run(lambda target: 16.0, 25)
+
+    assert 8 not in line.targets[raised:]
+    assert line.controller.target == 4
+
+
+def _line_at_the_cap_8_after_a_drop() -> Line:
+    """상한 8, 4에 머물다가(10.0) 연결당 1.0으로 떨어져 8에 머무는 상태를 만든다."""
+    line = Line(ThreadController(4, 8))
+    line.run(lambda target: 10.0, 40)
+    line.run(lambda target: float(target), 30)
+    assert line.controller.target == 8, "전제: 떨어진 뒤 8로 올랐다"
+    return line
+
+
 def test_return_shorter_than_five_ticks_does_not_lower_the_target() -> None:
     """회선이 돌아온 상태가 5틱 이어지지 않으면 목표를 내리지 않아야 한다.
 
-    2.0으로 떨어져 8로 올림 → 재지 않는 2틱 → 10.0 네 번 → 8.5 한 번(90% 미만) → 10.0 한 번
-    -> 목표 8 아래로 내려가지 않는다
+    8에 머무는 상태 → 10.5 네 번 → 8.0 한 번 → 10.5 한 번 (돌아옴 문턱 8 × 1.0 × 1.3 = 10.4)
+    -> 목표 8 그대로. 이어서 10.5를 네 번 더 넣으면 4
     """
-    line = _line_raised_to_8_by_a_drop()
+    line = _line_at_the_cap_8_after_a_drop()
 
-    for speed in (2.0, 2.0, 10.0, 10.0, 10.0, 10.0, 8.5, 10.0):
+    for speed in (10.5, 10.5, 10.5, 10.5, 8.0, 10.5):
         line.tick(speed)
+    interrupted = line.controller.target
+    line.run(lambda target: 10.5, 4)
 
-    assert min(line.targets[45:]) >= 8
+    assert interrupted == 8
+    assert line.controller.target == 4
 
 
 def test_line_returned_at_the_level_before_the_drop_is_not_mixed_with_the_dropped_samples() -> None:
@@ -459,10 +488,7 @@ def test_second_drop_keeps_the_level_before_the_first_drop() -> None:
     상한 8, 4에 머물다가(10.0) 연결당 1.0으로 30틱(8로 오름) → 2.0으로 5틱(두 번째 하락) → 10.0으로 20틱
     -> 목표 4
     """
-    line = Line(ThreadController(4, 8))
-    line.run(lambda target: 10.0, 40)
-    line.run(lambda target: float(target), 30)
-    assert line.controller.target == 8, "전제: 첫 하락 뒤 8로 올랐다"
+    line = _line_at_the_cap_8_after_a_drop()
     line.run(lambda target: 2.0, 5)
 
     line.run(lambda target: 10.0, 20)
