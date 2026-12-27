@@ -358,6 +358,118 @@ def test_drop_at_the_cap_takes_the_dropped_speed_as_the_new_reference() -> None:
     assert line.controller.collapse_count == 0
 
 
+# ================================================================ 떨어졌던 회선이 돌아올 때 (#628)
+
+
+def _line_raised_to_8_by_a_drop() -> Line:
+    """4에 머물다가(10.0) 2.0으로 떨어져 8로 막 올린 상태를 만든다(틱 45)."""
+    line = _line_holding_at_4()
+    line.run(lambda target: 2.0, 5)
+    assert line.controller.target == 8, "전제: 떨어진 직후 8로 올렸다"
+    return line
+
+
+def test_returned_line_goes_back_to_the_level_before_the_drop() -> None:
+    """올려 본 사이에 회선이 돌아오면 떨어지기 전 목표로 내려가 다시 비교하고 거기 머물러야 한다.
+
+    4에서 10.0 → 2.0으로 떨어져 8로 올림 → 목표와 무관하게 10.0으로 30틱
+    -> 8의 다섯째 표본(틱 52)에 4, 그 뒤 재탐침 전까지 4. 8을 넘지 않는다
+    """
+    line = _line_raised_to_8_by_a_drop()
+
+    line.run(lambda target: 10.0, 30)
+
+    assert line.targets[45 - 1 :] == [8] * 7 + [4] * 24
+
+
+def test_returned_line_keeps_the_raised_level_when_it_is_really_faster() -> None:
+    """회선이 돌아온 뒤 올린 목표가 떨어지기 전 목표보다 정말 빠르면 올린 목표로 돌아와야 한다.
+
+    4에서 10.0 → 2.0으로 떨어져 8로 올림 → 4에서 10.0, 8 이상에서 20.0으로 30틱
+    -> 4로 내려갔다가 마지막 목표 8 이상
+    """
+    line = _line_raised_to_8_by_a_drop()
+
+    line.run(lambda target: 10.0 if target == 4 else 20.0, 30)
+
+    assert 4 in line.targets[45:], "떨어지기 전 목표와 비교해야 한다"
+    assert line.controller.target >= 8
+
+
+def test_partly_returned_line_is_not_compared_with_the_level_before_the_drop() -> None:
+    """총 속도가 떨어지기 전의 90%에 못 미치면 떨어지기 전 목표로 내려가지 않아야 한다.
+
+    4에서 10.0 → 2.0으로 떨어져 8로 올림 → 목표와 무관하게 8.5로 30틱
+    -> 목표가 8 아래로 내려가지 않는다
+    """
+    line = _line_raised_to_8_by_a_drop()
+
+    line.run(lambda target: 8.5, 30)
+
+    assert min(line.targets[45:]) >= 8
+
+
+def test_speed_won_back_by_added_connections_is_not_taken_as_a_returned_line() -> None:
+    """연결당 속도는 그대로인데 늘린 연결로 총 속도를 되찾았으면 목표를 내리지 않아야 한다.
+
+    4에 머물다가(10.0) 연결당 1.0 · 회선 12.0으로 60틱 (12에서 12.0 — 떨어지기 전보다 높다)
+    -> 12에 오른 뒤로 목표가 12 아래로 내려가지 않는다
+    """
+    line = _line_holding_at_4()
+
+    line.run(lambda target: min(float(target), 12.0), 60)
+
+    reached = line.targets.index(12)
+    assert min(line.targets[reached:]) == 12
+
+
+def test_return_shorter_than_five_ticks_does_not_lower_the_target() -> None:
+    """회선이 돌아온 상태가 5틱 이어지지 않으면 목표를 내리지 않아야 한다.
+
+    2.0으로 떨어져 8로 올림 → 재지 않는 2틱 → 10.0 네 번 → 8.5 한 번(90% 미만) → 10.0 한 번
+    -> 목표 8 아래로 내려가지 않는다
+    """
+    line = _line_raised_to_8_by_a_drop()
+
+    for speed in (2.0, 2.0, 10.0, 10.0, 10.0, 10.0, 8.5, 10.0):
+        line.tick(speed)
+
+    assert min(line.targets[45:]) >= 8
+
+
+def test_line_returned_at_the_level_before_the_drop_is_not_mixed_with_the_dropped_samples() -> None:
+    """떨어지기 전 목표에 있을 때 회선이 돌아오면 떨어진 표본은 비교에서 빠져야 한다.
+
+    2.0으로 떨어져 8로 올림 → 4로 돌아가 묶음을 채우는 중(2.0 다섯 번) → 목표와 무관하게 10.0
+    -> 8을 다시 재고 4로 되물린다. 8을 넘지 않는다
+    """
+    line = _line_raised_to_8_by_a_drop()
+    line.run(lambda target: 2.0, 11)
+    assert line.controller.target == 4, "전제: 4에서 묶음을 채우는 중이다"
+
+    line.run(lambda target: 10.0, 24)
+
+    assert max(line.targets[45:]) == 8
+    assert line.controller.target == 4
+
+
+def test_second_drop_keeps_the_level_before_the_first_drop() -> None:
+    """확인하기 전에 또 떨어지면 첫 하락 전의 목표와 비교해야 한다.
+
+    상한 8, 4에 머물다가(10.0) 연결당 1.0으로 30틱(8로 오름) → 2.0으로 5틱(두 번째 하락) → 10.0으로 20틱
+    -> 목표 4
+    """
+    line = Line(ThreadController(4, 8))
+    line.run(lambda target: 10.0, 40)
+    line.run(lambda target: float(target), 30)
+    assert line.controller.target == 8, "전제: 첫 하락 뒤 8로 올랐다"
+    line.run(lambda target: 2.0, 5)
+
+    line.run(lambda target: 10.0, 20)
+
+    assert line.controller.target == 4
+
+
 # ================================================================ 상한 · 시작 · 일시정지
 
 
