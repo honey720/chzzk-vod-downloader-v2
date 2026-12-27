@@ -16,7 +16,8 @@
   (상한 120초). 머무는 중 총 처리량이 정체 기준의 1.3배를 5초 넘으면 바로 다시 오른다
 - 뚜렷하지 않게 받아들인 수준은 60초 뒤 아래 수준으로 내려가 다시 견주고, 차이가 없으면 거기에
   내려앉는다(확인될 때마다 간격 두 배, 상한 480초)
-- 총 처리량이 정체 기준의 절반 미만으로 5틱 이어지면 목표를 절반으로 (하한 1). 안정 대역(절반 이상 ·
+- 총 처리량이 정체 기준의 절반 미만으로 5틱 이어지면 줄이지 않고 바로 +4 올려 본다. 늘지 않으면
+  올리기 전 목표로 되물린다 (#628로 바뀜 — 구 규칙은 목표를 절반으로, 하한 1). 안정 대역(절반 이상 ·
   1.3배 이하)의 틱은 그 셈을 하나씩 0 쪽으로 되돌린다
 - 활성 연결이 0인 표본은 느린 신호가 아니다
 - 속도 계산: 직전 틱 대비 바이트 증가량을 MB/s로 환산, prev_size 갱신
@@ -275,8 +276,11 @@ def test_growth_requirement_scales_with_target() -> None:
     assert data.adjust_threads == 48  # 인상 유효 → 계속 등반
 
 
-def test_sustained_collapse_halves_after_five_ticks() -> None:
-    """정체 기준의 절반 미만이 5틱 지속되면 절반으로 줄인다 (관성은 구 규칙과 동일)."""
+def test_sustained_collapse_raises_after_five_ticks() -> None:
+    """정체 기준의 절반 미만이 5틱 이어지면 목표를 줄이지 않고 바로 +4 올려 봐야 한다 (#628).
+
+    목표 8 · 기준 9.0에서 속도 4.0 -> 4틱 뒤 목표 8, 5틱째 목표 12
+    """
     data, logger = _make_data(), RecordingLogger()
     data.max_threads = 6996
     scaler = _make_scaler(data, logger)
@@ -287,16 +291,15 @@ def test_sustained_collapse_halves_after_five_ticks() -> None:
         _tick(scaler, data, 4.0)
     assert data.adjust_threads == 8
 
-    _tick(scaler, data, 4.0)  # 5틱째 — 절반으로
-    assert data.adjust_threads == 4
-    assert logger.adjust_calls[-1] == (4, 4.0)
+    _tick(scaler, data, 4.0)  # 5틱째 — 바로 올려 본다
+    assert data.adjust_threads == 12
+    assert logger.adjust_calls[-1] == (12, 4.0)
 
 
-def test_halving_floor_is_one_thread() -> None:
-    """처리량 하락이 이어지면 절반씩 1까지 내려가고, 그 밑으로는 내려가지 않는다.
+def test_repeated_collapse_never_goes_below_the_start_target() -> None:
+    """처리량이 거듭 절반 아래로 떨어져도 목표가 시작 수(4) 아래로 내려가지 않아야 한다 (#628).
 
-    절반 감소 후에는 그 시점 처리량이 새 기준이 된다 — 추가 감소는 기준
-    대비 또다시 절반 미만으로 떨어졌을 때만 일어난다(연쇄 자동 붕괴 방지).
+    목표 4 · 기준 5.0에서 속도 2.0 · 0.9 · 0.1을 60틱씩(목표와 무관) -> 모든 틱에서 목표 4 또는 8
     """
     data, logger = _make_data(), RecordingLogger()
     data.max_threads = 6996
@@ -304,17 +307,13 @@ def test_halving_floor_is_one_thread() -> None:
 
     _hold_at_4(scaler, data)
 
-    for _ in range(5):  # 기준(5.0)의 절반 미만 지속 → 4→2 (새 기준 2.0)
-        _tick(scaler, data, 2.0)
-    assert data.adjust_threads == 2
+    targets = set()
+    for speed in (2.0, 0.9, 0.1):
+        for _ in range(60):
+            _tick(scaler, data, speed)
+            targets.add(data.adjust_threads)
 
-    for _ in range(7):  # 또 절반 미만으로 하락 → 2→1
-        _tick(scaler, data, 0.9)
-    assert data.adjust_threads == 1
-
-    for _ in range(10):  # 더 하락해도 1 밑으로는 내려가지 않는다
-        _tick(scaler, data, 0.1)
-    assert data.adjust_threads == 1
+    assert targets == {4, 8}
 
 
 def test_collapse_counter_decays_on_stable_tick() -> None:

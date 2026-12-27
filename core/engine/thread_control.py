@@ -41,7 +41,7 @@ REPROBE_MAX_SECONDS = 120.0  # 그 간격의 상한(초) — 회선이 넓어진
 RECHECK_SECONDS = 60.0  # 아래 수준과 다시 견주기까지(초). 확인될 때마다 두 배
 RECHECK_MAX_SECONDS = 480.0  # 그 간격의 상한(초)
 COLLAPSE_RATIO = 0.50  # 붕괴 판정: 정체 기준 총 처리량의 절반 미만 (#112)
-COLLAPSE_TICKS = 5  # 감소 확정에 필요한 틱 수 (#112)
+COLLAPSE_TICKS = 5  # 붕괴 확정에 필요한 틱 수 (#112)
 RECOVERY_RATIO = 1.30  # 회복 판정: 정체 기준의 이 배수 초과 (#112)
 # 회복 판정이 이 시간(초) 이어져야 바로 다시 올려 본다 — 틱 하나로 재개하면 출렁임마다 오른다
 RECOVERY_SECONDS = 5.0
@@ -111,7 +111,8 @@ class ThreadController:
     - 머물 때: ``REPROBE_SECONDS`` 뒤에 다시 올려 보고, 실패할 때마다 간격을 두 배로 늘린다.
       뚜렷하지 않게 받아들인 수준은 아래 수준으로 내려가 다시 견주고, 차이가 없으면
       내려앉는다 — 우연히 통과한 인상을 되돌리는 힘은 이것뿐이다.
-    - 총 처리량이 기준의 절반 미만으로 이어지면 절반으로 줄인다 (#112 그대로).
+    - 총 처리량이 기준의 절반 미만으로 이어지면 줄이지 않고, 떨어진 처리량을 새 기준으로 삼아
+      바로 올려 본다. 늘지 않으면 오를 때와 같이 되물린다 (#628).
     """
 
     def __init__(self, target: int, cap: int) -> None:
@@ -277,19 +278,7 @@ class ThreadController:
             self.collapse_count -= 1
             self._recovering_from = None
             if self.collapse_count <= -COLLAPSE_TICKS:
-                # 처리량이 기준의 절반 미만으로 이어졌다(회선 · 서버 악화). 하락한 처리량이
-                # 새 기준이 된다 — 추가 감소는 또 절반 미만으로 떨어졌을 때만 일어난다.
-                # 회선이 달라졌으니 수준별 기억은 버린다
-                halved = max(1, self.target // 2)
-                self._peaks.clear()
-                self._clear.clear()
-                self._hold_reference = total_speed
-                self.collapse_count = 0
-                self._reprobe_gap = REPROBE_SECONDS
-                self._reprobe_at = now + REPROBE_SECONDS
-                self._recheck_at = now + RECHECK_SECONDS
-                if halved != self.target:
-                    self._move(halved, now)
+                self._collapsed(now, total_speed)
             return
         if total_speed > self._hold_reference * RECOVERY_RATIO:
             if self._recovering_from is None:
@@ -318,6 +307,26 @@ class ThreadController:
             self._other = self._recent()
             self._move(self._lower, now)
             self._phase = self._recheck
+
+    def _collapsed(self, now: float, total_speed: float) -> None:
+        """총 처리량이 기준의 절반 미만으로 이어졌을 때: 줄이지 않고 바로 한 칸 올려 본다 (#628).
+
+        연결당 처리량이 떨어진 것이면 연결을 줄일 때 총 처리량이 더 떨어지고, 늘리면 되찾는다.
+        회선 전체가 느려진 것이면 올려도 늘지 않아 ``_try``가 지금 수준으로 되물린다.
+        떨어진 처리량이 새 기준이다. 떨어지기 전의 표본이 견줄 묶음에 남으면 늘어난 처리량도
+        그 최댓값을 넘지 못하므로 떨어진 뒤의 표본만 남긴다. 수준별 기억도 옛 회선의 값이라 버린다.
+        """
+        fallen = self._hold_reference * COLLAPSE_RATIO
+        self._visit = [speed for speed in self._recent() if speed < fallen]
+        self._visit_from = now - len(self._visit) * EVAL_SECONDS
+        self._peaks.clear()
+        self._clear.clear()
+        self._hold_reference = total_speed
+        self.collapse_count = 0
+        self._reprobe_gap = REPROBE_SECONDS
+        self._recheck_at = now + RECHECK_SECONDS
+        if self.target < self.cap:
+            self._raise(now)
 
     def _recheck_worth(self) -> bool:
         """아래 수준과 다시 견줄 까닭이 있는가.

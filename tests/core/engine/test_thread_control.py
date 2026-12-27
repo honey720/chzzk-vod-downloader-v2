@@ -273,6 +273,75 @@ def test_clear_level_is_rechecked_once_the_speed_falls_to_what_the_lower_level_g
     assert line.controller.target == 4
 
 
+# ================================================================ 총 처리량이 절반 아래로 떨어질 때 (#628)
+
+
+def _line_holding_at_4() -> Line:
+    """속도 10.0 고정으로 4에 머무는 상태를 만든다(되물림 틱 29, 다음 재탐침은 틱 59)."""
+    line = Line(ThreadController(4, 48))
+    line.run(lambda target: 10.0, 40)
+    assert line.controller.target == 4, "전제: 4에 머문다"
+    return line
+
+
+def test_drop_per_connection_climbs_at_once_and_wins_the_speed_back() -> None:
+    """연결당 속도가 떨어져 총 속도가 절반 아래로 이어지면 줄이지 않고 바로 계속 올려야 한다.
+
+    4에 머물다가(10.0) 틱 41부터 연결당 1.0
+    -> 틱 45(다섯째 표본)에 8, 그 뒤 4틱마다 12 · 16 · 20. 그동안 목표가 4 아래로 내려가지 않는다
+    """
+    line = _line_holding_at_4()
+
+    line.run(lambda target: float(target), 20)
+
+    assert line.raises()[-4:] == [45, 49, 53, 57]
+    assert line.controller.target == 20
+    assert min(line.targets) == 4
+
+
+def test_drop_of_the_whole_line_goes_back_to_the_level_before_the_raise() -> None:
+    """회선 전체가 느려져 올려도 총 속도가 그대로면 올리기 전 목표로 되물리고 머물러야 한다.
+
+    4에 머물다가(10.0) 틱 41부터 목표와 무관하게 4.0
+    -> 틱 45에 8, 묶음을 다시 채운 뒤 8을 한 번 더 재고 틱 73에 4. 다음 재탐침은 30초 뒤(틱 103)
+    """
+    line = _line_holding_at_4()
+
+    line.run(lambda target: 4.0, 70)
+
+    assert [tick for tick in line.raises() if tick > 40] == [45, 61, 103]
+    assert line.targets[73 - 1] == 4
+    assert min(line.targets) == 4
+
+
+def test_drop_compares_only_the_samples_after_the_drop() -> None:
+    """떨어진 직후의 인상은 떨어지기 전 속도가 아니라 떨어진 속도와 비교해야 한다.
+
+    4에 머물다가(10.0) 틱 41부터 4.0, 8로 올린 뒤 7.0(떨어진 속도보다 뚜렷이 높고 10.0보다 낮음)
+    -> 8의 표본 둘(틱 49)로 받아들여 12로 올린다
+    """
+    line = _line_holding_at_4()
+
+    line.run(lambda target: 4.0 if target == 4 else 7.0, 9)
+
+    assert line.controller.target == 12
+
+
+def test_drop_at_the_cap_takes_the_dropped_speed_as_the_new_reference() -> None:
+    """상한에서 총 속도가 떨어지면 목표는 그대로이고 떨어진 속도가 새 기준이어야 한다.
+
+    시작 4 · 상한 4, 10.0으로 10틱 → 4.0으로 20틱
+    -> 모든 틱에서 목표 4, 마지막에 붕괴 방향으로 센 틱 0
+    """
+    line = Line(ThreadController(4, 4))
+    line.run(lambda target: 10.0, 10)
+
+    line.run(lambda target: 4.0, 20)
+
+    assert set(line.targets) == {4}
+    assert line.controller.collapse_count == 0
+
+
 # ================================================================ 상한 · 시작 · 일시정지
 
 

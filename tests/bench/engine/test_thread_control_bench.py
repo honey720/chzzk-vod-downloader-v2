@@ -4,7 +4,7 @@
 입력은 `tests/fixtures/thread_replay`(로컬 대역 서버 기록 — 치지직 데이터가 아님)다. 시계는 sample 시각이라
 기기와 상관없이 같은 결정이 나와야 한다.
 
-측정값(결정 열 · 연결 수 요약 · flip-flop 수 · 절반으로 줄이기 횟수)은 junit 속성 `bench`(JSON)로만 내보낸다.
+측정값(결정 열 · 연결 수 요약 · flip-flop 수 · 붕괴 분기에 들어간 횟수)은 junit 속성 `bench`(JSON)로만 내보낸다.
 단언은 결정 열이 기록한 목표 열과 같다는 불변 조건 하나다. 버전 사이 비교는 저장소 밖에서 한다.
 """
 
@@ -39,11 +39,11 @@ def _rows(scene: str) -> list[tuple[float, float, int]]:
 
 
 class _CountingController(ThreadController):
-    """붕괴 분기(절반으로 줄이기)에 들어간 횟수를 센다."""
+    """붕괴 분기(줄이지 않고 바로 올려 보기 — #628)에 들어간 횟수를 센다."""
 
     def __init__(self, target: int, cap: int) -> None:
         super().__init__(target, cap)
-        self.halvings = 0
+        self.halvings = 0  # 이름은 버전 사이 비교를 위해 그대로 둔다(#628 전에는 절반으로 줄였다)
 
     def _hold(self, now: float, total_speed: float) -> None:
         before = self.collapse_count
