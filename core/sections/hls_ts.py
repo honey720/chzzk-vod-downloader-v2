@@ -31,6 +31,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from core.media.hls import HlsPlaylist, parse_media_playlist
 from core.media.mpegts import TS_UNSUPPORTED, TsError, parse_ts
+from core.media.protection import check_playlist_keys
 from core.engine.transport import get_thread_session
 from core.engine import integrity
 from core.engine.base import REQUEST_TIMEOUT
@@ -103,16 +104,16 @@ def fetch_ts_head(playlist_url: str, segment_dir: str | None = None) -> TsHead:
             세그먼트 임시 폴더. 없으면 만든다. None이면 받은 본문을 버린다 — 엔진이 다시 받는다
 
     Raises:
-        DecryptionError: 플레이리스트에 ``#EXT-X-KEY``가 없거나 AES-128이 아닌 경우
+        DrmProtectedError: 지원하지 않는 키 방식이 있는 경우 (#912)
+        DecryptionError: 플레이리스트에 ``#EXT-X-KEY``가 없는 경우
         requests.RequestException: 연결 실패·타임아웃·HTTP 오류 상태
     """
     response = get_thread_session().get(playlist_url, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
+    check_playlist_keys(response.text)
     playlist = parse_media_playlist(response.text)
     if playlist.key is None:
         raise DecryptionError("암호화 정보(#EXT-X-KEY)가 없는 플레이리스트다")
-    if not playlist.key.is_aes_128:
-        raise DecryptionError(f"지원하지 않는 암호화 방식: {playlist.key.method}")
     return TsHead(
         playlist=playlist, segment_dir=segment_dir, playlist_ref=playlist_ref(playlist_url)
     )

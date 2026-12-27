@@ -35,6 +35,7 @@ from app.viewmodels.content_item import ContentItem
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from core.chzzk.playback_tracks import StreamSelectionError
 from core.engine.base import DiskSpaceError, FileSizeLimitError, PostprocessError
+from core.media.protection import DrmProtectedError
 from core.sources.hls_aes_downloader import DecryptionError
 from core.models.content import StreamKey
 from core.models.download_state import DownloadState
@@ -515,6 +516,7 @@ class TestFailure:
             ),
             (_postprocess_error(None), "Segments are corrupted · download the video again"),
             (DecryptionError("키·IV 불일치"), "Decryption failed · check your cookies"),
+            (DrmProtectedError("SAMPLE-AES"), "DRM-protected video · it can't be downloaded"),
             (_http_error(403), "Viewing permission required · add cookies in Settings"),
             (_http_error(401), "Viewing permission required · add cookies in Settings"),
             (_http_error(404), "Video not found · check the URL"),

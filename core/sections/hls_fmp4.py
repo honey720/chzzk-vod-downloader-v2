@@ -30,6 +30,7 @@ from urllib.parse import urljoin
 from core.media.fmp4 import parse_init_segment, read_media_segment
 from core.media.hls import parse_media_playlist
 from core.media.mp4 import MP4_UNSUPPORTED, Mp4Error
+from core.media.protection import check_playlist_keys
 from core.engine.transport import get_thread_session
 from core.engine import integrity
 from core.engine.base import REQUEST_TIMEOUT
@@ -53,6 +54,7 @@ def fetch_fmp4_head(playlist_url: str, segment_dir: str | None = None) -> Fmp4He
             폴더). 없으면 만든다. None이면 받은 본문을 버린다 — 엔진이 다시 받는다
 
     Raises:
+        DrmProtectedError: 지원하지 않는 키 방식이 있는 경우 (#912)
         Mp4Error: 플레이리스트에 EXT-X-MAP이 없거나 둘 이상인 경우(``HLS_NOT_FMP4``),
             초기화 세그먼트를 해석하지 못한 경우
         TruncatedSegmentError: 받은 초기화 세그먼트가 온전하지 않은 경우
@@ -61,6 +63,7 @@ def fetch_fmp4_head(playlist_url: str, segment_dir: str | None = None) -> Fmp4He
     session = get_thread_session()
     response = session.get(playlist_url, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
+    check_playlist_keys(response.text)
     playlist = parse_media_playlist(response.text)
     if playlist.init_uri is None:
         raise Mp4Error(HLS_NOT_FMP4, "플레이리스트에 초기화 세그먼트(EXT-X-MAP)가 없다")

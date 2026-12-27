@@ -185,22 +185,37 @@ def is_supported_sea(xml_text: str) -> bool:
     되어 기존의 "지원하지 않음" 안내로 떨어진다 — 그런 보호조치의 우회는
     구현하지 않는다.
     """
-    root = ET.fromstring(xml_text)
-    found = False
-    for cp in root.findall(".//mpd:ContentProtection", namespaces=NS):
-        if cp.get("schemeIdUri") != SEA_SCHEME_ID:
-            # SEA 외의 ContentProtection(=DRM 계열)이 하나라도 있으면 지원 대상이 아니다
-            return False
-        enc = cp.find("sea:SegmentEncryption", namespaces=NS)
-        keysys = cp.find("sea:KeySystem", namespaces=NS)
-        if enc is None or keysys is None:
-            return False
-        if enc.get("encryptionSystemUrn") != SEA_AES_128_CBC:
-            return False
-        if keysys.get("keySystemUrn") != SEA_KEYSYS_HTTP:
-            return False
-        found = True
-    return found
+    protections = _content_protections(xml_text)
+    # SEA 외의 ContentProtection(=DRM 계열)이 하나라도 있으면 지원 대상이 아니다
+    return bool(protections) and all(map(_is_supported_protection, protections))
+
+
+def has_unsupported_protection(xml_text: str) -> bool:
+    """매니페스트에 지원하지 않는 ``ContentProtection``이 하나라도 있는지 판정한다 (#912).
+
+    영상 정보의 ``encryptionType``이 null이어도 표시가 있을 수 있어 평문 경로도 본다. 지원하는
+    SEA 표시만 있거나 표시가 없으면 False다.
+    """
+    return not all(map(_is_supported_protection, _content_protections(xml_text)))
+
+
+def _content_protections(xml_text: str) -> list[ET.Element]:
+    """매니페스트의 모든 ``ContentProtection`` — AdaptationSet · Representation 어디에 있든 찾는다."""
+    return ET.fromstring(xml_text).findall(".//mpd:ContentProtection", namespaces=NS)
+
+
+def _is_supported_protection(cp: ET.Element) -> bool:
+    """이 ``ContentProtection``이 지원하는 SEA(AES-128-CBC + HTTP 키)인지."""
+    if cp.get("schemeIdUri") != SEA_SCHEME_ID:
+        return False
+    enc = cp.find("sea:SegmentEncryption", namespaces=NS)
+    keysys = cp.find("sea:KeySystem", namespaces=NS)
+    return (
+        enc is not None
+        and keysys is not None
+        and enc.get("encryptionSystemUrn") == SEA_AES_128_CBC
+        and keysys.get("keySystemUrn") == SEA_KEYSYS_HTTP
+    )
 
 
 def parse_sea_manifest(xml_text: str) -> tuple[list[list], int | None, str | None]:

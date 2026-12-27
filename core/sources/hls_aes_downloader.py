@@ -72,6 +72,7 @@ from core.sections.hls_ts import (
     ts_segment_file_name,
 )
 from core.media.mpegts import TsError, parse_ts
+from core.media.protection import check_playlist_keys
 from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
@@ -189,6 +190,7 @@ class HlsAesDownloader(BaseDownloader):
         있으면 여유 공간을 확인하고, 모자라면 받기를 시작하지 않는다.
 
         Raises:
+            DrmProtectedError: 지원하지 않는 키 방식이 있는 경우 (#912)
             DiskSpaceError: 어림한 크기가 임시 폴더 · 저장 폴더의 여유 공간에 들어가지 않는 경우
         """
         self._space = None  # 실행마다 다시 만든다
@@ -203,13 +205,11 @@ class HlsAesDownloader(BaseDownloader):
             return self._prepare_sections(content)
         response = get_thread_session().get(self.s.base_url, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
+        check_playlist_keys(response.text)  # 키를 요청하기 전에 막는다 (#912)
         playlist = parse_media_playlist(response.text)
 
         if playlist.key is None:
             raise DecryptionError("암호화 정보(#EXT-X-KEY)가 없는 플레이리스트다")
-        if not playlist.key.is_aes_128:
-            # AES-128 외의 방식은 지원하지 않는다 — 우회를 시도하지 않고 실패시킨다
-            raise DecryptionError(f"지원하지 않는 암호화 방식: {playlist.key.method}")
 
         key_uri = urljoin(self.s.base_url, playlist.key.uri)
         self._key = self._resolve_key(content, key_uri)

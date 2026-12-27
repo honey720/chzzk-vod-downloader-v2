@@ -180,6 +180,9 @@ class FetchJob(QObject):
             "Invalid VOD URL": self.tr("Invalid VOD URL"),
             "Invalid cookies value": self.tr("Invalid cookies value"),
             "Encrypted content is not supported": self.tr("Encrypted content is not supported"),
+            "Content is protected by DRM": self.tr(
+                "This video is protected by DRM and can't be downloaded"
+            ),
             "Channel membership required": self.tr("Channel membership required"),
             "Unencoded Video(.m3u8)": self.tr("Unencoded Video(.m3u8)"),
             "Failed to get DASH manifest": self.tr("Failed to get DASH manifest"),

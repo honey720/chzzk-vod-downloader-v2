@@ -337,6 +337,12 @@ The video could not be decrypted. Check the cookies in Settings and try again.</
         <translation>영상 복호화에 실패했습니다. 쿠키를 확인한 뒤 다시 시도해 주세요.</translation>
     </message>
     <message>
+        <source>DRM-protected video · it can&apos;t be downloaded
+This video is protected by DRM. The app does not support DRM-protected videos.</source>
+        <translation>콘텐츠 보호(DRM)가 적용된 영상이라 받을 수 없습니다
+콘텐츠 보호(DRM)가 적용된 영상은 지원하지 않습니다.</translation>
+    </message>
+    <message>
         <source>Viewing permission required · add cookies in Settings
 This video requires viewing permission. Register the cookies of an account that can watch it in Settings.</source>
         <translation>시청 권한이 필요합니다 · 설정에 쿠키를 등록해 주세요
@@ -417,6 +423,10 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     <message>
         <source>Encrypted content is not supported</source>
         <translation>암호화 보호된 컨텐츠는 지원하지 않습니다</translation>
+    </message>
+    <message>
+        <source>This video is protected by DRM and can&apos;t be downloaded</source>
+        <translation>콘텐츠 보호(DRM)가 적용된 영상이라 받을 수 없습니다</translation>
     </message>
     <message>
         <source>Unencoded Video(.m3u8)</source>

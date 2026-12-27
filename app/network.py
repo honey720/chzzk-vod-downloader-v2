@@ -12,6 +12,7 @@ from core.media.dash import (
     parse_sea_manifest,
 )
 from core.media.hls import variant_frame_rate
+from core.media.protection import check_manifest_protection
 from core.chzzk.playback_tracks import (
     StreamSelectionError,
     list_streams,
@@ -207,6 +208,9 @@ class NetworkManager:
 
         HTTP 요청만 담당하고, XML 파싱은 core/media/dash.py의 순수 함수에 위임한다 (#51).
         멤버십 전용 VOD 재생 검증을 위해 메타데이터 요청과 동일하게 쿠키를 실어 보낸다 (#55).
+
+        Raises:
+            DrmProtectedError: 매니페스트에 지원하지 않는 보호 표시가 있는 경우 (#912)
         """
         manifest_url = f"{NAVER_API}/neonplayer/vodplay/v2/playback/{video_id}?key={in_key}"
         headers = {"Accept": "application/dash+xml"}
@@ -215,6 +219,7 @@ class NetworkManager:
         )
         response.raise_for_status()
 
+        check_manifest_protection(response.text)
         return parse_dash_manifest(response.text)
 
     @staticmethod
@@ -247,9 +252,12 @@ class NetworkManager:
         """AES(SEA) 암호화 VOD의 매니페스트를 요청해 비디오 Representation을 파싱한다 (#57).
 
         암호화 비디오 Representation은 BaseURL 없이 nvod:m3u(HLS 미디어
-        플레이리스트)만 가지므로 전용 파서를 쓴다. 지원 대상(AES-128-CBC +
-        HTTP 키 시스템)이 아니면 빈 결과를 돌려줘 호출부가 기존 "지원하지
-        않음" 안내로 떨어지게 한다 — 라이선스 서버형 DRM은 여기서 걸러진다.
+        플레이리스트)만 가지므로 전용 파서를 쓴다. 보호 표시가 아예 없으면 빈
+        결과를 돌려줘 호출부가 기존 "지원하지 않음" 안내로 떨어지게 한다.
+
+        Raises:
+            DrmProtectedError: 지원 대상(AES-128-CBC + HTTP 키 시스템)이 아닌 보호 표시가
+                있는 경우 — 라이선스 서버형 DRM은 여기서 걸러진다 (#912)
         """
         manifest_url = f"{NAVER_API}/neonplayer/vodplay/v2/playback/{video_id}?key={in_key}"
         headers = {"Accept": "application/dash+xml"}
@@ -258,6 +266,7 @@ class NetworkManager:
         )
         response.raise_for_status()
 
+        check_manifest_protection(response.text)
         if not is_supported_sea(response.text):
             return [], None, None
         return parse_sea_manifest(response.text)
