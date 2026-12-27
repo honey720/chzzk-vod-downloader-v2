@@ -671,7 +671,11 @@ _START = textwrap.dedent(
 
 @pytest.fixture
 def run_app(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
-    """앱 데이터 폴더를 임시 폴더로 돌린 별도 프로세스에서 진입점을 한 번 돌리는 함수."""
+    """앱 데이터 폴더를 임시 폴더로 돌린 별도 프로세스에서 진입점을 한 번 돌리는 함수.
+
+    macOS에서는 띄운 앱이 활성을 가져가지 않게 한다. 활성을 가져간 앱이 끝날 때 pytest에 보이는 창이
+    없으면 macOS가 활성을 다른 앱에 넘기고, 뒤 테스트의 `activateWindow()`로는 되찾지 못한다.
+    """
     script = tmp_path / "start.py"
     script.write_text(_START, encoding="utf-8")
     data = tmp_path / "home"
@@ -680,6 +684,8 @@ def run_app(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
 
     def run(crash: bool = False, handled: bool = False) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, **dict.fromkeys(places, str(data)), "PYTHONIOENCODING": "utf-8"}
+        # Qt가 이 프로세스를 포그라운드 앱으로 바꾸지 않는다 — 창은 그대로 뜬다. macOS의 Qt만 읽는다
+        env["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"
         env.pop("CVDV2_DEBUG_CRASH", None)
         if crash:
             env["CVDV2_DEBUG_CRASH"] = "1"
