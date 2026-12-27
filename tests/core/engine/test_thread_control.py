@@ -327,6 +327,22 @@ def test_drop_compares_only_the_samples_after_the_drop() -> None:
     assert line.controller.target == 12
 
 
+def test_drop_ignores_the_samples_of_an_earlier_short_drop() -> None:
+    """앞서 잠깐 떨어졌다 돌아온 표본은 떨어진 직후의 비교에 섞이지 않아야 한다.
+
+    4에 머물다가(10.0) 4.0으로 4틱 → 10.0으로 4틱 → 1.0으로 5틱(여기서 8로 올림), 8에서 2.0
+    -> 8의 표본 둘로 받아들여 12로 올린다
+    """
+    line = _line_holding_at_4()
+    for speed, ticks in ((4.0, 4), (10.0, 4), (1.0, 5)):
+        line.run(lambda target, speed=speed: speed, ticks)
+    assert line.controller.target == 8, "전제: 떨어진 직후 8로 올렸다"
+
+    line.run(lambda target: 2.0, 4)
+
+    assert line.controller.target == 12
+
+
 def test_drop_at_the_cap_takes_the_dropped_speed_as_the_new_reference() -> None:
     """상한에서 총 속도가 떨어지면 목표는 그대로이고 떨어진 속도가 새 기준이어야 한다.
 

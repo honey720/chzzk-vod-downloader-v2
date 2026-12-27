@@ -314,10 +314,10 @@ class ThreadController:
         연결당 처리량이 떨어진 것이면 연결을 줄일 때 총 처리량이 더 떨어지고, 늘리면 되찾는다.
         회선 전체가 느려진 것이면 올려도 늘지 않아 ``_try``가 지금 수준으로 되물린다.
         떨어진 처리량이 새 기준이다. 떨어지기 전의 표본이 견줄 묶음에 남으면 늘어난 처리량도
-        그 최댓값을 넘지 못하므로 떨어진 뒤의 표본만 남긴다. 수준별 기억도 옛 회선의 값이라 버린다.
+        그 최댓값을 넘지 못하므로 붕괴를 확정한 표본만 남긴다. 수준별 기억도 옛 회선의 값이라 버린다.
         """
         fallen = self._hold_reference * COLLAPSE_RATIO
-        self._visit = [speed for speed in self._recent() if speed < fallen]
+        self._visit = [speed for speed in self._recent() if speed < fallen][-COLLAPSE_TICKS:]
         self._visit_from = now - len(self._visit) * EVAL_SECONDS
         self._peaks.clear()
         self._clear.clear()
