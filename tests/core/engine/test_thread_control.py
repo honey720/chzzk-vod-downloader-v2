@@ -330,13 +330,13 @@ def test_drop_compares_only_the_samples_after_the_drop() -> None:
 def test_drop_at_the_cap_takes_the_dropped_speed_as_the_new_reference() -> None:
     """상한에서 총 속도가 떨어지면 목표는 그대로이고 떨어진 속도가 새 기준이어야 한다.
 
-    시작 4 · 상한 4, 10.0으로 10틱 → 4.0으로 20틱
+    시작 4 · 상한 4, 10.0으로 10틱 → 4.0으로 23틱
     -> 모든 틱에서 목표 4, 마지막에 붕괴 방향으로 센 틱 0
     """
     line = Line(ThreadController(4, 4))
     line.run(lambda target: 10.0, 10)
 
-    line.run(lambda target: 4.0, 20)
+    line.run(lambda target: 4.0, 23)  # COLLAPSE_TICKS(5)의 배수가 아니어야 남은 셈이 보인다
 
     assert set(line.targets) == {4}
     assert line.controller.collapse_count == 0
