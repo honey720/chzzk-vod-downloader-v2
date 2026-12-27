@@ -18,6 +18,7 @@ from typing import Protocol
 import requests
 
 from core.chzzk.url_parser import extract_content_no
+from core.media.protection import DRM_PROTECTED, DrmProtectedError
 from core.models.content import VideoInfo
 
 logger = logging.getLogger(__name__)
@@ -32,8 +33,15 @@ _TRANSPORT_STATUS_KEYS = {
 }
 
 
+# 오류 응답 본문의 code — 서버가 DRM 적용 콘텐츠라 영상 정보를 주지 않는다 (#912)
+_DRM_REJECTED_CODE = "9004"
+
+
 class MetadataApi(Protocol):
-    """메타데이터 조회에 필요한 HTTP 호출 묶음 (app.network.NetworkManager 호환)."""
+    """메타데이터 조회에 필요한 HTTP 호출 묶음 (app.network.NetworkManager 호환).
+
+    매니페스트 조회는 지원하지 않는 보호 표시가 있으면 ``DrmProtectedError``를 낸다 (#912).
+    """
 
     def get_video_info(self, video_no: str, cookies: dict) -> VideoInfo: ...
 
@@ -100,10 +108,8 @@ def fetch_content(
         elif content_type == "clips":
             content_type = "clip"
             result = fetch_clip(vod_url, content_no, cookies, download_path, api)
-    except requests.HTTPError as e:
-        status = e.response.status_code if e.response is not None else None
-        key = _TRANSPORT_STATUS_KEYS.get(status, "Failed to fetch video information")
-        raise MetadataError(key, vod_url) from e
+    except (requests.HTTPError, DrmProtectedError) as e:
+        raise MetadataError(_rejection_key(e), vod_url) from e
     except requests.Timeout as e:
         # 제한 시간에 걸렸다 — 영상 정보 요청은 한 번 더 보낸 뒤다(app/network.py). 연결 실패와
         # 다른 문구로 알린다 (#331). 연결 제한 시간(ConnectTimeout)은 ConnectionError이기도 해
@@ -117,6 +123,25 @@ def fetch_content(
     return result, content_type
 
 
+def _rejection_key(error: requests.HTTPError | DrmProtectedError) -> str:
+    """서버가 거절했거나 DRM이 적용된 영상의 안내 키를 고른다 (#912).
+
+    HTTP 오류는 본문의 code가 DRM 거절이면 DRM 키, 아니면 상태 코드로 고른다.
+    """
+    if isinstance(error, DrmProtectedError):
+        return DRM_PROTECTED
+    response = error.response
+    if response is None:
+        return "Failed to fetch video information"
+    try:
+        body = response.json()
+    except ValueError:  # 본문이 JSON이 아니다
+        body = None
+    if isinstance(body, dict) and str(body.get("code")) == _DRM_REJECTED_CODE:
+        return DRM_PROTECTED
+    return _TRANSPORT_STATUS_KEYS.get(response.status_code, "Failed to fetch video information")
+
+
 def fetch_video(
     vod_url: str, video_no: str, cookies: dict, download_path: str, api: MetadataApi
 ) -> tuple[tuple, bool]:
@@ -128,6 +153,8 @@ def fetch_video(
 
     Raises:
         MetadataError: 쿠키 무효(성인)·미지원 암호화·멤버십 필요·매니페스트 실패
+        DrmProtectedError: 매니페스트에 지원하지 않는 보호 표시가 있는 경우 — ``fetch_content``가
+            MetadataError로 바꾼다 (#912)
     """
     info = api.get_video_info(video_no, cookies)
     encrypted = False
@@ -137,6 +164,7 @@ def fetch_video(
         # AES(SEA) 암호화 VOD (#57). 세그먼트 암호화는 유저 본인 쿠키로 키를
         # 받아 복호화할 수 있으므로 지원한다 — 지원 대상 판정(AES-128-CBC +
         # HTTP 키 시스템)은 매니페스트를 보고 하며, 라이선스 서버형 DRM은
+        # DrmProtectedError로 끝난다 (#912). 보호 표시가 없는 매니페스트는
         # 빈 결과로 떨어져 아래 "지원하지 않음" 안내로 간다.
         if not info.in_key and info.membership_benefit_type == "MEMBER_ONLY":
             raise MetadataError("Channel membership required", vod_url)

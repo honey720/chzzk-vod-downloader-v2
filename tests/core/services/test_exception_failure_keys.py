@@ -17,6 +17,7 @@ from core.engine.base import (
 )
 from core.engine.decrypt import DecryptionError
 from core.engine.integrity import TruncatedSegmentError
+from core.media.protection import DrmProtectedError
 from core.sections.hybrid_cut import CUT_FAILED, CUT_TIMEOUT, CutError
 from core.utils.ffmpeg import FFmpegNotFoundError, FFmpegTimeoutError, RemuxError
 
@@ -42,6 +43,7 @@ def _caused_by(error: BaseException, cause: BaseException | None) -> BaseExcepti
             "Postprocessing failed - ffmpeg not found",
         ),
         (lambda: DecryptionError("키·IV 불일치"), "Decryption failed"),
+        (lambda: DrmProtectedError("SAMPLE-AES"), "Content is protected by DRM"),
         (
             lambda: StreamSelectionError("720 해상도 스트림을 찾을 수 없습니다."),
             "Stream for the selected resolution not found",
@@ -55,6 +57,7 @@ def _caused_by(error: BaseException, cause: BaseException | None) -> BaseExcepti
         "network-lost",
         "ffmpeg-not-found",
         "decryption",
+        "drm",
         "stream-selection",
         "truncated-segment",
     ],

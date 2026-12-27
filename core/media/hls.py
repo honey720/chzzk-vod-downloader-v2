@@ -157,6 +157,31 @@ def parse_media_playlist(text: str) -> HlsPlaylist:
     )
 
 
+def unsupported_key_method(text: str) -> str | None:
+    """미디어 플레이리스트에서 받을 수 없는 키 방식을 찾아 METHOD를 돌려준다 (#912).
+
+    받을 수 있는 것은 METHOD가 AES-128이고 KEYFORMAT이 없거나 ``identity``인 것뿐이다
+    (RFC 8216 §4.3.2.4 — KEYFORMAT이 없으면 identity다). ``parse_media_playlist``는 마지막 키만
+    남기므로 ``#EXT-X-KEY``를 모두 따로 본다.
+
+    Returns:
+        받을 수 없는 첫 키의 METHOD. KEYFORMAT 때문이면 그 값을 괄호로 붙인다. 없으면 None
+    """
+    for line in map(str.strip, text.splitlines()):
+        if not line.startswith("#EXT-X-KEY:"):
+            continue
+        attrs = _parse_attributes(line.split(":", 1)[1])
+        method = attrs.get("METHOD", "NONE")
+        if method == "NONE":
+            continue
+        key_format = attrs.get("KEYFORMAT", "identity")
+        if key_format != "identity":
+            return f"{method}({key_format})"
+        if method != "AES-128":
+            return method
+    return None
+
+
 def _parse_date_time(text: str) -> float | None:
     """#EXT-X-PROGRAM-DATE-TIME의 값(ISO 8601)을 유닉스 시각(초)으로 — 읽을 수 없으면 None."""
     try:

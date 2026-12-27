@@ -57,6 +57,7 @@ import core.engine.integrity as integrity
 from core.media.hls import parse_media_playlist
 from core.sections.hls_fmp4 import fetch_fmp4_head, segment_file_name, segment_frames
 from core.media.mp4 import Mp4Error
+from core.media.protection import check_playlist_keys
 from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
 from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
@@ -241,6 +242,7 @@ class M3U8Downloader(BaseDownloader):
         있으면 여유 공간을 확인하고, 모자라면 받기를 시작하지 않는다.
 
         Raises:
+            DrmProtectedError: 지원하지 않는 키 방식이 있는 경우 (#912)
             DiskSpaceError: 어림한 크기가 임시 폴더 · 저장 폴더의 여유 공간에 들어가지 않는 경우
         """
         self._space = None  # 실행마다 다시 만든다
@@ -249,6 +251,7 @@ class M3U8Downloader(BaseDownloader):
             return self._prepare_sections(content)
         response = get_thread_session().get(self.s.base_url, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
+        check_playlist_keys(response.text)
         lines = response.text.splitlines()
         segments = [line for line in lines if line and not line.startswith("#")]
         # EXT-X-MAP(초기화 세그먼트) 추출을 위해 _prepare_output이 참조한다

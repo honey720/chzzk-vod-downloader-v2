@@ -339,6 +339,12 @@ The video could not be decrypted. Check the cookies in Settings and try again.</
 The video could not be decrypted. Check the cookies in Settings and try again.</translation>
     </message>
     <message>
+        <source>DRM-protected video · it can&apos;t be downloaded
+This video is protected by DRM. The app does not support DRM-protected videos.</source>
+        <translation>DRM-protected video · it can&apos;t be downloaded
+This video is protected by DRM. The app does not support DRM-protected videos.</translation>
+    </message>
+    <message>
         <source>Viewing permission required · add cookies in Settings
 This video requires viewing permission. Register the cookies of an account that can watch it in Settings.</source>
         <translation>Viewing permission required · add cookies in Settings
@@ -422,6 +428,10 @@ Part of the video kept arriving incomplete from the server. Try again later.</tr
     <message>
         <source>Encrypted content is not supported</source>
         <translation>Encrypted content is not supported</translation>
+    </message>
+    <message>
+        <source>This video is protected by DRM and can&apos;t be downloaded</source>
+        <translation>This video is protected by DRM and can&apos;t be downloaded</translation>
     </message>
     <message>
         <source>Unencoded Video(.m3u8)</source>

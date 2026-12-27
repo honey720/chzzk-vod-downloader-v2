@@ -952,6 +952,10 @@ class DownloadViewModel(QObject):
                 "Decryption failed · check your cookies\n"
                 "The video could not be decrypted. Check the cookies in Settings and try again."
             ),
+            "Content is protected by DRM": self.tr(
+                "DRM-protected video · it can't be downloaded\n"
+                "This video is protected by DRM. The app does not support DRM-protected videos."
+            ),
             "Viewing permission required": self.tr(
                 "Viewing permission required · add cookies in Settings\n"
                 "This video requires viewing permission. Register the cookies of an account "
