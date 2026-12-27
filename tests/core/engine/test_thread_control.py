@@ -482,6 +482,21 @@ def test_line_returned_at_the_level_before_the_drop_is_not_mixed_with_the_droppe
     assert line.controller.target == 4
 
 
+def test_returned_line_is_judged_without_the_samples_of_the_drop() -> None:
+    """돌아온 뒤의 비교에는 올린 목표에서 돌아온 뒤 잰 표본만 들어가야 한다.
+
+    상한 8에 머무는 상태(8.0) → 8에서 12.0, 4에서 10.0 아홉 번 + 12.0 한 번(평균 10.2, 요구 11.475)
+    -> 평균 12.0이 요구를 넘어 8로 돌아온다 (떨어진 동안의 8.0이 섞이면 못 넘는다)
+    """
+    line = _line_at_the_cap_8_after_a_drop()
+    low = cycle((10.0, 10.0, 12.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0))
+
+    line.run(lambda target: 12.0 if target == 8 else next(low), 25)
+
+    assert 4 in line.targets[-25:], "떨어지기 전 목표와 비교해야 한다"
+    assert line.controller.target == 8
+
+
 def test_second_drop_keeps_the_level_before_the_first_drop() -> None:
     """확인하기 전에 또 떨어지면 첫 하락 전의 목표와 비교해야 한다.
 

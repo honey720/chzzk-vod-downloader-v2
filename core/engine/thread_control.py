@@ -159,9 +159,7 @@ class ThreadController:
         self._clear: dict[int, bool] = {}  # 수준 → 그 수준으로 올린 것이 뚜렷했는가
         self._hold_reference = 0.0  # 정체 구간의 기준 총 처리량
         self._recovering_from: float | None = None  # 회복 판정이 이어지기 시작한 시각
-        self._before_drop: BeforeDrop | None = (
-            None  # 떨어지기 전 상태 — 돌아온 것을 확인하면 지운다
-        )
+        self._before_drop: BeforeDrop | None = None  # 돌아온 것을 확인하면 지운다
         self._return_count = 0  # 돌아옴 판정이 이어진 틱 수
 
     def step(self, now: float, total_speed: float) -> None:
