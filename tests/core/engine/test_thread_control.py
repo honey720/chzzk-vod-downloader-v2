@@ -466,6 +466,20 @@ def test_return_shorter_than_five_ticks_does_not_lower_the_target() -> None:
     assert line.controller.target == 4
 
 
+def test_clear_gain_is_accepted_when_one_tick_looked_like_a_returned_line() -> None:
+    """돌아온 것처럼 보인 틱이 하나 끼어도 뚜렷이 늘었으면 올린 목표를 받아들여야 한다.
+
+    2.0으로 떨어져 8로 올림 → 정착 2틱 뒤 표본 5.0 · 10.0 · 5.0 (돌아옴 문턱 10.0 × 0.9 = 9.0)
+    -> 4로 되돌아가지 않고 12로 올린다
+    """
+    line = _line_raised_to_8_by_a_drop()
+
+    for speed in (5.0, 5.0, 5.0, 10.0, 5.0):
+        line.tick(speed)
+
+    assert line.controller.target == 12
+
+
 def test_line_returned_at_the_level_before_the_drop_is_not_mixed_with_the_dropped_samples() -> None:
     """떨어지기 전 목표에 있을 때 회선이 돌아오면 떨어진 표본은 비교에서 빠져야 한다.
 

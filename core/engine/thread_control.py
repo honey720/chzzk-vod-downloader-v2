@@ -262,7 +262,8 @@ class ThreadController:
         peak = max(self._other)
         self._peaks[lower] = peak
         linear = (upper - lower) / lower
-        if len(visit) == FAST_SAMPLES and min(visit) > peak * (1 + CLEAR_EFFICIENCY * linear):
+        # 돌아옴 판정이 틱을 미루면 FAST_SAMPLES번째를 건너뛰므로 넘은 뒤에도 본다 (#628)
+        if len(visit) >= FAST_SAMPLES and min(visit) > peak * (1 + CLEAR_EFFICIENCY * linear):
             self._accept(now, total_speed, clear=True)
             return
         if self._short:
