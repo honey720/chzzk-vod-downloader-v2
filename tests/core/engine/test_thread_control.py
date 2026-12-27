@@ -466,6 +466,41 @@ def test_return_shorter_than_five_ticks_does_not_lower_the_target() -> None:
     assert line.controller.target == 4
 
 
+def test_level_kept_against_two_steps_below_is_compared_with_the_next_lower_level() -> None:
+    """두 칸 아래와 비교해 남긴 목표가 바로 아래 목표와 속도가 같으면 바로 아래로 내려가야 한다.
+
+    4에 머물다가(10.0) 연결당 1.0 · 회선 9.0으로 12까지 오름 → 연결당 2.5 · 회선 20.0으로 400틱
+    -> 4와 비교해 12로 돌아온 뒤, 속도가 같은 8로 내려가 머문다
+    """
+    line = _line_holding_at_4()
+    line.run(lambda target: min(float(target), 9.0), 12)
+    assert line.controller.target == 12, "전제: 떨어진 뒤 12로 올랐다"
+
+    line.run(lambda target: min(2.5 * target, 20.0), 400)
+
+    assert 4 in line.targets[52:], "떨어지기 전 목표와 비교해야 한다"
+    assert line.controller.target == 8
+
+
+def test_level_kept_below_the_cap_after_a_return_is_raised_again() -> None:
+    """상한에서 재확인하러 내려온 사이에 회선이 돌아왔어도 상한을 다시 올려 봐야 한다.
+
+    상한 12, 4에 머물다가(10.0) 연결당 1.0으로 12에 오름 → 8.0으로 43틱(8에서 재확인 중)
+    → 연결당 1.5로 200틱
+    -> 4와 비교해 8로 돌아온 뒤 12로 오른다
+    """
+    line = Line(ThreadController(4, 12))
+    line.run(lambda target: 10.0, 40)
+    line.run(lambda target: float(target), 30)
+    line.run(lambda target: 8.0, 43)
+    assert line.controller.target == 8, "전제: 상한 12에서 8로 내려와 재확인하는 중이다"
+
+    line.run(lambda target: 1.5 * target, 200)
+
+    assert 4 in line.targets[113:], "떨어지기 전 목표와 비교해야 한다"
+    assert line.controller.target == 12
+
+
 def test_clear_gain_is_accepted_when_one_tick_looked_like_a_returned_line() -> None:
     """돌아온 것처럼 보인 틱이 하나 끼어도 뚜렷이 늘었으면 올린 목표를 받아들여야 한다.
 

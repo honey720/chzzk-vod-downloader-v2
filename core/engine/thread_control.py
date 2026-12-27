@@ -389,6 +389,9 @@ class ThreadController:
             return
         self._lower, self._upper = before.level, self.target
         self._other = self._visit
+        if self._upper < self.cap and math.isinf(self._reprobe_at):
+            # 상한에서 재확인하러 내려온 사이다 — 무한대로 두면 이 수준에서 다시 올려 보지 않는다
+            self._reprobe_at = now
         self._move(self._lower, now)
         self._phase = self._recheck
 
@@ -428,7 +431,8 @@ class ThreadController:
             return
         if self._full(now):
             self._peaks[lower] = max(visit)
-            self._clear[upper] = over == len(self._other)
+            # 두 칸 이상 아래보다 빠른 것은 바로 아래 수준보다 빠르다는 근거가 아니다 (#628)
+            self._clear[upper] = upper - lower <= CLIMB_STEP and over == len(self._other)
             self._move(upper, now)
             self._hold_at(_mean(self._other))
             self._recheck_gap = min(self._recheck_gap * 2, RECHECK_MAX_SECONDS)
