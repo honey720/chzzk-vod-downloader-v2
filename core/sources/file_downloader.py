@@ -75,12 +75,7 @@ from core.engine.base import (
     TruncatedBodyError,
 )
 from core.engine.integrity import declared_content_length
-from core.engine.part_ranges import (
-    decide_part_size,
-    shrink_part_size,
-    split_ranges,
-    split_span,
-)
+from core.engine.part_ranges import decide_part_size, shrink_part_size, split_ranges, split_span
 from core.models.content import Content, ContentType
 from core.models.engine_wire import FileRef
 from core.sections.cut_model import CutFrames, CutPiece, CutPlan, CutResult, CutSection
@@ -382,12 +377,9 @@ class FileDownloader(BaseDownloader):
         self._require_file_size_fits(total_size)
         self._require_whole_file_space(total_size)
 
-        # part_size 결정(해상도별 가중 적용). 작은 파일은 줄여서 여러 연결로 받는다 (#207)
-        self._part_size = shrink_part_size(
-            decide_part_size(self.s.content_type, self.s.resolution), [(0, total_size - 1)]
-        )
-
-        # 다운로드할 구간 분할 — 총 크기를 미리 아는 경로이므로 계획에 싣는다
+        # 작은 파일은 파트 크기를 줄여 여러 연결로 받는다 (#207). 미리 아는 총 크기는 계획에 싣는다
+        by_resolution = decide_part_size(self.s.content_type, self.s.resolution)
+        self._part_size = shrink_part_size(by_resolution, [(0, total_size - 1)])
         return DownloadPlan(
             items=tuple(split_ranges(total_size, self._part_size)),
             total_size=total_size,
@@ -510,10 +502,8 @@ class FileDownloader(BaseDownloader):
         )
         self._head = build_head(head.data, layout, index.moov_range)
         self._mp4_head = head
-        # 파일 전체가 아니라 이번에 받는 범위로 정한다 — 짧은 구간도 여러 연결로 받는다 (#207)
-        self._part_size = shrink_part_size(
-            decide_part_size(self.s.content_type, self.s.resolution), received
-        )
+        by_resolution = decide_part_size(self.s.content_type, self.s.resolution)
+        self._part_size = shrink_part_size(by_resolution, received)  # 받는 범위로 정한다 (#207)
         self._index = index
         self._layout = layout
         self._sections = tuple(
