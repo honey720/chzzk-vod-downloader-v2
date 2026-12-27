@@ -347,7 +347,8 @@ class ThreadController:
         self._clear.clear()
         level = self.target
         if self._before_drop is not None:
-            # 앞서 떨어진 뒤 올린 수준은 아직 확인 전이다 — 첫 하락 전 수준을 남긴다
+            # 앞서 떨어진 뒤 올린 수준은 아직 확인 전이다 — 첫 하락 전 수준을 남긴다. 속도는 최신
+            # 하락 전의 값을 쓴다. 회선이 계속 느린 채면 첫 하락 전 속도에는 다시 닿지 못한다
             level = min(level, self._before_drop.level)
         self._before_drop = BeforeDrop(
             level, self._hold_reference, _mean(self._visit) / self.target
