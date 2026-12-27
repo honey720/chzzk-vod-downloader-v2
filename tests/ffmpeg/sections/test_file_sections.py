@@ -35,6 +35,7 @@ import pytest
 
 import core.media.mp4 as mp4_module
 import core.engine.base as base_module
+import core.engine.part_ranges as ranges_module
 import core.sources.file_downloader as fd_module
 import core.media.sample_column as column_module
 import core.sections.hybrid_cut as cut_module
@@ -980,6 +981,77 @@ def test_split_span_splits_a_range_in_the_middle_of_the_file(
     -> (start, end) 목록 — 양 끝 포함, 빈틈·겹침 없음
     """
     assert split_span(first, last, part_size) == expected
+
+
+# ================================================================ 짧은 구간의 파트 수 (#207)
+
+
+def _shrink_from_1kb(monkeypatch: pytest.MonkeyPatch, part_size: int) -> None:
+    """파트 크기의 하한을 1KB로, 해상도로 정하는 파트 크기를 part_size로 바꾼다 — 입력이 1MB보다 작다."""
+    monkeypatch.setattr(ranges_module, "MIN_PART_SIZE", 1024)
+    monkeypatch.setattr(fd_module, "decide_part_size", lambda *_args: part_size)
+
+
+def test_short_section_is_split_by_the_bytes_it_receives(
+    server: RangeHost, sources: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """구간의 받을 바이트가 파트 하나보다 작으면 그 바이트의 1/4 크기인 파트 4개로 나뉘어야 한다.
+
+    기본 입력, 구간 프레임 100~110, 해상도로 정하는 파트 크기 = 원본 파일 크기, 하한 1KB
+    -> 항목 4개, 가장 큰 항목 == 받을 바이트의 1/4(올림), 빈틈 · 겹침 없음, 완료 1회 · 실패 0건
+    """
+    _shrink_from_1kb(monkeypatch, os.path.getsize(sources["plain"]))
+    selections = [TimeRange(_seconds(100), _seconds(110))]
+
+    planned = _Run(server, "plain", tmp_path, selections)
+    plan = planned.engine.prepare(planned.data.content)
+
+    items = sorted(plan.items)
+    assert len(items) == 4
+    assert max(last - first + 1 for first, last in items) == -(-plan.total_size // 4)
+    assert all(a[1] + 1 == b[0] for a, b in zip(items, items[1:]))
+    release_output_paths(planned.paths)
+    run = _Run(server, "plain", tmp_path, selections).start()
+    assert (run.finished, run.failures) == (1, [])
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["남긴 파일 있음", "남긴 파일 없음"])
+def test_retry_with_another_part_size_makes_the_same_files(
+    server: RangeHost,
+    sources: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: bool,
+) -> None:
+    """파트 크기가 다른 실행을 이어받아도 구간 파일은 처음부터 받은 것과 바이트가 같아야 한다.
+
+    구간 셋, 줄이지 않은 파트 크기로 받아 둘째 컷만 실패 → 줄인 파트 크기로 이어받음.
+    남긴 경계 원본이 있는 경우와 지운 경우
+    -> 완료 1회 · 실패 0건, 구간 파일 셋의 내용 == 한 번에 받은 것,
+       moov 뒤의 범위 요청은 남긴 파일이 있으면 0건, 없으면 1건 이상
+    """
+    whole = os.path.getsize(sources["plain"])
+    (tmp_path / "once").mkdir()
+    (tmp_path / "retry").mkdir()
+    once = _Run(server, "plain", tmp_path / "once", _three()).start()
+    cuts = CutCalls(monkeypatch, fd_module, "finish_section_file", source_arg=0)
+    cuts.fail_on = (2,)
+    monkeypatch.setattr(fd_module, "decide_part_size", lambda *_args: whole)
+    failed = _Run(server, "plain", tmp_path / "retry", _three()).start()
+    assert failed.data.section_resume.done == frozenset({0, 2}), "전제: 둘째 구간만 남았다"
+    moov_last = failed.data.section_resume.mp4_head.index.moov_range[1]
+    if not kept:
+        os.remove(failed.source_path)
+    cuts.restart()
+    _shrink_from_1kb(monkeypatch, whole)
+    requests_before = len(server.requests)
+
+    again = hand_over(failed, _Run(server, "plain", tmp_path / "retry", _three())).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert contents(again.paths) == contents(once.paths)
+    received = _spans_after_moov(server.requests[requests_before:], moov_last)
+    assert (received == []) == kept
 
 
 # ================================================================ 범위 요청에 200이 왔을 때 (#309)

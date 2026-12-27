@@ -198,7 +198,7 @@ def _run_in_thread(engine) -> threading.Thread:
 # ================================================================ 컨텐츠 타입별 파트 크기 (#584)
 
 CLIP_SIZE = int(4.86 * MB)  # #207의 클립 크기 — 1MB 파트면 5개, 해상도 분기(5MB · 10MB)면 1개
-VIDEO_SIZE = 12 * MB  # 720p 5MB 파트면 3개, 1080p 10MB 파트면 2개
+SMALL_VIDEO_SIZE = 9 * MB  # 해상도로 정한 파트 크기면 720p는 2개, 1080p는 1개다 (#207)
 MEET_TIMEOUT = 5.0  # 처음 두 요청이 함께 들어오기를 기다리는 시간(초) — 넘으면 따로 온 것이다
 
 
@@ -288,22 +288,39 @@ def test_clip_connection_cap_is_its_part_count(
 
 
 @pytest.mark.parametrize(
-    ("resolution", "part_size", "parts"), [(720, 5 * MB, 3), (1080, 10 * MB, 2)]
+    ("resolution", "part_size", "size"), [(720, 5 * MB, 17 * MB), (1080, 10 * MB, 32 * MB)]
 )
 def test_video_keeps_the_part_size_by_resolution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolution: int, part_size: int, parts: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolution: int, part_size: int, size: int
 ) -> None:
-    """클립이 아닌 VOD는 해상도별 파트 크기를 그대로 받아야 한다 (#584).
+    """클립이 아닌 VOD는 파트가 4개 이상이면 해상도별 파트 크기를 그대로 받아야 한다 (#584, #207).
 
-    content_type "video", 크기 12MB, 해상도 720 · 1080
-    -> 720: 5MB 파트 3개, 1080: 10MB 파트 2개, 연결 상한 == 파트 수
+    content_type "video", 720p 17MB · 1080p 32MB
+    -> 720: 5MB 파트, 1080: 10MB 파트, 요청 4개, 연결 상한 == 4
     """
-    data, session, output = _run_typed(tmp_path, monkeypatch, "video", resolution, VIDEO_SIZE)
+    data, session, output = _run_typed(tmp_path, monkeypatch, "video", resolution, size)
 
     assert sorted(session.ranges)[0] == (0, part_size - 1)
-    assert len(session.ranges) == parts
-    assert data.max_threads == parts
-    assert output.read_bytes() == _content_bytes(VIDEO_SIZE)
+    assert len(session.ranges) == 4
+    assert data.max_threads == 4
+    assert output.read_bytes() == _content_bytes(size)
+
+
+@pytest.mark.parametrize("resolution", [720, 1080])
+def test_small_video_is_received_in_four_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolution: int
+) -> None:
+    """해상도별 파트 크기로 4개가 안 되는 VOD는 같은 크기의 파트 4개로 받아야 한다 (#207).
+
+    content_type "video", 크기 9MB, 해상도 720 · 1080
+    -> 요청 4개, 각 2.25MB, 연결 상한 == 4, 처음 두 요청이 함께 열려 있음, 산출물 == 원본
+    """
+    data, session, output = _run_typed(tmp_path, monkeypatch, "video", resolution, SMALL_VIDEO_SIZE)
+
+    assert [end - start + 1 for start, end in session.ranges] == [SMALL_VIDEO_SIZE // 4] * 4
+    assert data.max_threads == 4
+    assert session.overlapped
+    assert output.read_bytes() == _content_bytes(SMALL_VIDEO_SIZE)
 
 
 def test_run_downloads_file_byte_exact(tmp_path, monkeypatch) -> None:
