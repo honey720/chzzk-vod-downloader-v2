@@ -4,7 +4,7 @@
 core/engine/base.py의 BaseDownloader로 이주했다(#82). 이 클래스에는
 파일 경로 고유 부분만 남는다:
 
-- prepare: HEAD로 총 크기 조회 → 해상도별 part_size 결정 → 바이트 범위 분할
+- prepare: HEAD로 총 크기 조회 → 해상도 · 받을 양으로 part_size 결정 → 바이트 범위 분할
   (ranges.py 사용)을 DownloadPlan으로 반환한다 (#83). 총 크기를 미리 알므로
   계획의 total_size를 채우고, ProgressEvent.total_size로 이어진다
 - _download_part: 파트(바이트 구간) 단위 다운로드 — 저속 재시도·일시정지·
@@ -75,7 +75,7 @@ from core.engine.base import (
     TruncatedBodyError,
 )
 from core.engine.integrity import declared_content_length
-from core.engine.part_ranges import decide_part_size, split_ranges, split_span
+from core.engine.part_ranges import decide_part_size, shrink_part_size, split_ranges, split_span
 from core.models.content import Content, ContentType
 from core.models.engine_wire import FileRef
 from core.sections.cut_model import CutFrames, CutPiece, CutPlan, CutResult, CutSection
@@ -361,7 +361,7 @@ class FileDownloader(BaseDownloader):
             release_output_paths(self.s.content.selection_paths)
 
     def prepare(self, content: Content) -> DownloadPlan:
-        """총 크기를 조회하고 해상도별 part_size의 바이트 범위 계획을 만든다.
+        """총 크기를 조회하고 해상도 · 총 크기로 정한 part_size의 바이트 범위 계획을 만든다.
 
         구간이 있으면 moov를 받아 구간에 필요한 범위만 담은 계획을 만든다 (#309). 구간이 없으면
         파일 크기가 저장 폴더의 여유 공간에 들어가는지 확인하고, 모자라면 받기를 시작하지 않는다.
@@ -377,10 +377,9 @@ class FileDownloader(BaseDownloader):
         self._require_file_size_fits(total_size)
         self._require_whole_file_space(total_size)
 
-        # part_size 결정(해상도별 가중 적용)
-        self._part_size = decide_part_size(self.s.content_type, self.s.resolution)
-
-        # 다운로드할 구간 분할 — 총 크기를 미리 아는 경로이므로 계획에 싣는다
+        # 작은 파일은 파트 크기를 줄여 여러 연결로 받는다 (#207). 미리 아는 총 크기는 계획에 싣는다
+        by_resolution = decide_part_size(self.s.content_type, self.s.resolution)
+        self._part_size = shrink_part_size(by_resolution, [(0, total_size - 1)])
         return DownloadPlan(
             items=tuple(split_ranges(total_size, self._part_size)),
             total_size=total_size,
@@ -503,7 +502,8 @@ class FileDownloader(BaseDownloader):
         )
         self._head = build_head(head.data, layout, index.moov_range)
         self._mp4_head = head
-        self._part_size = decide_part_size(self.s.content_type, self.s.resolution)
+        by_resolution = decide_part_size(self.s.content_type, self.s.resolution)
+        self._part_size = shrink_part_size(by_resolution, received)  # 받는 범위로 정한다 (#207)
         self._index = index
         self._layout = layout
         self._sections = tuple(

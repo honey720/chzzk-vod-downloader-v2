@@ -3,7 +3,12 @@
 download/download.py에서 이동한 순수 함수 (#50).
 """
 
+from collections.abc import Sequence
+
 from core.models.content import ContentType
+
+MIN_PARTS = 4  # 작은 파일을 나누는 파트 수 — 엔진이 처음 여는 연결 수와 같다 (#207)
+MIN_PART_SIZE = 1024 * 1024  # 1MB — 더 잘게 나누면 요청마다 드는 응답 대기의 비중이 커진다 (#207)
 
 
 def decide_part_size(content_type: str, resolution: int) -> int:
@@ -30,6 +35,24 @@ def decide_part_size(content_type: str, resolution: int) -> int:
         return base_part_size * 5
     else:
         return base_part_size * 10
+
+
+def shrink_part_size(part_size: int, spans: Sequence[tuple[int, int]]) -> int:
+    """받을 양이 적어 파트가 ``MIN_PARTS``개보다 적으면 파트 크기를 줄여 돌려준다 (#207).
+
+    파트가 하나면 연결도 하나만 쓴다. 이미 ``MIN_PARTS``개 이상으로 나뉘면 ``part_size``
+    그대로다. 줄인 크기는 받는 바이트 합의 1/``MIN_PARTS``이고 ``MIN_PART_SIZE``보다 작아지지
+    않는다 — 4MB보다 작으면 파트가 ``MIN_PARTS``개보다 적을 수 있다. 파일 전체 크기가 아니라
+    합을 쓰므로, 떨어진 범위가 여럿이어도 줄여서 늘어나는 요청은 3개를 넘지 않는다.
+
+    Args:
+        part_size: 해상도로 정한 파트 크기(바이트, ``decide_part_size``)
+        spans: 받을 바이트 범위 (start, end) 목록 — 양 끝 포함, 서로 겹치지 않는다
+    """
+    sizes = [last - first + 1 for first, last in spans]
+    if sum(-(-size // part_size) for size in sizes) >= MIN_PARTS:
+        return part_size
+    return min(part_size, max(MIN_PART_SIZE, -(-sum(sizes) // MIN_PARTS)))
 
 
 def split_ranges(total_size: int, part_size: int) -> list[tuple[int, int]]:
