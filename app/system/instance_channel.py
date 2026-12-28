@@ -27,7 +27,7 @@ from PySide6.QtCore import QObject
 
 from app.system.instance_lock import Holder, InstanceLock
 from app.system.platform_adapter import allow_foreground
-from app.system.process_identity import end_group_after, end_process, is_running
+from app.system.process_identity import ProcessMark, end_group_after, end_process, is_running
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ ANSWER_SECONDS = 10.0
 STARTING_SECONDS = 30.0
 # 정상 종료를 부탁한 뒤 끝나기를 기다리는 한도(초) — 받던 것을 멈추고 엔진을 끝내는 한도의 합보다 길다
 QUIT_SECONDS = 30.0
-FORCE_SECONDS = 10.0  # 강제로 끝낸 앱의 잠금이 풀리기를 기다리는 한도(초)
+FORCE_SECONDS = 10.0  # 강제로 끝낸 앱이 사라지기를 기다리는 한도(초)
 ENGINE_SECONDS = 3.0  # 앱을 끝낸 뒤 엔진이 스스로 끝나기를 기다리는 한도(초). 넘으면 끝낸다
 _POLL_SECONDS = 0.05  # 잠금 · 답을 되풀이해 보는 간격(초)
 _LINE_LIMIT = 4096  # 한 줄의 상한(바이트) — 넘으면 우리 앱의 글이 아니다
@@ -180,12 +180,13 @@ class _Kind(Enum):
     DIFFERENT = auto()  # 버전이 다르다
     QUITTING = auto()  # 정상 종료를 시작했다
     SILENT = auto()  # 한도 안에 답하지 않았다
+    REPLACED = auto()  # 끝내기로 한 앱은 끝났고 다른 실행이 잠금을 얻었다
 
 
 @dataclass(frozen=True)
 class _Outcome:
     kind: _Kind
-    holder: Holder | None = None  # 마지막으로 읽은 켜져 있는 앱의 정보
+    holder: Holder | None = None  # 답한 앱의 정보. 답이 없으면 마지막으로 읽은 켜져 있는 앱의 정보
     downloading: bool = False
 
 
@@ -196,7 +197,8 @@ def meet_running_app(lock: InstanceLock, version: str, choices: Choices) -> bool
     """이미 켜져 있는 앱에 연결해 이 실행을 계속할지 정한다. 잠금을 얻지 못했을 때 부른다.
 
     기다리는 동안에도 잠금을 되풀이해 본다 — 켜져 있던 앱이 끝나는 중이었으면(방금 닫고 다시 켠 때) 묻지
-    않고 이어서 켠다.
+    않고 이어서 켠다. 사용자가 끝내기로 한 앱에만 종료를 요청한다 — 그 사이 다른 실행이 잠금을 얻었으면 그
+    앱에 처음부터 다시 연결한다.
 
     Returns:
         True면 이 앱이 잠금을 얻었으니 계속 켠다. False면 이 실행을 끝낸다
@@ -209,10 +211,9 @@ def meet_running_app(lock: InstanceLock, version: str, choices: Choices) -> bool
         if outcome.kind is _Kind.DIFFERENT and outcome.holder is not None:
             if not choices.replace_version(outcome.holder, version, outcome.downloading):
                 return False
-            outcome = _ask(lock, "quit", version)
-            if outcome.kind is _Kind.QUITTING:
-                freed = _wait_free(lock, version, QUIT_SECONDS)
-                outcome = _Outcome(_Kind.FREE if freed else _Kind.SILENT, outcome.holder)
+            outcome = _ask_to_quit(lock, version, outcome.holder)
+        elif outcome.kind is _Kind.REPLACED:
+            outcome = _ask(lock, "open", version)
         elif outcome.kind is _Kind.SILENT:
             if not choices.end_silent(outcome.holder):
                 return False
@@ -222,65 +223,106 @@ def meet_running_app(lock: InstanceLock, version: str, choices: Choices) -> bool
             ):
                 outcome = _ask(lock, "open", version)  # 묻는 사이 다른 실행이 켜졌다
                 continue
-            if _force_end(lock, version, outcome.holder):
-                return True
-            choices.cannot_end(outcome.holder)
-            return False
+            if not _force_end(lock, version, now or outcome.holder):
+                choices.cannot_end(outcome.holder)
+                return False
+            # 다른 실행이 잠금을 먼저 얻었으면 그 앱에 연결한다
+            outcome = _ask(lock, "open", version)
         else:
             return False
 
 
-def _ask(lock: InstanceLock, request: str, version: str) -> _Outcome:
-    """켜져 있는 앱에 요청하고 답을 기다린다 — 한도가 지나면 ``SILENT``다."""
+def _ask(
+    lock: InstanceLock, request: str, version: str, only: ProcessMark | None = None
+) -> _Outcome:
+    """켜져 있는 앱에 요청하고 답을 기다린다 — 한도가 지나면 ``SILENT``다.
+
+    Args:
+        only: 이 프로세스에만 요청한다. 다른 앱이 잠금을 쥐고 있으면 요청하지 않고 ``REPLACED``다.
+            서버 이름은 실행마다 달라, 읽은 정보의 프로세스가 맞으면 연결하는 앱도 그 앱이다
+    """
     deadline = time.monotonic() + STARTING_SECONDS
     server_seen = False
     exchange: _Exchange | None = None
     holder: Holder | None = None
+    # 지금 연결한 앱 — 답한 뒤 잠금을 쥔 앱이 바뀌어도 답은 이 앱의 것이다
+    asked: Holder | None = None
     while time.monotonic() < deadline:
         if lock.claim(version):
             return _Outcome(_Kind.FREE)
         holder = lock.holder() or holder
+        if only is not None and holder is not None and holder.process != only:
+            return _Outcome(_Kind.REPLACED, holder)
         if exchange is None and holder is not None and holder.server:
             if not server_seen:
                 server_seen = True
                 deadline = time.monotonic() + ANSWER_SECONDS
             allow_foreground(holder.process.pid)
+            asked = holder
             exchange = _Exchange(holder.server, {"request": request, "version": version})
         if exchange is not None and exchange.ended.is_set():
             answer = exchange.answer or {}
             kind = _ANSWERS.get(str(answer.get("answer")))
             if kind is not None:
-                return _Outcome(kind, holder, bool(answer.get("downloading")))
+                return _Outcome(kind, asked, bool(answer.get("downloading")))
             exchange = None  # 연결하지 못했거나 답 없이 끊겼다 — 끝나는 중일 수 있어 다시 해 본다
         time.sleep(_POLL_SECONDS)
     return _Outcome(_Kind.SILENT, holder)
 
 
-def _wait_free(lock: InstanceLock, version: str, seconds: float) -> bool:
-    """켜져 있던 앱이 끝나 잠금을 얻을 때까지 기다린다. 한도 안에 얻으면 True."""
-    deadline = time.monotonic() + seconds
+def _ask_to_quit(lock: InstanceLock, version: str, leaving: Holder) -> _Outcome:
+    """사용자가 끝내기로 한 앱에 종료를 요청하고, 그 앱이 끝나 잠금을 얻을 때까지 기다린다.
+
+    한도가 지나면 ``SILENT``, 다른 실행이 잠금을 먼저 얻으면 ``REPLACED``다.
+    """
+    outcome = _ask(lock, "quit", version, leaving.process)
+    if outcome.kind is not _Kind.QUITTING:
+        return outcome
+    deadline = time.monotonic() + QUIT_SECONDS
     while not lock.claim(version):
+        now = lock.holder()
+        if now is not None and now.process != leaving.process:
+            return _Outcome(_Kind.REPLACED, now)
         if time.monotonic() >= deadline:
-            return False
+            return _Outcome(_Kind.SILENT, leaving)
         time.sleep(_POLL_SECONDS)
-    return True
+    return _Outcome(_Kind.FREE)
 
 
 def _force_end(lock: InstanceLock, version: str, holder: Holder | None) -> bool:
-    """응답하지 않는 앱과 그 엔진을 강제로 끝내고 잠금을 얻는다.
+    """응답하지 않는 앱과 그 엔진을 강제로 끝낸다. 그 앱이 끝났으면 True.
 
-    잠금 파일에 적힌 pid와 시작 시각이 모두 맞는 프로세스만 끝낸다. 아니면 아무것도 끝내지 않는다.
+    잠금 파일에 적힌 pid와 시작 시각이 모두 맞는 프로세스만 끝낸다. 아니면 아무것도 끝내지 않는다. 엔진은
+    잠금을 얻기 전에 정리한다 — 잠금을 얻으면 엔진 기록을 덮어쓰고, 다른 실행이 잠금을 먼저 얻어도 엔진은
+    남지 않아야 한다.
     """
     if holder is None:
-        return _wait_free(lock, version, 0.0)
+        return lock.claim(version)
     engines = [engine for engine in holder.engines if is_running(engine)]
     logger.warning("Ending the app that does not respond: pid %d", holder.process.pid)
-    ended = end_process(holder.process)
-    if not _wait_free(lock, version, FORCE_SECONDS if ended else 0.0):
+    if end_process(holder.process):
+        gone = _wait_gone(holder.process, FORCE_SECONDS)
+    else:  # 묻는 사이 스스로 끝났거나 끝낼 권한이 없다 — 잠금으로 가린다
+        now = lock.holder()
+        gone = lock.claim(version) or (now is not None and now.process != holder.process)
+    if not gone:
         logger.warning("Could not end the app that does not respond")
         return False
+    last = lock.holder()
+    if last is not None and last.process == holder.process:  # 정보를 읽은 뒤에 띄운 엔진
+        engines += [e for e in last.engines if e not in engines and is_running(e)]
     for engine in engines:
         end_group_after(engine, ENGINE_SECONDS)
+    return True
+
+
+def _wait_gone(process: ProcessMark, seconds: float) -> bool:
+    """프로세스가 끝날 때까지 기다린다. 한도 안에 끝나면 True."""
+    deadline = time.monotonic() + seconds
+    while is_running(process):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_SECONDS)
     return True
 
 

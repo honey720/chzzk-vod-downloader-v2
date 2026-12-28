@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from app.system.instance_channel import InstanceServer
@@ -84,7 +86,7 @@ class MainWindowDoor(QObject):
         """
         self._window.quitAgreed = True
         dialog = QApplication.activeModalWidget()
-        while dialog is not None and dialog.close():
+        while dialog is not None and _cancel(dialog):
             following = QApplication.activeModalWidget()
             if following is dialog:
                 break
@@ -94,6 +96,18 @@ class MainWindowDoor(QObject):
     def _closeWindow(self) -> None:
         if self._window.isVisible():
             self._window.close()
+
+
+def _cancel(dialog: QWidget) -> bool:
+    """대화상자를 취소로 닫는다. 닫혔으면 True.
+
+    ``close()``는 설정 창처럼 저장할지 되묻는 창에서 답을 기다리므로 ``reject()``를 부른다. 메시지 상자는
+    ``close()``가 취소 버튼을 누른 것과 같고, ``reject()``는 누른 버튼을 남기지 않는다.
+    """
+    if isinstance(dialog, QDialog) and not isinstance(dialog, QMessageBox):
+        dialog.reject()
+        return not dialog.isVisible()
+    return dialog.close()
 
 
 def answer_other_starts(

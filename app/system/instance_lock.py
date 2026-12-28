@@ -20,7 +20,7 @@ import sys
 import threading
 from dataclasses import dataclass, field, replace
 
-from app.system.process_identity import ProcessMark, mark_of
+from app.system.process_identity import ProcessMark, is_running, mark_of
 
 if sys.platform == "win32":
     import msvcrt
@@ -33,7 +33,6 @@ LOCK_NAME = "instance.lock"  # 데이터 폴더 안 잠금 파일 이름
 # Windows에서 잠그는 바이트의 자리 — 잠근 바이트는 다른 프로세스가 읽지 못하므로 내용보다 훨씬 뒤에 둔다
 _LOCK_OFFSET = 1 << 20
 _READ_LIMIT = 64 * 1024  # 읽을 내용의 상한(바이트) — 실제 내용은 1KB가 안 된다
-_KEPT_ENGINES = 4  # 적어 두는 엔진 수 — 새 엔진을 띄울 때 앞 엔진은 거의 끝나 있다
 
 
 @dataclass(frozen=True)
@@ -90,7 +89,7 @@ class InstanceLock:
         self._guard = threading.Lock()  # 엔진은 다른 스레드에서도 띄운다 — 정보 고치기를 하나씩
 
     def claim(self, version: str) -> bool:
-        """잠금을 얻어 본다. 기다리지 않는다.
+        """잠금을 얻어 본다. 기다리지 않는다. 이미 쥐고 있으면 그대로 True다.
 
         Args:
             version: 잠금을 얻으면 적을 이 앱의 버전
@@ -98,6 +97,8 @@ class InstanceLock:
         Returns:
             앱을 켜도 되는지. 다른 앱이 쥐고 있을 때만 False다. 판정할 수 없으면 까닭을 로그에 남기고 True
         """
+        if self._descriptor is not None:
+            return True
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -142,13 +143,16 @@ class InstanceLock:
                 self._write(replace(self._holder, server=server, language=language, theme=theme))
 
     def add_engine(self, pid: int) -> None:
-        """이 앱이 띄운 엔진 프로세스를 적는다. 잠금이 없거나 이미 끝난 프로세스면 적지 않는다."""
+        """이 앱이 띄운 엔진 프로세스를 적는다. 잠금이 없거나 이미 끝난 프로세스면 적지 않는다.
+
+        앞서 적은 엔진은 끝난 것만 뺀다 — 멈춘 엔진이 남아 있으면 새로 켠 앱이 함께 끝내야 한다.
+        """
         engine = mark_of(pid)
         with self._guard:
             if engine is None or self._holder is None:
                 return
-            engines = (*self._holder.engines, engine)[-_KEPT_ENGINES:]
-            self._write(replace(self._holder, engines=engines))
+            running = [kept for kept in self._holder.engines if is_running(kept)]
+            self._write(replace(self._holder, engines=(*running, engine)))
 
     def release(self) -> None:
         """잠금을 놓는다. 앱은 부르지 않는다 — 프로세스가 끝날 때 OS가 푼다."""

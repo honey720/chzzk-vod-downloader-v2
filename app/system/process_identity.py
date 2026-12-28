@@ -82,7 +82,8 @@ def end_group_after(leader: ProcessMark, wait: float) -> None:
     current = _started(leader.pid)
     if current is not None and current != leader.started:
         return  # 그 pid를 다른 프로세스가 받았다 — 같은 번호의 그룹은 엔진의 것이 아니다
-    # 그룹에 프로세스가 남아 있는 동안 그 번호는 다시 쓰이지 않는다 — 있으면 엔진의 그룹이다
+    # 그룹에 프로세스가 남아 있는 동안 그 번호는 다시 쓰이지 않는다. 그룹이 이미 비었으면 위의 확인과 아래
+    # 호출 사이에 번호가 다시 쓰일 수 있다 — 그룹을 확인과 함께 끝내는 API가 macOS에는 없어 이 틈은 남는다
     try:
         os.killpg(leader.pid, signal.SIGKILL)
     except ProcessLookupError:
