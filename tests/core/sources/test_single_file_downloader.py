@@ -327,13 +327,12 @@ def test_segments_are_placed_in_order_when_the_first_answers_last(tmp_path, monk
     assert_complete(Run(tmp_path, monkeypatch, reply).run())
 
 
-@pytest.mark.parametrize("waiting", [0, 700, None])
 def test_failed_front_segment_is_fetched_again_by_the_same_worker(
-    tmp_path: Path, monkeypatch, waiting: int | None
+    tmp_path: Path, monkeypatch
 ) -> None:
     """앞 번호가 응답 전에 세 번 실패해도 뒤 번호만으로 작업자가 다 차지 않고 끝나야 한다.
 
-    작업자 4 · 0번이 503 세 번 · 메모리 상한 0 · 700바이트 · 기본값
+    작업자 4 · 0번이 503 세 번
     """
     quick_retries(monkeypatch)
 
@@ -342,7 +341,6 @@ def test_failed_front_segment_is_fetched_again_by_the_same_worker(
         return Response(b"" if failed else request.body, status=503 if failed else 200)
 
     run = Run(tmp_path, monkeypatch, reply)
-    run.engine._waiting_bytes = waiting
     run.run()
 
     assert_complete(run)
@@ -389,10 +387,7 @@ def test_retry_waits_as_long_as_the_queue_would(tmp_path: Path, monkeypatch) -> 
     assert times[1] - times[0] >= 0.3
 
 
-@pytest.mark.parametrize("waiting", [0, None])
-def test_front_segment_that_keeps_failing_ends_every_worker(
-    tmp_path: Path, monkeypatch, waiting: int | None
-) -> None:
+def test_front_segment_that_keeps_failing_ends_every_worker(tmp_path: Path, monkeypatch) -> None:
     """앞 번호가 계속 404면 세 번 요청한 뒤 그 오류로 끝나고 기다리던 작업자도 끝나야 한다."""
     quick_retries(monkeypatch)
 
@@ -400,7 +395,6 @@ def test_front_segment_that_keeps_failing_ends_every_worker(
         return Response(request.body, status=404 if request.index == 0 else 200)
 
     run = Run(tmp_path, monkeypatch, reply)
-    run.engine._waiting_bytes = waiting
     run.run()
 
     assert [type(e) for e in run.failures] == [requests.HTTPError]
@@ -423,7 +417,6 @@ def test_waiting_workers_do_not_hide_a_lost_connection(tmp_path, monkeypatch, er
         return Response(request.body)
 
     run = Run(tmp_path, monkeypatch, reply)
-    run.engine._waiting_bytes = 0
     run.run()
 
     assert [type(e) for e in run.failures] == [NetworkLostError]
@@ -494,30 +487,32 @@ def test_segment_kept_apart_stays_in_the_output_folder(tmp_path, monkeypatch) ->
     assert not (scratch / "temp").exists()
 
 
-def test_waiting_bodies_stay_under_the_memory_limit(tmp_path: Path, monkeypatch) -> None:
-    """앞 번호를 기다리는 본문의 합이 상한에 닿으면 더 읽지 않아야 한다.
+def test_bodies_are_not_read_while_waiting_for_the_front(tmp_path: Path, monkeypatch) -> None:
+    """앞 번호의 자리가 없는 동안에는 본문을 첫 조각까지만 읽어야 한다.
 
-    0번은 나머지가 상한까지 받은 뒤 답한다. 상한 3,000바이트 · 조각 512바이트
+    0번은 나머지 작업자 셋이 기다리기 시작한 뒤 답한다
     """
     run = Run(tmp_path, monkeypatch)
-    run.engine._waiting_bytes = 3_000
-    boards = []
+    read: list[int] = []
+
+    class Counted(Response):
+        def iter_content(self, chunk_size: int = 0) -> Iterator[bytes]:
+            for chunk in super().iter_content(chunk_size):
+                read.append(len(chunk))
+                yield chunk
 
     def reply(request: Request) -> Response:
-        if request.index == 0:
-            boards.append(run.engine._board)
-            deadline = time.monotonic() + JOIN_SECONDS
-            while len(boards[0].waiting) < 3 and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert len(boards[0].waiting) == 3  # 나머지 작업자 셋이 읽기를 멈췄다
+        if request.index:
+            return Counted(request.body)
+        deadline = time.monotonic() + JOIN_SECONDS
+        while len(run.engine._board.waiting) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(run.engine._board.waiting) == 3
+        assert read == [512] * 3
         return Response(request.body)
 
     run.session.reply = reply
-    run.run()
-
-    assert_complete(run)
-    assert 3_000 - 512 < boards[0].peak <= 3_000
-    assert boards[0]._held == 0
+    assert_complete(run.run())
 
 
 # ================================================================ 옮겨 담기
@@ -608,13 +603,9 @@ def test_failed_remux_leaves_nothing(tmp_path: Path, monkeypatch) -> None:
 # ================================================================ 정지 · 일시정지 · 쓰기 실패
 
 
-@pytest.mark.parametrize("waiting", [0, None])
-def test_stop_ends_the_waiting_workers_and_removes_the_file(
-    tmp_path: Path, monkeypatch, waiting: int | None
-) -> None:
+def test_stop_ends_the_waiting_workers_and_removes_the_file(tmp_path: Path, monkeypatch) -> None:
     """앞 번호를 기다리는 동안 정지하면 모든 작업자가 끝나고 파일이 남지 않아야 한다."""
     run = Run(tmp_path, monkeypatch)
-    run.engine._waiting_bytes = waiting
 
     def reply(request: Request) -> Response:
         if request.index == 0:

@@ -5,11 +5,11 @@
 
 - ``FileTarget``: 임시 폴더의 파일 하나
 - ``SlotTarget``: 파일 하나 방식의 번호순 자리(core/engine/segment_slots.py). 앞 번호의 자리가 아직
-  없으면 본문을 메모리에 받으며 기다린다. 메모리의 상한(``SlotBoard``)을 넘으면 읽기를 멈춘다
+  없으면 본문을 읽지 않고 기다린다. 기다리는 동안 본문을 메모리에 받아 두는 방법은 받는 시간을
+  줄이지 못했다(응답이 늦음 · 앞 번호가 거듭 실패 · 느린 디스크에서 쟀다)
 """
 
 import os
-import threading
 from collections.abc import Callable
 from typing import BinaryIO, Protocol, Self
 
@@ -17,8 +17,6 @@ import core.engine.integrity as integrity
 from core.engine.segment_slots import SegmentFile, SlotTooSmallError, SlotWriter
 from core.utils.ffmpeg import read_in_chunks
 
-# 32MB — 앞 번호를 기다리는 본문을 메모리에 두는 상한. 다운로드 하나의 모든 작업자가 나눠 쓴다
-WAITING_BYTES = 32 * 1024 * 1024
 _PLACE_WAIT_SECONDS = 0.1  # 앞 번호를 기다리며 정지를 확인하는 간격(초)
 
 
@@ -70,7 +68,7 @@ class FileTarget:
 
 
 class SlotBoard:
-    """다운로드 하나의 자리들이 함께 쓰는 상태 — 자리가 정해진 번호 · 기다리는 작업자 · 메모리."""
+    """다운로드 하나의 자리들이 함께 쓰는 상태 — 자리가 정해진 번호 · 기다리는 작업자."""
 
     def __init__(
         self,
@@ -78,7 +76,6 @@ class SlotBoard:
         spill_path: Callable[[int], str],
         stopped: Callable[[], bool],
         now: Callable[[], float],
-        limit: int,
     ) -> None:
         """
         Args:
@@ -86,7 +83,6 @@ class SlotBoard:
             spill_path: 자리에 바로 쓸 수 없는 세그먼트를 둘 파일의 경로. 폴더는 여기서 만든다
             stopped: 다운로드가 정지했는지
             now: 단조 시계(초)
-            limit: 앞 번호를 기다리는 본문을 메모리에 두는 상한(바이트). 0이면 두지 않는다
         """
         self.file = file
         self.spill_path = spill_path
@@ -95,24 +91,6 @@ class SlotBoard:
         self.placed: set[int] = set()  # 자리가 정해진 번호 — 다시 받아도 뒤 번호를 막지 않는다
         self.moved: set[int] = set()  # 자리보다 길어 따로 둔 번호
         self.waiting: set[int] = set()  # 앞 번호를 기다리느라 받지 않는 작업자의 슬롯
-        self.peak = 0  # 메모리에 둔 본문의 최댓값(바이트)
-        self._limit = limit
-        self._held = 0
-        self._lock = threading.Lock()
-
-    def hold(self, size: int) -> bool:
-        """본문 size바이트를 메모리에 둘 몫을 얻는다. 상한을 넘으면 거짓이다."""
-        with self._lock:
-            if self._held + size > self._limit:
-                return False
-            self._held += size
-            self.peak = max(self.peak, self._held)
-            return True
-
-    def drop(self, size: int) -> None:
-        """``hold``로 얻은 몫을 돌려준다."""
-        with self._lock:
-            self._held -= size
 
 
 class SlotTarget:
@@ -135,8 +113,6 @@ class SlotTarget:
         self._part_num = part_num
         self._writer: SlotWriter | None = None
         self._spill: BinaryIO | None = None
-        self._chunks: list[bytes] = []  # 자리를 기다리며 메모리에 둔 본문
-        self._held = 0  # _chunks의 크기(바이트)
         self._received = 0
 
     def __enter__(self) -> Self:
@@ -149,13 +125,12 @@ class SlotTarget:
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        self._release()
         for opened in (self._writer, self._spill):
             if opened is not None:
                 opened.close()
 
     def write(self, chunk: bytes) -> float:
-        """조각을 이어 쓴다. 앞 번호의 자리가 없으면 메모리에 두고, 상한을 넘으면 기다린다.
+        """조각을 이어 쓴다. 앞 번호의 자리가 없으면 정해질 때까지 기다린다.
 
         정지했으면 쓰지 않고 돌아온다. 부르는 쪽이 다음 조각 전에 정지를 확인한다.
 
@@ -168,28 +143,20 @@ class SlotTarget:
             raise integrity.TruncatedSegmentError(
                 f"세그먼트 {self._index}: Content-Length {self._length}보다 본문이 길다"
             )
-        waited = 0.0
-        if not self._settled and not self._place(0):
-            if self._board.hold(len(chunk)):
-                self._held += len(chunk)
-                self._chunks.append(chunk)
-                return 0.0
-            waited = self._wait()
+        waited = 0.0 if self._settled else self._wait()
         if self._settled:
             self._sink.write(chunk)
         return waited
 
     def finish(self, size: int) -> bool:
-        """구조를 확인하고 받은 세그먼트로 적는다. 자리가 없으면 정해질 때까지 기다린다.
+        """구조를 확인하고 받은 세그먼트로 적는다.
 
         Raises:
             TruncatedSegmentError: 본문이 온전하지 않은 경우
             OSError: 파일을 쓰지 못한 경우
         """
         if not self._settled:
-            self._wait()
-            if not self._settled:
-                return False
+            return False
         if self._spill is not None:
             return self._finish_spill(size)
         with self._board.file.open_segment(self._index) as f:
@@ -210,7 +177,7 @@ class SlotTarget:
         return self._writer if self._writer is not None else self._spill
 
     def _place(self, timeout: float) -> bool:
-        """자리를 정하고 메모리에 둔 본문을 쓴다. 앞 번호의 자리가 아직 없으면 거짓이다."""
+        """자리를 정한다. 앞 번호의 자리가 아직 없으면 거짓이다."""
         try:
             self._writer = self._board.file.place(self._index, self._length, timeout)
         except SlotTooSmallError:
@@ -218,9 +185,6 @@ class SlotTarget:
         if not self._settled:
             return False
         self._board.placed.add(self._index)
-        for chunk in self._chunks:
-            self._sink.write(chunk)
-        self._release()
         return True
 
     def _wait(self) -> float:
@@ -234,10 +198,6 @@ class SlotTarget:
         finally:
             board.waiting.discard(self._part_num)
         return board.now() - started
-
-    def _release(self) -> None:
-        self._board.drop(self._held)
-        self._chunks, self._held = [], 0
 
     def _open_spill(self) -> None:
         path = self._board.spill_path(self._index)

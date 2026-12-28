@@ -25,7 +25,6 @@ import shutil
 import time as tm
 from collections.abc import Callable, Iterator
 
-import core.sources.segment_target as segment_target
 from core.engine.base import (
     DISK_SPACE_SHORT_WHOLE,
     BaseDownloader,
@@ -42,7 +41,7 @@ from core.media.hls import parse_media_playlist
 from core.media.moov_builder import PlacedSegment, build_moov
 from core.media.mp4 import Mp4Error
 from core.models.events import ProgressEvent
-from core.sources.segment_target import SegmentTarget, SlotBoard, SlotTarget
+from core.sources.segment_target import FileTarget, SegmentTarget, SlotBoard, SlotTarget
 from core.utils.ffmpeg import read_in_chunks
 from core.utils.paths import segment_file_path_for, temp_dir_for
 
@@ -88,7 +87,6 @@ class SingleFileDownloader(BaseDownloader):
 
     temp_dir: str
     _segment_path: Callable[[int], str]
-    _waiting_bytes: int | None = None  # 테스트가 바꾸는 메모리 상한. None이면 모듈의 값
 
     def __init__(self, data, logger, **callbacks) -> None:
         super().__init__(data, logger, **callbacks)
@@ -141,14 +139,7 @@ class SingleFileDownloader(BaseDownloader):
         room = moov_room(sum(self._durations), segments, rate)
         self._part_path = segment_file_path_for(self.s.output_path)
         file = SegmentFile.create(self._part_path, (init,), segments, room)
-        limit = self._waiting_bytes
-        self._board = SlotBoard(
-            file,
-            self._segment_path,
-            self._stop_requested,
-            self._now,
-            segment_target.WAITING_BYTES if limit is None else limit,
-        )
+        self._board = SlotBoard(file, self._segment_path, self._stop_requested, self._now)
         shutil.rmtree(self.temp_dir)  # 초기화 세그먼트는 파일 안에 있다
         # 따로 두는 세그먼트는 여유 공간을 확인한 산출물 폴더에 둔다
         self.temp_dir = temp_dir_for(self.s.output_path)
@@ -165,7 +156,7 @@ class SingleFileDownloader(BaseDownloader):
     def _segment_target(self, index: int, length: int | None, part_num: int) -> SegmentTarget:
         """세그먼트 하나를 받을 자리. length는 응답이 알린 본문의 길이(바이트)다."""
         if self._board is None:
-            return segment_target.FileTarget(self._segment_path(index))
+            return FileTarget(self._segment_path(index))
         return SlotTarget(self._board, index, length, part_num)
 
     def _watched_item(self, item, part_num: int) -> int:
