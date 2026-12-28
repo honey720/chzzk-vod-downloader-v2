@@ -31,7 +31,7 @@ PLR0912 = ["BaseDownloader._requeue_failed", "BaseDownloader.run"]
 C901 = ["_request_error"]
 
 ["core/media/fmp4.py"]
-C901 = ["_parse_init_segment", "_read_run", "_read_track_fragment", "read_media_segment"]
+C901 = ["_parse_init_segment"]
 PLR0912 = ["_parse_init_segment"]
 
 ["core/media/hls.py"]
