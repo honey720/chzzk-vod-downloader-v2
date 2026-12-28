@@ -152,6 +152,39 @@ def test_sample_count_beyond_the_box_is_rejected() -> None:
     assert caught.value.message_key == MP4_INVALID
 
 
+def _with_cut_box(kind: bytes, body: int) -> bytes:
+    """kind 상자의 본문을 body바이트로 자르고 감싸는 상자의 크기를 맞춘 세그먼트."""
+    data = bytearray(_segment([Run([Sample(size=7)], data_offset=100)], default_size=20))
+    at = data.index(kind) - 4
+    cut = struct.unpack_from(">I", data, at)[0] - 8 - body
+    del data[at + 8 + body : at + 8 + body + cut]
+    for box in (b"moof", b"traf", kind):
+        place = data.index(box) - 4
+        struct.pack_into(">I", data, place, struct.unpack_from(">I", data, place)[0] - cut)
+    return bytes(data)
+
+
+@pytest.mark.parametrize(("kind", "body"), [(b"tfdt", 0), (b"tfdt", 8), (b"tfhd", 8), (b"trun", 8)])
+def test_cut_box_is_not_read_into_the_next(kind: bytes, body: int) -> None:
+    """tfdt · tfhd · trun의 칸이 잘려 있으면 다음 상자의 bytes를 값으로 읽지 않고 거부해야 한다.
+
+    tfdt 버전 1은 본문 12바이트, tfhd는 기본 크기 칸까지 12바이트, trun은 위치 칸까지 12바이트가 필요
+    """
+    with pytest.raises(Mp4Error) as caught:
+        read_sample_runs(_reader(_with_cut_box(kind, body)), _video_init())
+    assert caught.value.message_key == MP4_INVALID
+
+
+def test_missing_base_data_offset_is_rejected() -> None:
+    """tfhd가 base-data-offset을 선언했는데 칸이 없으면 다음 상자를 위치로 읽지 않고 거부해야 한다."""
+    data = bytearray(_segment([Run([Sample(size=7)], data_offset=100)]))
+    at = data.index(b"tfhd")
+    data[at + 5 : at + 8] = b"\x00\x00\x01"
+    with pytest.raises(Mp4Error) as caught:
+        read_sample_runs(_reader(bytes(data)), _video_init())
+    assert caught.value.message_key == MP4_INVALID
+
+
 def test_missing_start_time_is_rejected() -> None:
     """tfdt가 없으면 시작 시각을 추정하지 않고 거부해야 한다."""
     data = _segment([Run([Sample(size=7)], data_offset=100)], decode_time=None)

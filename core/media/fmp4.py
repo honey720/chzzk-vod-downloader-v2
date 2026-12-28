@@ -526,7 +526,7 @@ class _Fragment(NamedTuple):
     """traf 하나의 머리."""
 
     track_id: int
-    header: int  # tfhd 본문의 시작
+    header: tuple[int, int]  # tfhd 본문의 (시작, 끝)
     flags: int  # tfhd의 플래그
     decode_time: int | None  # tfdt의 시작 DTS(틱). 상자가 없으면 None
     truns: list[tuple[int, int]]  # trun마다의 (본문 시작, 본문 끝)
@@ -543,19 +543,31 @@ class _RunHead(NamedTuple):
     position: int  # 샘플마다의 칸이 시작하는 위치
 
 
+def _field(data: bytes, layout: str, position: int, end: int) -> int:
+    """상자 안의 칸 하나를 읽는다. 칸이 상자의 끝(end)을 넘으면 거부한다.
+
+    끝을 보지 않으면 잘린 상자에서 다음 상자의 머리를 값으로 읽는다.
+    """
+    if position + struct.calcsize(layout) > end:
+        raise Mp4Error(MP4_INVALID, "상자의 칸이 잘렸다")
+    return struct.unpack_from(layout, data, position)[0]
+
+
 def _read_fragment(data: bytes, start: int, end: int) -> _Fragment:
     header = decode_time = None
     truns = []
     for kind, body, body_end in _boxes(data, start, end):
         if kind == b"tfhd":
-            header = body
+            header = (body, body_end)
         elif kind == b"tfdt":
-            decode_time = struct.unpack_from(">Q" if data[body] == 1 else ">I", data, body + 4)[0]
+            layout = ">Q" if _field(data, ">B", body, body_end) == 1 else ">I"
+            decode_time = _field(data, layout, body + 4, body_end)
         elif kind == b"trun":
             truns.append((body, body_end))
     if header is None:
         raise Mp4Error(MP4_INVALID, "traf에 tfhd가 없다")
-    flags, track_id = struct.unpack_from(">II", data, header)
+    flags = _field(data, ">I", *header)
+    track_id = _field(data, ">I", header[0] + 4, header[1])
     return _Fragment(track_id, header, flags & 0xFFFFFF, decode_time, truns)
 
 
@@ -569,27 +581,27 @@ def _fragment_defaults(data: bytes, fragment: _Fragment, track: Fmp4Track) -> _D
     """tfhd에 있으면 그 값, 없으면 trex의 기본값."""
     # tfhd의 선택 칸은 플래그 순서대로 놓인다
     flags = fragment.flags
-    position = fragment.header + 8
+    position = fragment.header[0] + 8
     position += 8 if flags & _TFHD_BASE_DATA_OFFSET else 0
     position += 4 if flags & _TFHD_SAMPLE_DESCRIPTION else 0
     values = [track.default_duration, track.default_size, track.default_flags]
     for place, bit in enumerate((_TFHD_DEFAULT_DURATION, _TFHD_DEFAULT_SIZE, _TFHD_DEFAULT_FLAGS)):
         if flags & bit:
-            values[place] = struct.unpack_from(">I", data, position)[0]
+            values[place] = _field(data, ">I", position, fragment.header[1])
             position += 4
     return _Defaults(*values)
 
 
-def _read_run_head(data: bytes, body: int) -> _RunHead:
-    flags = struct.unpack_from(">I", data, body)[0] & 0xFFFFFF
-    count = struct.unpack_from(">I", data, body + 4)[0]
+def _read_run_head(data: bytes, body: int, body_end: int) -> _RunHead:
+    flags = _field(data, ">I", body, body_end) & 0xFFFFFF
+    count = _field(data, ">I", body + 4, body_end)
     position = body + 8
     data_offset = first_flags = None
     if flags & _TRUN_DATA_OFFSET:
-        data_offset = struct.unpack_from(">i", data, position)[0]
+        data_offset = _field(data, ">i", position, body_end)
         position += 4
     if flags & _TRUN_FIRST_SAMPLE_FLAGS:
-        first_flags = struct.unpack_from(">I", data, position)[0]
+        first_flags = _field(data, ">I", position, body_end)
         position += 4
     return _RunHead(data[body], flags, count, data_offset, first_flags, position)
 
@@ -616,7 +628,9 @@ def _read_run(
 ) -> int:
     """trun 하나의 샘플을 run에 더하고, 이어지는 trun의 시작 DTS를 돌려준다."""
     default_duration, default_size, default_flags = defaults
-    version, flags, count, _data_offset, first_flags, position = _read_run_head(data, body)
+    version, flags, count, _data_offset, first_flags, position = _read_run_head(
+        data, body, body_end
+    )
     has_duration = bool(flags & _TRUN_SAMPLE_DURATION)
     has_size = bool(flags & _TRUN_SAMPLE_SIZE)
     has_flags = bool(flags & _TRUN_SAMPLE_FLAGS)
@@ -667,7 +681,7 @@ def _moof_runs(
         defaults = _fragment_defaults(data, fragment, limit.track)
         base = position = _data_base(data, fragment, moof_offset, first=number == 0)
         for body, body_end in fragment.truns:
-            head = _read_run_head(data, body)
+            head = _read_run_head(data, body, body_end)
             if head.data_offset is not None:
                 position = base + head.data_offset
             if position < 0:
@@ -688,7 +702,7 @@ def _data_base(data: bytes, fragment: _Fragment, moof_offset: int, *, first: boo
     추정하지 않고 거부한다.
     """
     if fragment.flags & _TFHD_BASE_DATA_OFFSET:
-        return struct.unpack_from(">Q", data, fragment.header + 8)[0]
+        return _field(data, ">Q", fragment.header[0] + 8, fragment.header[1])
     if first or fragment.flags & _TFHD_DEFAULT_BASE_IS_MOOF:
         return moof_offset
     raise Mp4Error(MP4_UNSUPPORTED, "샘플 위치의 기준이 앞 traf에 걸려 있다")

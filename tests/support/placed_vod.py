@@ -72,6 +72,7 @@ class Vod:
         video_rate: int = VIDEO_RATE,
         audio: bool = True,
         video_edits: list[tuple[int, int]] | None = None,
+        audio_edits: list[tuple[int, int]] | None = None,
     ) -> None:
         """초기화 세그먼트를 더한다. 뒤이어 더하는 세그먼트는 이것에 걸린다."""
         config = video_config.ljust(8, b"\0")
@@ -86,6 +87,7 @@ class Vod:
             tracks.append(
                 InitTrack(
                     AUDIO_ID, b"soun", AUDIO_RATE, b"mp4a", config=bytes(28),
+                    edits=audio_edits,
                     minf_other=full_box(b"smhd", bytes(4)),
                 )
             )  # fmt: skip

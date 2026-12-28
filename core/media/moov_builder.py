@@ -70,7 +70,7 @@ def build_moov(inits: Sequence[bytes], segments: Iterable[PlacedSegment]) -> byt
         segments: 재생 순서의 세그먼트. 산출물 안의 위치도 그 순서여야 한다
 
     Raises:
-        Mp4Error: 영상 샘플이 없거나, 위치가 뒤로 가거나, 상자가 손상된 경우(``MP4_INVALID``).
+        Mp4Error: 표시되는 영상 샘플이 없거나, 위치가 뒤로 가거나, 상자가 손상된 경우(``MP4_INVALID``).
             초기화 세그먼트끼리 트랙 구성 · timescale · 편집 목록이 다르거나 샘플 설명이 하나가
             아니면 ``MP4_UNSUPPORTED``
     """
@@ -115,7 +115,8 @@ class _TrackTables:
         self.lead = 0  # 산출물의 PTS를 늦춘 틱 — ``finish``가 정한다
         self.last = 0  # 마지막 샘플의 DTS(틱)
         self.last_duration = 0
-        self.shown_from: int | None = None  # 가장 이른 PTS(틱). 샘플이 없으면 None
+        self.hidden = track.media_time * scale  # 원본의 편집 목록이 가린 앞부분의 끝(틱)
+        self.shown_from: int | None = None  # 처음 표시되는 시각(틱). 모두 가려졌으면 None
         self.last_shown = 0  # 마지막 샘플의 PTS(틱)
         self.shown_until = 0  # 가장 늦은 표시 끝(틱). 길이가 정해지지 않은 마지막 샘플은 뺀다
 
@@ -144,10 +145,12 @@ class _TrackTables:
         """마지막 샘플과 표시 범위를 run까지 늘린다."""
         times = list(accumulate(run.durations[:-1], initial=run.start))
         shown = list(map(add, times, run.composition))
-        earliest = min(shown)
-        self.shown_from = earliest if self.shown_from is None else min(self.shown_from, earliest)
-        ends = map(add, shown[:-1], run.durations)
-        self.shown_until = max(self.shown_until, max(ends, default=0))
+        ends = list(map(add, shown, run.durations))
+        starts = [max(at, self.hidden) for at, end in zip(shown, ends) if end > self.hidden]
+        if starts:
+            known = [] if self.shown_from is None else [self.shown_from]
+            self.shown_from = min(starts + known)
+        self.shown_until = max(self.shown_until, max(ends[:-1], default=0))
         self.last, self.last_shown = times[-1], shown[-1]
         self.last_duration = run.durations[-1]
 
@@ -187,14 +190,15 @@ class _TrackTables:
 
     @property
     def shown_start(self) -> int:
-        """실제로 표시되는 첫 시각(틱) — 원본의 편집 목록이 가린 앞부분은 뺀다."""
-        return max(self.shown_from or 0, self.track.media_time * self.scale)
+        """실제로 표시되는 첫 시각(틱) — 표시되는 샘플이 있는 트랙에서만 부른다."""
+        if self.shown_from is None:
+            raise Mp4Error(MP4_INVALID, "표시되는 샘플이 없다")
+        return self.shown_from
 
     @property
     def start_seconds(self) -> Fraction:
         """원본의 시간축에서 표시가 시작하는 시각(초)."""
-        hidden = self.track.media_time * self.scale
-        return self.track.empty_edit + Fraction(self.shown_start - hidden, self.timescale)
+        return self.track.empty_edit + Fraction(self.shown_start - self.hidden, self.timescale)
 
     def boxes(self) -> bytes:
         """stbl에서 샘플 설명 뒤에 놓이는 표들. ``finish`` 뒤에 부른다."""
@@ -248,8 +252,8 @@ def _scaled(run: SampleRun, scale: int) -> SampleRun:
 def _after(run: SampleRun, last: int) -> SampleRun:
     """앞 샘플의 DTS(last)와 겹치는 묶음을 그 뒤로 민다. 겹치지 않으면 그대로다.
 
-    ffmpeg의 muxer와 같은 규칙이다 — DTS는 적어도 바로 앞의 다음 틱이고, PTS는 원래 값을
-    지키되 DTS보다 앞서지 않는다.
+    ffmpeg의 muxer와 같은 규칙이다 — DTS는 적어도 바로 앞의 다음 틱이고, 밀린 샘플의 PTS는
+    원래 값을 지키되 DTS보다 앞서지 않는다. 밀리지 않은 샘플은 PTS도 그대로다.
     """
     if run.start > last:
         return run
@@ -258,7 +262,7 @@ def _after(run: SampleRun, last: int) -> SampleRun:
     for dts, shift in zip(source, run.composition):
         last = max(dts, last + 1)
         times.append(last)
-        composition.append(max(dts + shift, last) - last)
+        composition.append(shift if last == dts else max(dts + shift, last) - last)
     durations = array.array("I", [after - before for before, after in pairwise(times)])
     durations.append(run.durations[-1])
     return replace(run, start=times[0], durations=durations, composition=composition)
@@ -372,9 +376,10 @@ def _build_moov(inits: Sequence[bytes], segments: Iterable[PlacedSegment]) -> by
         numbers = descriptions.numbers[segment.init]
         for run in segment.runs:
             collected[run.handler].add(run, segment.offset, numbers[run.handler])
-    tables = {kind: made for kind, made in collected.items() if made.sizes}
+    # 샘플이 없거나 모두 편집 목록에 가려진 트랙은 뺀다
+    tables = {kind: made for kind, made in collected.items() if made.shown_from is not None}
     if "vide" not in tables:
-        raise Mp4Error(MP4_INVALID, "영상 샘플이 없다")
+        raise Mp4Error(MP4_INVALID, "표시되는 영상 샘플이 없다")
     for made in tables.values():
         made.finish()
 

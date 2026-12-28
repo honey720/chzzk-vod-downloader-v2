@@ -239,6 +239,42 @@ def test_shortened_last_sample_shortens_the_shown_length() -> None:
     assert struct.unpack_from(">I", tracks[b"vide"][b"mdhd"], 16)[0] == 2 * FRAME
 
 
+def test_start_is_the_first_frame_after_the_hidden_part() -> None:
+    """편집 목록이 가린 끝과 다음 프레임 사이가 비면 그 프레임이 0초여야 한다.
+
+    PTS 0 · 512 · 768 · 길이 256 · media_time 384 -> 산출물의 media_time 512 · 길이 512
+    """
+    vod = Vod()
+    vod.add_init(audio=False, video_edits=[(0, 384)])
+    vod.add_segment([(Samples(0, [FRAME] * 3, {0}, [0, FRAME, FRAME]), None)])
+    _, tracks = _build(vod)
+    assert _shown(tracks, b"vide") == [(2 * FRAME, 2 * FRAME)]
+
+
+def test_sample_that_was_not_pushed_keeps_its_presentation_time() -> None:
+    """겹친 묶음에서도 DTS가 밀리지 않은 샘플은 PTS가 원본과 같아야 한다.
+
+    앞의 마지막 DTS 512, 뒤의 DTS 256 · 512 · 768 · 1024 · PTS − DTS = 0 · 0 · −128 · 0
+    -> 뒤의 PTS 513 · 514 · 640 · 1024
+    """
+    vod = Vod()
+    vod.add_init(audio=False)
+    vod.add_segment([(Samples(0, [FRAME] * 3, {0}), None)])
+    vod.add_segment([(Samples(FRAME, [FRAME] * 4, {0}, [0, 0, -128, 0]), None)])
+    output, tracks = _build(vod)
+    found = read_samples(output, tracks[b"vide"])[3:]
+    assert [sample.pts for sample in found] == [513, 514, 640, 1024]
+
+
+def test_track_hidden_entirely_is_left_out() -> None:
+    """오디오가 모두 편집 목록에 가려지면 오디오 트랙 없이 영상만 있어야 한다."""
+    vod = Vod()
+    vod.add_init(audio_edits=[(0, 2 * AAC)])
+    vod.add_segment([(Samples(0, [FRAME] * 3, {0}), Samples(0, [AAC]))])
+    _, tracks = _build(vod)
+    assert list(tracks) == [b"vide"]
+
+
 def test_all_key_frames_leave_out_the_sync_table() -> None:
     """모든 프레임이 키프레임이면 stss를 쓰지 않아야 한다."""
     vod = Vod()
