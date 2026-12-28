@@ -351,6 +351,29 @@ def test_failed_front_segment_is_fetched_again_by_the_same_worker(
     assert run.data.failed_threads == 3
 
 
+def test_time_spent_on_a_front_retry_is_not_judged(tmp_path: Path, monkeypatch) -> None:
+    """앞 번호가 다시 받기를 기다린 표본은 스레드 수의 판단에 들어가지 않아야 한다."""
+    run = Run(tmp_path, monkeypatch)
+    engine = run.engine
+    engine.s.max_threads = 40
+    engine.s.speed_mb, engine._sample_seconds = 10.0, 1.0
+    engine._adjust_threads()
+    judged: list[float] = []
+    monkeypatch.setattr(engine._threads, "step", lambda _now, speed: judged.append(speed))
+
+    engine._front_waits.add(0)
+    engine._front_held = True
+    engine.s.speed_mb = 0.0
+    engine._adjust_threads()  # 기다리는 중
+    engine._front_waits.discard(0)
+    engine._adjust_threads()  # 표본의 앞부분에서 기다렸다
+    assert judged == []
+
+    engine.s.speed_mb = 12.0
+    engine._adjust_threads()
+    assert judged == [12.0]
+
+
 def test_retry_waits_as_long_as_the_queue_would(tmp_path: Path, monkeypatch) -> None:
     """이 작업자가 다시 받을 때도 공통 엔진이 정한 대기가 지난 뒤 요청해야 한다."""
     times: list[float] = []

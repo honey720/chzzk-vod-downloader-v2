@@ -36,6 +36,7 @@ from core.engine.base import (
 )
 from core.engine.segment_slots import SegmentFile, moov_room
 from core.engine.segment_space import SpaceNeed, check_space
+from core.engine.thread_control import EVAL_SECONDS
 from core.media.fmp4 import parse_init_segment, read_sample_runs
 from core.media.hls import parse_media_playlist
 from core.media.moov_builder import PlacedSegment, build_moov
@@ -96,6 +97,8 @@ class SingleFileDownloader(BaseDownloader):
         self._part_path: str | None = None  # 받는 동안의 파일 — 정리가 지운다
         # 대기열로 보내지 않고 이 작업자가 다시 받을 항목 → 다시 받을 수 있는 시각(_retry_now 기준)
         self._own_retries: dict[object, float] = {}
+        self._front_held = False  # 직전 표본 뒤로 앞 번호가 다시 받기를 기다렸는가
+        self._front_waits: set[int] = set()  # 다시 받기를 기다리는 작업자의 슬롯
 
     # ============ 준비 ============
 
@@ -104,6 +107,8 @@ class SingleFileDownloader(BaseDownloader):
         self._refusal = "not planned"
         self._board = self._part_path = None
         self._own_retries = {}
+        self._front_held = False
+        self._front_waits = set()
         self.postprocess_kind = type(self).postprocess_kind
 
     def _plan_single_file(self, playlist_text: str) -> tuple[float, ...]:
@@ -179,14 +184,34 @@ class SingleFileDownloader(BaseDownloader):
             ready_at = self._own_retries.pop(item, None)
         if ready_at is None:
             return False
-        while not self._stop_requested() and not self._fatal_claimed:
-            if self._retry_now() >= max(ready_at, self._link_down_until):
-                with self.lock:
-                    self._failing_slots.discard(part_num)  # 새 요청은 아직 실패하지 않았다 (#329)
-                self._log_item_start(part_num, item)
-                return True
-            tm.sleep(_RETRY_POLL_SECONDS)
-        return False
+        self._front_waits.add(part_num)
+        self._front_held = True
+        try:
+            while not self._stop_requested() and not self._fatal_claimed:
+                if self._retry_now() >= max(ready_at, self._link_down_until):
+                    with self.lock:
+                        # 새 요청은 아직 실패하지 않았다 (#329)
+                        self._failing_slots.discard(part_num)
+                    self._log_item_start(part_num, item)
+                    return True
+                tm.sleep(_RETRY_POLL_SECONDS)
+            return False
+        finally:
+            self._front_waits.discard(part_num)
+
+    def _adjust_threads(self) -> None:
+        """앞 번호가 다시 받기를 기다린 표본은 스레드 수의 판단에서 뺀다.
+
+        그동안 다른 작업자도 멈춰 처리량이 떨어진다. 스레드를 늘린 효과가 없는 것으로 읽으면 처음
+        수로 되돌리고 10초를 다시 잰다. 일시정지한 시간과 같은 방법으로 뺀다.
+        """
+        held, self._front_held = self._front_held, bool(self._front_waits)
+        if not held or self._threads is None:
+            super()._adjust_threads()
+            return
+        self._threads.shift(self._sample_seconds)
+        self._binner.clear()
+        self._threads.skip(self._now(), EVAL_SECONDS)
 
     def _requeue_failed(self, item, part_num: int, exc: BaseException) -> _Requeue:
         """공통 엔진의 결정을 따르되, 자리가 없는 번호는 대기열에서 빼 이 작업자가 다시 받는다.
