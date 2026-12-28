@@ -189,8 +189,6 @@ def start_notice_app(running: Holder | None) -> list[QTranslator]:
     """
     global app
     app = QApplication(sys.argv)
-    # 묻는 창이 닫힐 때 앱 종료가 예약되면, 이어서 켠 메인 창이 뜨자마자 끝난다
-    app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(resource_path("resources/icon.png")))
     apply_theme(app, running.theme if running is not None else "system")
     language = running.language if running is not None else "system"
@@ -198,10 +196,9 @@ def start_notice_app(running: Holder | None) -> list[QTranslator]:
 
 
 def end_notice_app(translators: list[QTranslator]) -> None:
-    """묻는 창을 다 쓴 뒤 앱을 처음 상태로 되돌린다 — 이어서 자기 설정으로 켠다."""
+    """묻는 창의 번역기를 떼어 낸다 — 이어서 켜는 앱은 자기 설정의 언어로 다시 설치한다."""
     for translator in translators:
         app.removeTranslator(translator)
-    app.setQuitOnLastWindowClosed(True)
 
 
 if __name__ == "__main__":

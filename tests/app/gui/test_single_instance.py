@@ -2,6 +2,7 @@
 
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -234,7 +235,8 @@ def test_silent_app_is_left_alone_when_the_user_closes_the_notice(start, tmp_pat
 def test_silent_app_and_its_engine_end_when_the_user_chooses_so(start, tmp_path: Path) -> None:
     """응답하지 않는 앱을 끝내기로 고르면 그 앱과 엔진이 끝나고 새 앱이 켜져야 한다.
 
-    첫 앱 engine → hang · 한도 1초 · 끝내기 -> 첫 앱 · 엔진 프로세스 없음, 둘째 ready
+    첫 앱 engine(macOS · Linux는 엔진도 멈춰 둠) → hang · 한도 1초 · 끝내기
+    -> 첫 앱 · 엔진 프로세스 없음, 둘째 ready
     """
     first = start()
     first.line("ready")
@@ -242,15 +244,20 @@ def test_silent_app_and_its_engine_end_when_the_user_chooses_so(start, tmp_path:
     holder = _holder(tmp_path / "home")
     [engine] = holder.engines
     assert is_running(engine), "전제: 엔진이 돌고 있다"
+    if sys.platform != "win32":
+        os.kill(engine.pid, signal.SIGSTOP)  # 명령 파이프 EOF를 받아도 스스로 끝나지 못한다
     first.tell("hang")
 
-    second = start(TEST_ANSWER_SECONDS="1", TEST_CHOICE="end")
+    try:
+        second = start(TEST_ANSWER_SECONDS="1", TEST_CHOICE="end")
 
-    second.line("ready")
-    assert len(second.said("notice")) == 1
-    assert not is_running(holder.process)
-    assert not is_running(engine)
-    assert _holder(tmp_path / "home").process != holder.process
+        second.line("ready")
+        assert len(second.said("notice")) == 1
+        assert not is_running(holder.process)
+        assert not is_running(engine)
+        assert _holder(tmp_path / "home").process != holder.process
+    finally:
+        end_process(engine)  # 실패했으면 멈춰 둔 엔진이 남는다
 
 
 def test_other_version_asks_and_leaves_the_running_app_when_closed(start, tmp_path: Path) -> None:
