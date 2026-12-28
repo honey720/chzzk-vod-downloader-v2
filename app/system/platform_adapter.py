@@ -253,3 +253,22 @@ def show_startup_error(title: str, text: str) -> None:
             pass
     if sys.stderr is not None:  # 콘솔 없는 실행이면 None이다
         print(f"{title}: {text}", file=sys.stderr)
+
+
+def allow_foreground(pid: int) -> None:
+    """다른 프로세스가 자기 창을 맨 앞으로 가져올 수 있게 허락한다 — Windows에서만 움직인다 (#917).
+
+    Windows는 사용자가 쓰고 있지 않은 프로세스가 창을 앞으로 가져오는 것을 막는다. 사용자가 방금 켠 이
+    프로세스에는 그 권한이 있어 넘겨줄 수 있다(``AllowSetForegroundWindow``). 넘기지 못해도 예외를 내지
+    않는다 — 그때는 켜져 있는 앱의 작업 표시줄 단추가 깜빡인다.
+    """
+    import ctypes
+
+    loader = getattr(ctypes, "WinDLL", None)  # Windows에만 있다
+    if loader is None:
+        return
+    try:
+        allowed = loader("user32").AllowSetForegroundWindow(ctypes.c_uint32(pid))
+    except (OSError, AttributeError):
+        return
+    logger.debug("창을 앞으로 가져올 권한 넘기기: %s", "됨" if allowed else "안 됨")
