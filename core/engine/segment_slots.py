@@ -48,6 +48,7 @@ _SLOT_BYTES = _STATE_AT + _STATE.size + 4
 _INIT, _MEDIA = b"init", b"medi"  # 자리의 종류
 
 _SCAN_BYTES = 1024 * 1024  # 1MB — 다시 열 때 본문을 읽는 단위
+_ERASE_BYTES = 1024 * 1024  # 1MB — 남은 옛 본문을 0으로 덮는 단위
 
 # moov 자리의 어림에 쓰는 값
 _AUDIO_SAMPLES_PER_SECOND = 48_000 / 1_024  # 48kHz AAC
@@ -426,8 +427,11 @@ class SlotWriter:
             raise TruncatedSegmentError(
                 f"세그먼트 {self._index}: {slot.size}바이트인데 받은 본문은 {self._written}바이트다"
             )
-        if slot.size < slot.capacity:  # 전에 쓰다 만 더 긴 본문의 끝이 산출물에 남지 않게 한다
-            _write_at(self._handle, slot.offset + slot.size, bytes(slot.capacity - slot.size))
+        # 전에 쓰다 만 더 긴 본문의 끝이 산출물에 남지 않게 한다. 자리의 크기는 앞 응답이 알린 값이라
+        # 한꺼번에 메모리에 만들지 않는다
+        for at in range(slot.size, slot.capacity, _ERASE_BYTES):
+            size = min(_ERASE_BYTES, slot.capacity - at)
+            _write_at(self._handle, slot.offset + at, bytes(size))
         slot.crc = self._crc
         self._write_state(_slot_state(slot))
         self._file._finished(slot)

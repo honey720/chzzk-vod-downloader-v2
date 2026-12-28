@@ -91,8 +91,9 @@ class SingleFileDownloader(BaseDownloader):
     def __init__(self, data, logger, **callbacks) -> None:
         super().__init__(data, logger, **callbacks)
         self._refusal: str | None = "not planned"  # 파일 하나에 받지 않는 까닭
+        self._used = False  # 이 실행이 파일 하나에 받는가
         self._board: SlotBoard | None = None  # 파일 하나에 받는 실행이면 있다
-        self._part_path: str | None = None  # 받는 동안의 파일 — 정리가 지운다
+        self._part_path: str | None = None  # 받는 동안의 파일 — 이름을 바꾸면 비운다
         # 대기열로 보내지 않고 이 작업자가 다시 받을 항목 → 다시 받을 수 있는 시각(_retry_now 기준)
         self._own_retries: dict[object, float] = {}
         self._front_held = False  # 직전 표본 뒤로 앞 번호가 다시 받기를 기다렸는가
@@ -104,6 +105,7 @@ class SingleFileDownloader(BaseDownloader):
         """앞 실행의 상태를 지운다 — 준비를 시작할 때 부른다."""
         self._refusal = "not planned"
         self._board = self._part_path = None
+        self._used = False
         self._own_retries = {}
         self._front_held = False
         self._front_waits = set()
@@ -137,6 +139,7 @@ class SingleFileDownloader(BaseDownloader):
         stream = self.s.content.stream
         rate = (stream.frame_rate if stream is not None else None) or _FRAME_RATE
         room = moov_room(sum(self._durations), segments, rate)
+        self._used = True
         self._part_path = segment_file_path_for(self.s.output_path)
         file = SegmentFile.create(self._part_path, (init,), segments, room)
         self._board = SlotBoard(file, self._segment_path, self._stop_requested, self._now)
@@ -253,7 +256,8 @@ class SingleFileDownloader(BaseDownloader):
                 return
             self._board.file.complete(moov)
             self._hold_postprocess()
-            self._rename_part()
+            self._publish(self._part_path)
+            self._part_path = None
             self._advance_merge()
         except _PostprocessAborted:
             return
@@ -301,12 +305,12 @@ class SingleFileDownloader(BaseDownloader):
                 )
             )
 
-    def _rename_part(self) -> None:
-        """받던 파일을 산출물의 이름으로 바꾼다."""
+    def _publish(self, path: str) -> None:
+        """완성한 파일을 산출물의 이름으로 바꾼다."""
         deadline = tm.monotonic() + _RENAME_SECONDS
         while True:
             try:
-                os.replace(self._part_path, self.s.output_path)
+                os.replace(path, self.s.output_path)
                 break
             except PermissionError:
                 if tm.monotonic() >= deadline:
@@ -317,7 +321,8 @@ class SingleFileDownloader(BaseDownloader):
     def _remux_slots(self, reason: str) -> None:
         """받아 둔 세그먼트를 번호순으로 ffmpeg에 넘겨 산출물을 만든다.
 
-        받던 파일은 ffmpeg가 끝날 때까지 남는다 — 가운데의 세그먼트만 지울 수 없다.
+        받던 파일은 ffmpeg가 끝날 때까지 남는다 — 가운데의 세그먼트만 지울 수 없다. ffmpeg는 임시
+        폴더의 파일에 쓰고, 다 쓴 뒤 산출물의 이름으로 바꾼다.
         """
         self._log_if_supported("info", f"Single file: remuxing with ffmpeg - {reason}")
         self.s.merged_segments = 0
@@ -329,9 +334,12 @@ class SingleFileDownloader(BaseDownloader):
         for check in check_space(need, folder, folder):
             if check.short:
                 raise DiskSpaceError(check.needed, check.free, DISK_SPACE_SHORT_WHOLE)
-        self._remux_streamed(
-            range(-1, board.file.segments), "mov", self._read_slot, lambda _index: None
-        )
+        os.makedirs(self.temp_dir, exist_ok=True)
+        made = os.path.join(self.temp_dir, "remux.cvdpart")
+        segments = range(-1, board.file.segments)
+        self._remux_streamed(segments, "mov", self._read_slot, lambda _index: None, made)
+        self._hold_postprocess()
+        self._publish(made)
 
     def _read_slot(self, index: int) -> Iterator[bytes]:
         """세그먼트의 본문을 조각으로 낸다. -1은 초기화 세그먼트다."""
@@ -350,12 +358,14 @@ class SingleFileDownloader(BaseDownloader):
     def _discard_single_file(self) -> bool:
         """받던 파일과 따로 둔 세그먼트를 지운다. 파일 하나에 받은 실행이 아니면 거짓이다.
 
-        이름을 바꾼 뒤에 부르면 지울 파일이 없다. 여러 번 불러도 된다.
+        이름을 바꾼 뒤에는 받던 파일의 경로를 보지 않는다 — 같은 경로로 새로 시작한 다운로드의 파일일
+        수 있다. 여러 번 불러도 된다.
         """
-        if self._part_path is None:
+        if not self._used:
             return False
-        if os.path.exists(self._part_path):
+        if self._part_path is not None and os.path.exists(self._part_path):
             os.remove(self._part_path)
+        self._part_path = None
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir)
         return True

@@ -234,11 +234,13 @@ def test_failed_slot_head_can_be_placed_again(path: Path, monkeypatch: pytest.Mo
     assert file.received() == {0}
 
 
-def test_shorter_segment_leaves_no_old_bytes(path: Path) -> None:
+@pytest.mark.parametrize("unit", [7, 1024 * 1024])  # 덮는 단위(바이트) — 나눠 덮기 · 한 번에 덮기
+def test_shorter_segment_leaves_no_old_bytes(path: Path, monkeypatch, unit: int) -> None:
     """더 짧은 본문으로 다시 받으면 자리의 남은 부분은 0이어야 한다.
 
     1번을 전부 쓰고 끝내지 않음 -> 앞의 100바이트 길이 상자로 다시 받음
     """
+    monkeypatch.setattr(slots, "_ERASE_BYTES", unit)
     file = create(path)
     receive(file, 0)
     body = segment(1)

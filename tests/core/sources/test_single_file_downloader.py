@@ -228,6 +228,7 @@ def _top(data: bytes) -> list[tuple[bytes, int, int]]:
         if data[at + 4 : at + 8] == b"mdat":
             return [*found, (b"mdat", at + 16, len(data))]
         size = int.from_bytes(data[at : at + 4], "big")
+        assert 8 <= size <= len(data) - at
         found += list(boxes(data, at, at + size))
         at += size
     return found
@@ -551,6 +552,43 @@ def test_longer_retry_is_remuxed_from_what_was_received(tmp_path: Path, monkeypa
     assert run.logger.way[1:] == [
         "Single file: remuxing with ffmpeg - a segment is longer than its slot"
     ]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_output_name_is_hidden_until_the_remux_ends(tmp_path, monkeypatch, stopped: bool) -> None:
+    """옮겨 담는 동안 산출물의 이름이 없어야 하고, 그때 정지하면 파일이 남지 않아야 한다."""
+    quick_retries(monkeypatch)
+    run = Run(tmp_path, monkeypatch, longer)
+    seen: list[list[str]] = []
+
+    def remux(chunks: Iterator[bytes], dst_path: str, **wait: object) -> None:
+        passthrough(chunks, dst_path, **wait)
+        seen.append(run.left())
+        if stopped:
+            run.data.model.stop()
+
+    monkeypatch.setattr(base_module, "remux_stream", remux)
+    run.run()
+
+    assert seen == [sorted([run.temp.name, run.part.name])]
+    assert run.failures == []
+    assert run.left() == ([] if stopped else ["out.mp4"])
+
+
+def test_cleanup_leaves_a_new_file_at_the_same_path(tmp_path: Path, monkeypatch) -> None:
+    """완료를 알린 뒤의 정리는 같은 경로에 새로 생긴 받는 중 파일을 지우지 않아야 한다."""
+    run = Run(tmp_path, monkeypatch)
+    finished = run.engine._on_finished
+
+    def finish() -> None:
+        run.part.write_bytes(b"next")
+        finished()
+
+    run.engine._on_finished = finish
+    run.run()
+
+    assert run.finished == 1
+    assert run.part.read_bytes() == b"next"
 
 
 def test_moov_that_cannot_be_built_is_remuxed(tmp_path: Path, monkeypatch) -> None:
