@@ -140,11 +140,12 @@ class TestKorean:
         }
 
     def test_every_message_box_call_site_uses_standard_buttons_only(self) -> None:
-        """정적 QMessageBox 호출 11곳이 전부 표준 버튼이라 카탈로그 하나로 덮인다 — 문구를
+        """정적 QMessageBox 호출 12곳이 전부 표준 버튼이라 카탈로그 하나로 덮인다 — 문구를
         직접 준 버튼(addButton/setButtonText)이 생기면 이 가정이 깨진다.
 
-        11곳 = 설정 창 4(다운로드 탭 즐겨찾기 더하기 · 별칭 고치기 거부 경고 #646 포함) · 메인 창 4 ·
-        카드 폴더 열기 2(받은 파일 없음 경고 #550 · 열기 실패) · 비정상 종료 알림 1(열기 실패 #882).
+        12곳 = 설정 창 4(다운로드 탭 즐겨찾기 더하기 · 별칭 고치기 거부 경고 #646 포함) · 메인 창 4 ·
+        카드 폴더 열기 2(받은 파일 없음 경고 #550 · 열기 실패) · 비정상 종료 알림 1(열기 실패 #882) ·
+        새 버전 알림 1(릴리즈 페이지 열기 실패 #919).
         목록의 「멈추고 지우기」 확인(`app/widgets/card_list.py`)은 정적 호출이 아니라 `QMessageBox`
         객체라 이 셈에 들지 않는다.
         """
@@ -159,7 +160,7 @@ class TestKorean:
             )
             if re.search(r"setButtonText\(|\.addButton\(\s*[\"']", text):
                 custom.append(path.relative_to(root).as_posix())
-        assert calls == 11, f"정적 QMessageBox 호출이 {calls}곳 — 11곳 전제가 바뀌었다(게이트 갱신)"
+        assert calls == 12, f"정적 QMessageBox 호출이 {calls}곳 — 12곳 전제가 바뀌었다(게이트 갱신)"
         assert custom == [], f"문구를 직접 준 버튼이 있다 — 카탈로그가 덮지 못한다: {custom}"
 
 
