@@ -139,18 +139,24 @@ class _TrackTables:
     def _settle_last(self, duration: int) -> None:
         """마지막 샘플의 길이를 정한다 — 다음 샘플이 오면 그 시작까지, 끝이면 원래 길이다."""
         self.deltas.extend([1], [duration])
-        self.shown_until = max(self.shown_until, self.last_shown + duration)
+        self._show([self.last_shown], [duration])
+
+    def _show(self, times: Sequence[int], durations: Sequence[int]) -> None:
+        """길이가 정해진 샘플의 PTS와 길이로 표시 범위를 늘린다. 편집 목록이 가린 샘플은 뺀다."""
+        for at, duration in zip(times, durations):
+            end = at + duration
+            if end <= self.hidden:
+                continue
+            start = max(at, self.hidden)
+            if self.shown_from is None or start < self.shown_from:
+                self.shown_from = start
+            self.shown_until = max(self.shown_until, end)
 
     def _stretch(self, run: SampleRun) -> None:
-        """마지막 샘플과 표시 범위를 run까지 늘린다."""
+        """마지막 샘플을 run의 것으로 바꾸고, 그 앞까지 표시 범위를 늘린다."""
         times = list(accumulate(run.durations[:-1], initial=run.start))
         shown = list(map(add, times, run.composition))
-        ends = list(map(add, shown, run.durations))
-        starts = [max(at, self.hidden) for at, end in zip(shown, ends) if end > self.hidden]
-        if starts:
-            known = [] if self.shown_from is None else [self.shown_from]
-            self.shown_from = min(starts + known)
-        self.shown_until = max(self.shown_until, max(ends[:-1], default=0))
+        self._show(shown[:-1], run.durations)
         self.last, self.last_shown = times[-1], shown[-1]
         self.last_duration = run.durations[-1]
 
@@ -170,6 +176,8 @@ class _TrackTables:
     def finish(self) -> None:
         """마지막 샘플의 길이를 정하고 시각을 마무리한다. 표를 모두 모은 뒤 한 번 부른다."""
         self._settle_last(self.last_duration)
+        if self.shown_from is None:
+            return
         # 첫 DTS보다 먼저 표시되는 샘플이 있으면 편집 목록의 시작이 음수가 된다(-1은 빈 편집이라는
         # 뜻이다). 트랙의 PTS를 모두 같은 만큼 늦추고 편집 목록도 그만큼 뒤에서 시작한다
         self.lead = max(0, self.first - self.shown_start)
@@ -376,12 +384,13 @@ def _build_moov(inits: Sequence[bytes], segments: Iterable[PlacedSegment]) -> by
         numbers = descriptions.numbers[segment.init]
         for run in segment.runs:
             collected[run.handler].add(run, segment.offset, numbers[run.handler])
+    for made in collected.values():
+        if made.sizes:
+            made.finish()
     # 샘플이 없거나 모두 편집 목록에 가려진 트랙은 뺀다
     tables = {kind: made for kind, made in collected.items() if made.shown_from is not None}
     if "vide" not in tables:
         raise Mp4Error(MP4_INVALID, "표시되는 영상 샘플이 없다")
-    for made in tables.values():
-        made.finish()
 
     mvhd, heads = _heads(_moov_of(inits[0]), tables)
     movie_timescale = max(made.timescale for made in tables.values())

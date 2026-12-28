@@ -275,6 +275,40 @@ def test_track_hidden_entirely_is_left_out() -> None:
     assert list(tracks) == [b"vide"]
 
 
+@pytest.mark.parametrize(
+    ("length", "following", "edit"),
+    [(500, FRAME, (FRAME, 2 * FRAME)), (FRAME, 2 * FRAME, (640, 384))],
+)
+def test_shown_start_uses_the_settled_length(
+    length: int, following: int, edit: tuple[int, int]
+) -> None:
+    """앞 샘플의 길이가 다음 세그먼트 때문에 바뀌면 표시 시작도 바뀐 길이로 정해야 한다.
+
+    media_time 384 · 첫 샘플 PTS 0, 둘째 샘플의 길이 256
+    - 길이 500 · 둘째 DTS 256(PTS 512) -> 첫 샘플이 256으로 줄어 가려짐: 512에서 시작 · 길이 256
+    - 길이 256 · 둘째 DTS 512(PTS 768) -> 첫 샘플이 512로 늘어 보임: 384에서 시작 · 길이 640
+    """
+    vod = Vod()
+    vod.add_init(audio=False, video_edits=[(0, 384)])
+    vod.add_segment([(Samples(0, [length], {0}), None)])
+    vod.add_segment([(Samples(following, [FRAME], {0}, [FRAME]), None)])
+    _, tracks = _build(vod)
+    assert _shown(tracks, b"vide") == [edit]
+
+
+def test_track_hidden_after_its_sample_got_shorter_is_left_out() -> None:
+    """겹침 때문에 줄어든 오디오가 모두 가려지면 오디오 트랙 없이 영상만 있어야 한다.
+
+    오디오 media_time 900 · (PTS, 길이) = (0, 1024) · (100, 100) -> 첫 샘플의 길이 100
+    """
+    vod = Vod()
+    vod.add_init(audio_edits=[(0, 900)])
+    vod.add_segment([(Samples(0, [FRAME] * 3, {0}), Samples(0, [1_024]))])
+    vod.add_segment([(None, Samples(100, [100]))])
+    _, tracks = _build(vod)
+    assert list(tracks) == [b"vide"]
+
+
 def test_all_key_frames_leave_out_the_sync_table() -> None:
     """모든 프레임이 키프레임이면 stss를 쓰지 않아야 한다."""
     vod = Vod()
