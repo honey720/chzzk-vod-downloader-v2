@@ -23,7 +23,7 @@ FORBIDDEN_PACKAGES = frozenset(
 )  # 엔진 프로세스가 불러오면 안 되는 Qt 바인딩
 ENTRY = ROOT_DIR / "CVDv2.py"
 ENGINE_MODULE = "app.download.engine_process"  # 엔진 프로세스 본체 모듈 — 정적 따라가기의 시작
-CHECK_MODULE = "app.download.child_transport"  # 실행 파일 점검(run_engine_check)이 든 모듈
+CHECK_MODULE = "app.download.engine_check"  # 실행 파일 점검(run_engine_check)이 든 모듈
 RUN_TIMEOUT_SECONDS = 60  # 엔진이 명령 EOF를 받고 끝나기까지의 한도
 
 # Qt import를 막고 CVDv2.py를 __main__으로 돌린다. 인자: 진입 파일 · 실행 인자

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from app.download import child_transport, engine_process
+from app.download import child_transport, engine_check, engine_process
 from app.download.child_transport import ChildProcessTransport
 from app.download.engine_client import ENGINE_STOPPED_KEY, EngineClient
 from app.system import platform_adapter, settings
@@ -562,10 +562,10 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
         def kill(self) -> bool:
             return True
 
-    monkeypatch.setattr(child_transport.subprocess, "run", failing_ps)
+    monkeypatch.setattr(engine_check.subprocess, "run", failing_ps)
     result: dict[str, object] = {}
 
-    ok = child_transport._check_kill(Transport(), "/no-such-engine-check-dir", result)
+    ok = engine_check._check_kill(Transport(), "/no-such-engine-check-dir", result)
 
     assert ok is False
     assert "ps" in str(result["error"])
@@ -594,13 +594,13 @@ def test_engine_check_kill_passes_only_when_no_engine_process_is_left(
             return True
 
     ended: list[int] = []
-    monkeypatch.setattr(child_transport, "ENGINE_CHECK_LEFT_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr(child_transport, "_process_groups", lambda pids: {"101": 101, "102": 101})
-    monkeypatch.setattr(child_transport, "_engine_processes", lambda pids, data_dir: left)
-    monkeypatch.setattr(child_transport, "_end_left", ended.append)
+    monkeypatch.setattr(engine_check, "ENGINE_CHECK_LEFT_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(engine_check, "_process_groups", lambda pids: {"101": 101, "102": 101})
+    monkeypatch.setattr(engine_check, "_engine_processes", lambda pids, data_dir: left)
+    monkeypatch.setattr(engine_check, "_end_left", ended.append)
     result: dict[str, object] = {}
 
-    ok = child_transport._check_kill(Transport(), "/no-such-engine-check-dir", result)
+    ok = engine_check._check_kill(Transport(), "/no-such-engine-check-dir", result)
 
     assert ok is passed
     assert result["left_after_wait"] == left
