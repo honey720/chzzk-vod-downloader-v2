@@ -48,19 +48,18 @@ import shutil
 import time as tm
 from fractions import Fraction
 from collections import Counter
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import requests
 
 import core.engine.base as base_module
 import core.engine.integrity as integrity
-from core.media.hls import parse_media_playlist
 from core.sections.hls_fmp4 import fetch_fmp4_head, segment_file_name, segment_frames
 from core.media.mp4 import Mp4Error
 from core.media.protection import check_playlist_keys
 from core.engine.body_reader import read_body
 from core.engine.transport import get_thread_session
-from core.engine.base import REQUEST_TIMEOUT, BaseDownloader, PostprocessError
+from core.engine.base import REQUEST_TIMEOUT, PostprocessError
 from core.models.content import Content, ContentType
 from core.sections.cut_model import CutFrames, CutResult
 from core.models.download_state import DownloadState
@@ -71,6 +70,12 @@ from core.models.section_resume import SectionResume
 from core.sections.fmp4_cut import cut_fmp4_section
 from core.sections.fmp4_sections import Fmp4Section, plan_fmp4_sections
 from core.sections.hybrid_cut import CutCancelled, CutError
+from core.sources.corrupt_response import (
+    _cache_recovery_url,
+    _corrupt_response_line,
+    _CorruptTrail,
+)
+from core.sources.single_file_downloader import SingleFileDownloader
 from core.utils.paths import choose_temp_dir, release_output_paths
 
 
@@ -84,74 +89,7 @@ _INIT_TRUNCATION_ERRORS = (
 )
 
 
-# 손상 응답의 로그에 적는 캐시 상태 헤더 — CDN마다 이름이 다르다. 온 것만 적는다 (#375)
-_CACHE_STATUS_HEADERS = ("X-Cache", "X-Cache-Status", "Cache-Status", "CF-Cache-Status")
-# 헤더 값을 로그에 적을 때의 최대 글자 수 — 긴 값이 줄을 채우지 않게 자른다
-_LOGGED_HEADER_CHARS = 80
-
-
-@dataclasses.dataclass
-class _CorruptTrail:
-    """세그먼트 하나가 이 실행에서 받은 손상 응답 — 로그 줄을 묶는 데 쓴다 (#375)."""
-
-    count: int = 0  # 받은 손상 응답 수
-    unlogged: int = 0  # 자세한 줄 없이 센 손상 응답 수
-    logged_on_alternate: bool = False  # 복구 경로에서 받은 손상을 자세히 남겼는가
-
-
-def _header_for_log(headers, name: str) -> str:
-    """로그에 적을 응답 헤더 값 — 없으면 "-". 제어 문자는 빼고 길면 자른다 (#375)."""
-    value = headers.get(name) if headers is not None else None
-    text = "".join(character for character in str(value) if character.isprintable())
-    return text[:_LOGGED_HEADER_CHARS] if value is not None and text else "-"
-
-
-def _corrupt_response_line(
-    number: int, received: int, headers, attempt: int, path: str, recovery: str
-) -> str:
-    """손상 응답 한 번의 판단 근거 한 줄 (#375).
-
-    받은 길이 · 선언한 길이 · 캐시 판단 근거(ETag · Age · 캐시 상태 헤더)와, 이 세그먼트의 몇 번째
-    요청인지 · 어느 경로로 받았는지 · 복구 경로로 바꾸는지를 적는다. 주소는 적지 않는다 — 헤더
-    값에 섞인 주소의 토큰은 로그 포매터가 가린다(``RedactingFormatter``).
-
-    Args:
-        number: 세그먼트 번호(1부터 — 기존 줄과 같다)
-        path: ``original``(원래 경로) · ``alternate``(복구 경로)
-        recovery: ``switching``(이 응답으로 복구 경로로 바꾼다) · ``already``(이미 복구 경로다) ·
-            ``unavailable``(복구 경로가 없는 서버다) · ``not retried``(이 세그먼트를 다시 받지 않는다)
-    """
-    cache = [
-        f"{name}={_header_for_log(headers, name)}"
-        for name in _CACHE_STATUS_HEADERS
-        if _header_for_log(headers, name) != "-"
-    ]
-    return (
-        f"Segment {number}: corrupt response - received {received} bytes, "
-        f"Content-Length {_header_for_log(headers, 'Content-Length')}, "
-        f"ETag {_header_for_log(headers, 'ETag')}, Age {_header_for_log(headers, 'Age')}, "
-        f"cache {'; '.join(cache) or '-'}, attempt {attempt}, path {path}, recovery {recovery}"
-    )
-
-
-def _cache_recovery_url(url: str) -> str:
-    """실측된 네이버 CDN에서 손상 캐시를 피하도록 파일 앞 구분자를 중복한다.
-
-    2026-10-12 실측: 일반 요청·Range·no-cache·쿼리 변경 모두 같은 손상 본문을
-    반환했지만 이 경로는 정상 본문을 반환했다. 호스트·파일·인증 정보는 유지한다.
-    다른 서버의 경로 의미는 알 수 없으므로 이 CDN에만 적용한다. 수신 후 구조 검사는
-    그대로 수행하며 반복 실패해도 구분자를 계속 늘리지 않는다.
-    """
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.hostname != "ex-nlive-slitvod-streaming.navercdn.com":
-        return url
-    directory, separator, filename = parsed.path.rpartition("/")
-    if not separator or not filename or directory.endswith("/"):
-        return url
-    return parsed._replace(path=directory + "//" + filename).geturl()
-
-
-class M3U8Downloader(BaseDownloader):
+class M3U8Downloader(SingleFileDownloader):
     """m3u8 VOD를 세그먼트 단위 멀티스레드로 다운로드·병합하는 엔진.
 
     호출 규약: 소유자(서비스·스크립트)가 data.base_url에 m3u8 플레이리스트 URL을
@@ -247,6 +185,7 @@ class M3U8Downloader(BaseDownloader):
         """
         self._space = None  # 실행마다 다시 만든다
         self._remux_started = False  # 같은 엔진을 다시 돌려도 앞 실행의 것이 남지 않게 (#412)
+        self._reset_single_file()
         if content.selections:
             return self._prepare_sections(content)
         response = get_thread_session().get(self.s.base_url, timeout=REQUEST_TIMEOUT)
@@ -259,7 +198,7 @@ class M3U8Downloader(BaseDownloader):
         self.s.merged_segments = 0
         # 세그먼트 임시 파일명 0채움 자릿수 — sorted() 병합 순서의 전제
         self.width = len(str(len(segments)))
-        self._space = self._whole_space(self._durations_of(response.text), len(segments))
+        self._space = self._whole_space(self._plan_single_file(response.text), len(segments))
         self._require_space("start")
         # 총 바이트 크기는 미리 알 수 없고(total_size=None), 병합 후처리가 필요하다
         return DownloadPlan(
@@ -267,18 +206,6 @@ class M3U8Downloader(BaseDownloader):
             total_size=None,
             requires_postprocess=True,
         )
-
-    @staticmethod
-    def _durations_of(playlist_text: str) -> tuple[float, ...]:
-        """플레이리스트의 세그먼트 길이(#EXTINF) — 크기 어림에만 쓴다. 읽지 못하면 빈 것이다.
-
-        세그먼트 목록은 prepare가 읽은 것을 그대로 쓴다. 여기서 읽지 못해도 다운로드는 그대로
-        가고 크기 어림만 하지 않는다.
-        """
-        try:
-            return parse_media_playlist(playlist_text).durations
-        except ValueError:
-            return ()
 
     def _prepare_sections(self, content: Content) -> DownloadPlan:
         """구간 다운로드의 계획 — 구간들의 세그먼트를 합친 것을 받는다 (#309).
@@ -477,8 +404,9 @@ class M3U8Downloader(BaseDownloader):
             try:
                 self._receive_init_segment(init_url)
                 with open(init_segment_path, "rb") as f:
-                    integrity.check_fmp4_init_segment(f.read())
-                return
+                    init = f.read()
+                integrity.check_fmp4_init_segment(init)
+                break
             except _INIT_TRUNCATION_ERRORS as e:
                 if attempt == retries:
                     raise
@@ -489,6 +417,7 @@ class M3U8Downloader(BaseDownloader):
                     self.logger.warning(
                         "Init segment: invalid cached body; retrying alternate resource path"
                     )
+        self._start_single_file(init, self.s.max_threads)
 
     def _init_segment_url(self) -> str:
         """플레이리스트의 EXT-X-MAP이 가리키는 초기화 세그먼트의 주소."""
@@ -552,6 +481,7 @@ class M3U8Downloader(BaseDownloader):
         전체 다운로드의 산출물은 후처리(remux)가 처음 쓴다 — 그 전(준비 · 전송)에 끝났으면
         output_path를 지우지 않는다. 그 자리의 파일은 이 실행의 것이 아니다 (#412).
         """
+        self._discard_single_file()
         if not self._resumed and os.path.exists(self.temp_dir):
             # 이전 실행을 이어받은 실행은 임시 폴더를 남긴다 — 받아 둔 세그먼트는 이전 실행의
             # 것이다. 이번 실행이 만든 구간 파일만 지운다
@@ -573,7 +503,8 @@ class M3U8Downloader(BaseDownloader):
         """
         if self._resumed and self.state == DownloadState.WAITING:
             return
-        shutil.rmtree(self.temp_dir)
+        if not self._discard_single_file():
+            shutil.rmtree(self.temp_dir)
 
     def _progress_total_size(self) -> int | None:
         # 전체 바이트 크기를 미리 알 수 없다 — 세그먼트 수 기반 계산은 어댑터가 한다
@@ -589,11 +520,15 @@ class M3U8Downloader(BaseDownloader):
         없이 단일 패스로 재포장하며, 실패 시 폴백 없이 명확히 실패한다. 넘긴
         세그먼트는 곧바로 지운다 (규칙은 base의 _remux_streamed 참조).
 
-        구간 다운로드는 재포장하지 않고 구간마다 잘라 파일로 만든다 (#309).
+        구간 다운로드는 재포장하지 않고 구간마다 잘라 파일로 만든다 (#309). 파일 하나에 받았으면 그
+        파일을 산출물로 만든다 (#190).
         """
         self._on_merge_start()
         if self._sections:
             self._cut_sections()
+            return
+        if self._board is not None:
+            self._finish_single_file()
             return
         segment_files = self._list_segment_files((".m4s", ".m4v"))
         # 세그먼트는 늘 fMP4다(EXT-X-MAP의 초기화 세그먼트 + m4s) — mov demuxer로만 연다 (#600)
@@ -808,11 +743,8 @@ class M3U8Downloader(BaseDownloader):
                 headers = getattr(response, "headers", None)
                 response.raise_for_status()
                 part_start_time = self._now()
-                slow_watch = self._watch_slow(
-                    part_num,
-                    integrity.declared_length(getattr(response, "headers", None)),
-                    item=(index, segment),
-                )
+                expected = integrity.declared_length(headers)
+                slow_watch = self._watch_slow(part_num, expected, item=(index, segment))
                 # 디스크 쓰기 누적 시간 — 저속 판정에는 더 이상 반영하지 않는다(#191).
                 # f.write()는 OS 페이지 캐시에 즉시 반환되는 버퍼드 쓰기라 실기
                 # 로그(write=0.000s/0.494s=0%)로 기여도가 정확히 0%임을 확인했다 —
@@ -820,8 +752,7 @@ class M3U8Downloader(BaseDownloader):
                 # 남긴다(#191 이슈 기록 참조) — 판정에는 관여하지 않는다
                 write_elapsed = 0.0
 
-                temp_file = os.path.join(self.temp_dir, f"{index + 1:0{self.width}d}.m4v")
-                with open(temp_file, "wb") as f:
+                with self._segment_target(index, expected, part_num) as target:
                     for chunk in read_body(response):
                         if self.state == DownloadState.WAITING:
                             return part_num
@@ -830,8 +761,9 @@ class M3U8Downloader(BaseDownloader):
 
                         if chunk:
                             write_start = tm.perf_counter()
-                            f.write(chunk)
-                            write_elapsed += tm.perf_counter() - write_start
+                            waited = target.write(chunk)
+                            write_elapsed += tm.perf_counter() - write_start - waited
+                            part_start_time += waited  # 앞 번호를 기다린 시간도 뺀다 (#190)
                             downloaded_size += len(chunk)
                             elapsed = self._now() - part_start_time
 
@@ -853,12 +785,12 @@ class M3U8Downloader(BaseDownloader):
                                     self._abandon_response(part_num, response)
                                     return part_num
 
-                # 받은 세그먼트가 온전한지 내용으로 확인한다 (#321) — 잘린 본문이
-                # 200과 맞는 Content-Length로 올 수 있어 상태 코드로는 알 수 없다.
-                # 온전하지 않으면 아래 except가 일시 오류로 다시 받게 한다
-                integrity.check_content_length(getattr(response, "headers", None), downloaded_size)
-                with open(temp_file, "rb") as f:
-                    integrity.check_fmp4_media_segment(f, downloaded_size)
+                    # 받은 세그먼트가 온전한지 내용으로 확인한다 (#321) — 잘린 본문이
+                    # 200과 맞는 Content-Length로 올 수 있어 상태 코드로는 알 수 없다.
+                    # 온전하지 않으면 아래 except가 일시 오류로 다시 받게 한다
+                    integrity.check_content_length(headers, downloaded_size)
+                    if not target.finish(downloaded_size):
+                        return part_num
 
                 # 성공적으로 마무리된 경우
                 with self.lock:
