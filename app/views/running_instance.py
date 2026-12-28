@@ -48,15 +48,28 @@ class MainWindowDoor(QObject):
         if not self._window.isVisible():
             return False
         self._window._bringToFront()
+        self._raiseBlocking()
+        QTimer.singleShot(_FRONT_CHECK_MS, self, lambda: self._retryIfBehind())
+        return True
+
+    def _raiseBlocking(self) -> None:
         blocking = QApplication.activeModalWidget()
         if blocking is not None:
             blocking.raise_()
             blocking.activateWindow()
-        QTimer.singleShot(_FRONT_CHECK_MS, self, lambda: self._alertIfBehind())
-        return True
+
+    def _isBehind(self) -> bool:
+        return self._window.isVisible() and not self._window._inFront()
+
+    def _retryIfBehind(self) -> None:
+        """앞에 오지 못했으면 한 번 더 부른다 — macOS는 최소화가 풀리는 동안의 활성 요청을 버린다."""
+        if self._isBehind():
+            self._window._bringToFront()
+            self._raiseBlocking()
+            QTimer.singleShot(_FRONT_CHECK_MS, self, lambda: self._alertIfBehind())
 
     def _alertIfBehind(self) -> None:
-        if self._window.isVisible() and not self._window._inFront():
+        if self._isBehind():
             logger.info("The OS kept the window behind — asking for attention instead")
             QApplication.alert(self._window)
 
