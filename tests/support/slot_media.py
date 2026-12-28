@@ -56,6 +56,8 @@ def top_level(path: Path) -> list[tuple[bytes, int, int]]:
     while at + 8 <= len(data):
         size, kind = struct.unpack_from(">I4s", data, at)
         if size == 1:
+            if at + 16 > len(data):
+                break
             size = struct.unpack_from(">Q", data, at + 8)[0]
         if size < 8 or at + size > len(data):
             break

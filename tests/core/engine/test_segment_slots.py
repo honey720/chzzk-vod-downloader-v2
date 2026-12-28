@@ -481,15 +481,15 @@ def stop_write(monkeypatch: pytest.MonkeyPatch, nth: int, kept: int) -> list[int
     return lengths
 
 
-@pytest.mark.parametrize("nth", [1, 2, 4], ids=["hide", "mdat", "moov_head"])
+@pytest.mark.parametrize("nth", [1, 2, 3, 5], ids=["hide_kind", "hide_size", "mdat", "moov_head"])
 @pytest.mark.parametrize("completed", [False, True], ids=["first", "again"])
 def test_partly_written_box_head_can_be_completed(
     path: Path, monkeypatch: pytest.MonkeyPatch, nth: int, completed: bool
 ) -> None:
     """완성하다 상자 머리가 몇 바이트만 써졌어도 다시 열어 완성할 수 있어야 한다.
 
-    앞자리 가리기 · mdat 머리 · moov 머리를 0 ~ 16바이트만 쓰고 끊음. 처음 완성할 때와, 다른 크기의
-    moov로 완성한 파일을 다시 완성할 때
+    앞자리 가리기(종류 · 크기) · mdat 머리 · moov 머리를 0 ~ 16바이트만 쓰고 끊음. 처음 완성할 때와,
+    다른 크기의 moov로 완성한 파일을 다시 완성할 때 -> moov가 보이면 mdat도 온전함
     """
     file = create(path)
     for index in range(3):
@@ -503,7 +503,9 @@ def test_partly_written_box_head_can_be_completed(
             lengths = stop_write(patch, nth, kept)
             with pytest.raises(_Stopped):
                 SegmentFile.reopen(str(path)).complete(moov_box(1_500))
-        assert lengths[-1] in (8, 16)
+        assert lengths[-1] in (4, 8, 16)
+        torn = [kind for kind, _, _ in top_level(path)]
+        assert b"moov" not in torn or torn == [b"ftyp", b"moov", b"free", b"mdat"]
         again = SegmentFile.reopen(str(path))
         assert again.received() == {0, 1, 2}
         again.complete(moov_box(1_500))

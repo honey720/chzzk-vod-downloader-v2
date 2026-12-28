@@ -326,8 +326,11 @@ class SegmentFile:
         # 남는 자리는 free 상자로 채운다 — 상자 머리보다 작게 남으면 채울 수 없다
         fits = left == 0 or left >= _BOX.size
         with open(self.path, "r+b", buffering=0) as f:
-            # 전에 쓴 moov가 있으면 먼저 가린다. 그대로 두고 본문을 바꾸면 섞인 moov가 보인다
-            _write_at(f, front, _BOX.pack(self._room, b"free"))
+            # 전에 쓴 moov가 있으면 먼저 가린다. 그대로 두고 본문을 바꾸면 섞인 moov가 보인다.
+            # 종류를 크기보다 먼저 쓴다 — 크기만 바뀌고 끝나면 크기가 틀린 moov가 남는다
+            hidden = _BOX.pack(self._room, b"free")
+            _write_at(f, front + 4, hidden[4:])
+            _write_at(f, front, hidden[:4])
             f.truncate(self._end)  # 전에 끝에 쓰다 만 moov를 버린다
             _write_at(f, self._mdat_at, _WIDE_BOX.pack(1, b"mdat", self._end - self._mdat_at))
             if not fits:
