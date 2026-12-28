@@ -572,6 +572,62 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
     assert "left_after_wait" not in result
 
 
+@pytest.mark.parametrize(
+    ("left", "passed"),
+    [([], True), ([{"pid": 102}], False)],
+    ids=["none-left", "engine-left"],
+)
+def test_engine_check_kill_passes_only_when_no_engine_process_is_left(
+    monkeypatch: pytest.MonkeyPatch, left: list[dict[str, object]], passed: bool
+) -> None:
+    """kill 점검은 기다린 뒤에도 엔진 쪽 프로세스가 남으면 실패여야 한다 (#923).
+
+    ready · kill의 끝 확인 · 그룹이 모두 맞는 전송 대역에서 남은 프로세스 목록만 바꿔 _check_kill
+    -> 목록이 비면 True, pid 102가 남으면 False · left_after_wait에 그 목록 · 102를 끝냄
+    """
+
+    class Transport:
+        process = types.SimpleNamespace(pid=101, returncode=-15)
+        ready = types.SimpleNamespace(pid=102)
+
+        def kill(self) -> bool:
+            return True
+
+    ended: list[int] = []
+    monkeypatch.setattr(child_transport, "ENGINE_CHECK_LEFT_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(child_transport, "_process_groups", lambda pids: {"101": 101, "102": 101})
+    monkeypatch.setattr(child_transport, "_engine_processes", lambda pids, data_dir: left)
+    monkeypatch.setattr(child_transport, "_end_left", ended.append)
+    result: dict[str, object] = {}
+
+    ok = child_transport._check_kill(Transport(), "/no-such-engine-check-dir", result)
+
+    assert ok is passed
+    assert result["left_after_wait"] == left
+    assert ended == [row["pid"] for row in left]
+
+
+def test_engine_check_exits_with_one_when_the_check_fails() -> None:
+    """CVDv2.py --engine-check는 점검이 실패하면 ok가 거짓인 JSON 한 줄을 찍고 1로 끝나야 한다 (#923).
+
+    CVDv2.py --engine-check --end=unknown 실행(받지 않는 끝내기 값 — 엔진을 띄우지 않음)
+    -> 종료 코드 1 · 표준 출력 JSON 한 줄 · ok 거짓 · error "end: unknown"
+    """
+    result = subprocess.run(
+        [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check", "--end=unknown"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT * 4,
+        cwd=ROOT_DIR,
+    )
+
+    [line] = result.stdout.decode("utf-8").splitlines()
+    report = json.loads(line)
+    assert report["ok"] is False
+    assert report["error"] == "end: unknown"
+    assert result.returncode == 1, result.stderr
+
+
 def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
     """명령을 읽지 않는 자식에 파이프를 채우는 명령 줄을 보내도 send는 바로 돌아와야 한다(#825).
 
