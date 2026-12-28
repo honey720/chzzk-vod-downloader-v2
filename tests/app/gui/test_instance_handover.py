@@ -294,6 +294,28 @@ def test_app_that_ended_during_the_notice_is_not_reported_as_stuck(stage: Stage)
     assert [name for name, _ in stage.notices] == ["silent"]
 
 
+def test_engine_of_an_app_that_ended_by_itself_ends(
+    stage: Stage, spawn: Callable[[], subprocess.Popen], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """끝내기 직전에 앱이 엔진을 띄우고 스스로 끝났어도 그 엔진은 끝나야 한다.
+
+    안내 뒤 A가 엔진을 적고 잠금을 놓음 · end_process는 False -> True · 엔진 끝남
+    """
+    engine = spawn()
+    stage.hold(A, NEW, "a")
+
+    def already_ended(_mark: ProcessMark) -> bool:
+        stage.lock.add_engine(engine.pid)
+        stage.lock.release()
+        return False
+
+    monkeypatch.setattr(instance_channel, "end_process", already_ended)
+
+    assert stage.meet() is True
+
+    assert _ends(engine)
+
+
 def test_app_that_cannot_be_ended_is_reported(stage: Stage) -> None:
     """끝내지 못한 앱이 잠금을 계속 쥐고 있으면 못 끝냈다고 알리고 새 실행은 끝나야 한다.
 

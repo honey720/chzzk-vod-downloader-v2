@@ -300,17 +300,15 @@ def _force_end(lock: InstanceLock, version: str, holder: Holder | None) -> bool:
         return lock.claim(version)
     engines = [engine for engine in holder.engines if is_running(engine)]
     logger.warning("Ending the app that does not respond: pid %d", holder.process.pid)
-    if end_process(holder.process):
-        gone = _wait_gone(holder.process, FORCE_SECONDS)
-    else:  # 묻는 사이 스스로 끝났거나 끝낼 권한이 없다 — 잠금으로 가린다
-        now = lock.holder()
-        gone = lock.claim(version) or (now is not None and now.process != holder.process)
-    if not gone:
+    ended = end_process(holder.process) and _wait_gone(holder.process, FORCE_SECONDS)
+    last = lock.holder()  # 잠금을 얻으면 덮어쓰므로 먼저 읽는다
+    replaced = last is not None and last.process != holder.process
+    if last is not None and not replaced:  # 정보를 읽은 뒤에 띄운 엔진
+        engines += [e for e in last.engines if e not in engines and is_running(e)]
+    # 끝내지 못했으면 묻는 사이 스스로 끝났거나 끝낼 권한이 없는 것이다 — 잠금으로 가린다
+    if not (ended or replaced or lock.claim(version)):
         logger.warning("Could not end the app that does not respond")
         return False
-    last = lock.holder()
-    if last is not None and last.process == holder.process:  # 정보를 읽은 뒤에 띄운 엔진
-        engines += [e for e in last.engines if e not in engines and is_running(e)]
     for engine in engines:
         end_group_after(engine, ENGINE_SECONDS)
     return True
