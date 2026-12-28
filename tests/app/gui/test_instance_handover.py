@@ -18,7 +18,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from app.system import instance_channel, instance_lock
-from app.system.instance_channel import meet_running_app
+from app.system.instance_channel import InstanceServer, meet_running_app
 from app.system.instance_lock import Holder, InstanceLock
 from app.system.process_identity import ProcessMark, mark_of
 from app.views.main_window import VodDownloader
@@ -343,6 +343,24 @@ def test_running_engines_stay_recorded(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert [engine.pid for engine in lock.holder().engines] == [1, 3, 4, 5, 6]
     lock.release()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows는 소켓 파일이 아니라 named pipe다")
+def test_other_accounts_cannot_reach_the_server_socket(qapp: QApplication) -> None:
+    """요청을 받는 소켓에는 다른 계정이 연결할 수 없어야 한다.
+
+    listen() -> 소켓 파일을 소유자만 쓸 수 있거나(Linux), 위 폴더 하나를 소유자만 지날 수 있음
+    """
+    server = InstanceServer(SimpleNamespace(), NEW)
+    path = Path(server.listen())
+    try:
+        assert path.is_socket(), "전제: 소켓이 열렸다"
+        # macOS는 소켓 파일의 권한을 보지 않을 수 있어 폴더로만 판정한다
+        file_blocks = sys.platform != "darwin" and not path.stat().st_mode & 0o077
+        folder_blocks = any(not folder.stat().st_mode & 0o011 for folder in path.parents)
+        assert file_blocks or folder_blocks, [oct(f.stat().st_mode) for f in (path, *path.parents)]
+    finally:
+        server.close()
 
 
 def test_quit_request_does_not_wait_for_the_unsaved_settings_prompt(qtbot) -> None:
