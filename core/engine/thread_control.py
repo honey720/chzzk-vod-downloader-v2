@@ -46,10 +46,24 @@ RECOVERY_RATIO = 1.30  # 회복 판정: 정체 기준의 이 배수 초과 (#112
 # 회복 판정이 이 시간(초) 이어져야 바로 다시 올려 본다 — 틱 하나로 재개하면 출렁임마다 오른다
 RECOVERY_SECONDS = 5.0
 HOLD_EMA_ALPHA = 0.2  # 정체 기준의 지수이동평균 가중치 (#112)
+RETURN_RATIO = 0.90  # 돌아옴 판정: 떨어지기 전 총 처리량의 이 배수 이상 (#628)
+# 떨어진 연결당 처리량 × 연결 수의 이 배수를 넘으면 늘린 연결로 낼 수 없는 값이다 — 회선이 돌아왔다.
+# 떨어진 연결당 처리량은 표본 5개의 평균이라 1초 표본이 ±30% 흔들려도 여유가 남는 값이다
+RETURN_MARGIN = 1.30
+RETURN_TICKS = 5  # 돌아옴 확정에 필요한 이어진 틱 수 — 붕괴 확정과 같은 수
 
 
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values)
+
+
+@dataclass(frozen=True)
+class BeforeDrop:
+    """총 처리량이 떨어지기 전의 상태 — 회선이 돌아왔을 때 다시 견줄 수준이다 (#628)."""
+
+    level: int  # 떨어지기 전 목표 스레드 수
+    speed: float  # 떨어지기 전 총 처리량(정체 기준)
+    fallen_rate: float  # 떨어진 뒤의 연결당 처리량
 
 
 @dataclass(frozen=True)
@@ -113,6 +127,8 @@ class ThreadController:
       내려앉는다 — 우연히 통과한 인상을 되돌리는 힘은 이것뿐이다.
     - 총 처리량이 기준의 절반 미만으로 이어지면 줄이지 않고, 떨어진 처리량을 새 기준으로 삼아
       바로 올려 본다. 늘지 않으면 오를 때와 같이 되물린다 (#628).
+    - 떨어진 뒤 올린 수준에서 회선이 돌아오면 떨어지기 전 수준으로 내려가 다시 견준다. 회선만
+      돌아온 것을 늘린 효과로 읽어 연결이 쌓이는 것을 막는다 (#628).
     """
 
     def __init__(self, target: int, cap: int) -> None:
@@ -143,6 +159,8 @@ class ThreadController:
         self._clear: dict[int, bool] = {}  # 수준 → 그 수준으로 올린 것이 뚜렷했는가
         self._hold_reference = 0.0  # 정체 구간의 기준 총 처리량
         self._recovering_from: float | None = None  # 회복 판정이 이어지기 시작한 시각
+        self._before_drop: BeforeDrop | None = None  # 돌아온 것을 확인하면 지운다
+        self._return_count = 0  # 돌아옴 판정이 이어진 틱 수
 
     def step(self, now: float, total_speed: float) -> None:
         """판정 표본 하나 — 지금 시각(단조 시계, 초)과 직전 ``EVAL_SECONDS``의 총 처리량으로 목표를 조정한다."""
@@ -154,6 +172,12 @@ class ThreadController:
             self._started = True
             self._visit_from = now - EVAL_SECONDS
         self._visit.append(total_speed)
+        if self._line_returned(total_speed):
+            self._return_count += 1
+            if self._return_count >= RETURN_TICKS:
+                self._compare_with_before_drop(now)
+            return  # 돌아온 속도를 늘린 효과로 받아들이지 않게 확정될 때까지 다른 판정을 미룬다
+        self._return_count = 0
         self._phase(now, total_speed)
 
     def shift(self, seconds: float) -> None:
@@ -238,7 +262,8 @@ class ThreadController:
         peak = max(self._other)
         self._peaks[lower] = peak
         linear = (upper - lower) / lower
-        if len(visit) == FAST_SAMPLES and min(visit) > peak * (1 + CLEAR_EFFICIENCY * linear):
+        # 돌아옴 판정이 틱을 미루면 FAST_SAMPLES번째를 건너뛰므로 넘은 뒤에도 본다 (#628)
+        if len(visit) >= FAST_SAMPLES and min(visit) > peak * (1 + CLEAR_EFFICIENCY * linear):
             self._accept(now, total_speed, clear=True)
             return
         if self._short:
@@ -321,12 +346,54 @@ class ThreadController:
         self._visit_from = now - len(self._visit) * EVAL_SECONDS
         self._peaks.clear()
         self._clear.clear()
+        level = self.target
+        if self._before_drop is not None:
+            # 앞서 떨어진 뒤 올린 수준은 아직 확인 전이다 — 첫 하락 전 수준을 남긴다. 속도는 최신
+            # 하락 전의 값을 쓴다. 회선이 계속 느린 채면 첫 하락 전 속도에는 다시 닿지 못한다
+            level = min(level, self._before_drop.level)
+        self._before_drop = BeforeDrop(
+            level, self._hold_reference, _mean(self._visit) / self.target
+        )
         self._hold_reference = total_speed
         self.collapse_count = 0
         self._reprobe_gap = REPROBE_SECONDS
         self._recheck_at = now + RECHECK_SECONDS
         if self.target < self.cap:
             self._raise(now)
+
+    def _line_returned(self, total_speed: float) -> bool:
+        """떨어졌던 회선이 돌아왔는가 (#628).
+
+        총 처리량이 떨어지기 전만큼 돌아온 것만으로는 모른다 — 연결당 처리량이 떨어진 회선에서는
+        늘린 연결이 되찾은 값일 수 있다. 연결을 늘려서는 연결당 처리량이 오르지 않으므로, 떨어진
+        연결당 처리량으로 낼 수 있는 값까지 넘을 때만 회선이 돌아온 것이다.
+        """
+        before = self._before_drop
+        return (
+            before is not None
+            and total_speed >= before.speed * RETURN_RATIO
+            and total_speed > before.fallen_rate * self.target * RETURN_MARGIN
+        )
+
+    def _compare_with_before_drop(self, now: float) -> None:
+        """돌아옴이 확정됐을 때: 떨어지기 전 수준으로 내려가 지금 수준과 다시 견준다 (#628).
+
+        견주는 식은 ``_recheck``와 같다 — 지금 수준이 정말 빠르면 돌아온다. 이미 떨어지기 전
+        수준 이하면 내려갈 것이 없고, 떨어진 동안의 표본만 견줄 묶음에서 뺀다.
+        """
+        before, self._before_drop = self._before_drop, None
+        self._return_count = 0
+        self._visit = self._visit[-RETURN_TICKS:]
+        if before is None or self.target <= before.level:
+            self._visit_from = now - RETURN_TICKS * EVAL_SECONDS
+            return
+        self._lower, self._upper = before.level, self.target
+        self._other = self._visit
+        if self._upper < self.cap and math.isinf(self._reprobe_at):
+            # 상한에서 재확인하러 내려온 사이다 — 무한대로 두면 이 수준에서 다시 올려 보지 않는다
+            self._reprobe_at = now
+        self._move(self._lower, now)
+        self._phase = self._recheck
 
     def _recheck_worth(self) -> bool:
         """아래 수준과 다시 견줄 까닭이 있는가.
@@ -364,7 +431,8 @@ class ThreadController:
             return
         if self._full(now):
             self._peaks[lower] = max(visit)
-            self._clear[upper] = over == len(self._other)
+            # 두 칸 이상 아래보다 빠른 것은 바로 아래 수준보다 빠르다는 근거가 아니다 (#628)
+            self._clear[upper] = upper - lower <= CLIMB_STEP and over == len(self._other)
             self._move(upper, now)
             self._hold_at(_mean(self._other))
             self._recheck_gap = min(self._recheck_gap * 2, RECHECK_MAX_SECONDS)
