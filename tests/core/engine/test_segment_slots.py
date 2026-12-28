@@ -234,6 +234,46 @@ def test_failed_slot_head_can_be_placed_again(path: Path, monkeypatch: pytest.Mo
     assert file.received() == {0}
 
 
+def test_shorter_segment_leaves_no_old_bytes(path: Path) -> None:
+    """더 짧은 본문으로 다시 받으면 자리의 남은 부분은 0이어야 한다.
+
+    1번을 전부 쓰고 끝내지 않음 -> 앞의 100바이트 길이 상자로 다시 받음
+    """
+    file = create(path)
+    receive(file, 0)
+    body = segment(1)
+    with file.place(1, len(body), 0) as writer:
+        writer.write(body)
+    shorter = box(b"mdat", b"s" * 92)
+    receive(file, 1, shorter)
+    at = file.offset(1)
+    assert path.read_bytes()[at : at + len(body)] == shorter.ljust(len(body), b"\0")
+
+
+def test_writer_cannot_be_used_after_a_failed_write(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """본문을 쓰다 OSError가 나면 그 writer는 닫히고, place부터 다시 하면 받아져야 한다.
+
+    실패 뒤 같은 writer의 write -> ValueError, 다시 받은 본문의 emsg -> 0
+    """
+    file = create(path)
+    body = segment(0)
+
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with file.place(0, len(body), 0) as writer:
+        with monkeypatch.context() as patch:
+            patch.setattr(slots, "_write_at", full)
+            with pytest.raises(OSError, match="No space"):
+                writer.write(body)
+        with pytest.raises(ValueError, match="closed"):
+            writer.write(body)
+    receive(file, 0)
+    assert body_of(file, 0) == erased(0)
+
+
 # ================================================================ 지우는 시각
 
 
@@ -447,6 +487,37 @@ def test_incomplete_file_cannot_be_completed(path: Path) -> None:
         with pytest.raises(ValueError, match="moov"):
             file.complete(wrong)
     assert path.read_bytes() == whole
+
+
+def test_segment_cannot_be_placed_while_completing(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """완성하는 동안 place를 부르면 ValueError가 나고, 완성한 뒤에는 다시 받을 수 있어야 한다.
+
+    쓰고 있는 세그먼트가 있을 때의 complete -> ValueError
+    """
+    file = create(path, 1)
+    body = segment(0)
+    with file.place(0, len(body), 0) as writer:
+        writer.write(body)
+        writer.finish()
+        with pytest.raises(ValueError, match="쓰고 있는 것이 1개"):
+            file.complete(moov_box(100))
+    write, refused = slots._write_at, []
+
+    def during(f: io.FileIO, at: int, data: bytes) -> None:
+        with pytest.raises(ValueError, match="완성하고"):
+            file.place(0, len(body), 0)
+        refused.append(at)
+        write(f, at, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(slots, "_write_at", during)
+        file.complete(moov_box(100))
+    assert refused
+    assert file.received() == {0}
+    receive(file, 0)
+    assert file.received() == {0}
 
 
 def test_moov_room_holds_a_table_row_per_sample() -> None:

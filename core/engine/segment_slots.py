@@ -126,6 +126,9 @@ class SegmentFile:
 
     ``create``나 ``reopen``으로 만든다. ``place``와 거기서 받은 ``SlotWriter``는 여러 스레드에서
     동시에 쓴다. 락은 자리 목록을 읽고 바꿀 때만 쥐고, 파일을 읽고 쓰는 동안에는 쥐지 않는다.
+
+    한 파일을 쓰는 객체는 하나여야 한다. 같은 경로에 새로 만들거나 다시 열기 전에, 부르는 쪽이 앞
+    객체를 더 쓰지 않게 한다.
     """
 
     def __init__(self, path: str, room: int, totals: _Totals) -> None:
@@ -137,6 +140,7 @@ class SegmentFile:
         self._slots: list[_Slot] = []  # 자리가 정해진 세그먼트 — 0번부터 빈 번호 없이
         self._end = room + len(_FTYP) + _WIDE_BOX.size  # 다음 자리 머리가 놓일 위치
         self._writing: set[int] = set()  # 지금 쓰고 있는 번호
+        self._completing = False  # 완성하는 중인지 — 그동안에는 자리를 내주지 않는다
         self._changed = threading.Condition()
 
     # ---------------------------------------------------------------- 만들기 · 다시 열기
@@ -245,6 +249,8 @@ class SegmentFile:
         with self._changed:
             if not self._changed.wait_for(lambda: len(self._slots) >= index, timeout):
                 return None
+            if self._completing:
+                raise ValueError("파일을 완성하고 있다")
             if index in self._writing:
                 raise ValueError(f"세그먼트 {index}번을 이미 쓰고 있다")
             new = index == len(self._slots)
@@ -309,18 +315,33 @@ class SegmentFile:
         끝나도 ``reopen``한 뒤 다시 부르면 같은 파일이 된다. moov의 머리는 다른 것을 모두 쓴
         뒤에 쓰므로, 앞자리에 moov가 보이면 나머지도 다 쓴 것이다.
 
+        완성하는 동안에는 ``place``가 ValueError를 낸다. moov를 만든 뒤 이것을 부를 때까지 세그먼트를
+        다시 받지 않게 하는 것은 부르는 쪽의 몫이다.
+
         Args:
             moov: moov 상자 하나. 샘플의 위치는 이 파일 안의 위치(``offset``)로 적혀 있어야 한다
 
         Raises:
-            ValueError: 받지 않은 세그먼트가 있거나 moov가 상자 하나가 아닌 경우
+            ValueError: 받지 않았거나 쓰고 있는 세그먼트가 있는 경우, moov가 상자 하나가 아닌 경우
             OSError: 파일을 쓰지 못한 경우. 다시 부를 수 있다
         """
         if len(moov) < _BOX.size or _BOX.unpack_from(moov) != (len(moov), b"moov"):
             raise ValueError("moov 상자 하나가 아니다")
-        missing = self.segments - len(self.received())
-        if missing:
-            raise ValueError(f"받지 않은 세그먼트가 {missing}개 있다")
+        with self._changed:
+            missing = self.segments - sum(slot.done for slot in self._slots)
+            if missing or self._writing or self._completing:
+                raise ValueError(
+                    f"받지 않은 세그먼트가 {missing}개, 쓰고 있는 것이 {len(self._writing)}개 있다"
+                )
+            self._completing = True
+        try:
+            self._cover(moov)
+        finally:
+            with self._changed:
+                self._completing = False
+
+    def _cover(self, moov: bytes) -> None:
+        """mdat와 moov를 쓴다 — ``complete``의 파일 쓰기."""
         front = len(_FTYP)
         left = self._room - len(moov)
         # 남는 자리는 free 상자로 채운다 — 상자 머리보다 작게 남으면 채울 수 없다
@@ -375,6 +396,8 @@ class SlotWriter:
     def write(self, chunk: bytes) -> None:
         """본문을 이어 쓴다. ``emsg``의 본문은 0으로 바꿔 쓴다.
 
+        파일을 쓰지 못하면 닫힌다. 다시 받으려면 ``place``부터 부른다.
+
         Raises:
             SlotTooSmallError: 본문이 자리를 넘는 경우. 넘는 조각은 쓰지 않는다
             OSError: 파일을 쓰지 못한 경우
@@ -383,7 +406,11 @@ class SlotWriter:
         if end > slot.capacity:
             raise SlotTooSmallError(self._index, end, slot.capacity)
         chunk = self._events.erase(chunk)
-        _write_at(self._handle, slot.offset + self._written, chunk)
+        try:
+            _write_at(self._handle, slot.offset + self._written, chunk)
+        except BaseException:
+            self.close()  # 지울 emsg를 이미 지나쳤다 — 같은 조각을 다시 쓰면 지우지 못한다
+            raise
         self._crc = zlib.crc32(chunk, self._crc)
         self._written = end
 
@@ -399,6 +426,8 @@ class SlotWriter:
             raise TruncatedSegmentError(
                 f"세그먼트 {self._index}: {slot.size}바이트인데 받은 본문은 {self._written}바이트다"
             )
+        if slot.size < slot.capacity:  # 전에 쓰다 만 더 긴 본문의 끝이 산출물에 남지 않게 한다
+            _write_at(self._handle, slot.offset + slot.size, bytes(slot.capacity - slot.size))
         slot.crc = self._crc
         self._write_state(_slot_state(slot))
         self._file._finished(slot)
