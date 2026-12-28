@@ -15,6 +15,7 @@ import pytest
 import requests
 
 import core.engine.base as base_module
+import core.engine.segment_slots as slots_module
 import core.engine.segment_space as space_module
 import core.sources.m3u8_downloader as m3u8_module
 import core.sources.single_file_downloader as single_module
@@ -631,22 +632,33 @@ def test_stop_during_the_finish_removes_the_file(tmp_path: Path, monkeypatch) ->
     assert run.output.read_bytes() == b"mine"
 
 
-def test_full_disk_fails_once_and_removes_the_file(tmp_path: Path, monkeypatch) -> None:
-    """쓰다가 공간이 없으면 공간 부족으로 한 번 실패하고 파일이 남지 않아야 한다."""
-    import core.engine.segment_slots as slots_module
-
+@pytest.mark.parametrize(
+    ("code", "key"),
+    [
+        (errno.ENOSPC, base_module.DISK_SPACE_SHORT_WHOLE),
+        (errno.EFBIG, base_module.FILE_TOO_LARGE_FOR_FAT),
+    ],
+    ids=["disk-full", "file-too-large"],
+)
+def test_failed_write_fails_once_and_removes_the_file(
+    tmp_path: Path, monkeypatch, code: int, key: str
+) -> None:
+    """쓰다가 공간이 없거나 파일 크기의 한계에 닿으면 그 안내로 한 번 실패하고 파일이 남지 않아야 한다."""
+    monkeypatch.setattr(
+        base_module, "filesystem_name", lambda _folder: "msdos" if code == errno.EFBIG else "ext4"
+    )
     write = slots_module.SlotWriter.write
 
     def full(self: object, chunk: bytes) -> None:
         if self._index == 2:
-            raise OSError(errno.ENOSPC, "full")
+            raise OSError(code, "full")
         write(self, chunk)
 
     monkeypatch.setattr(slots_module.SlotWriter, "write", full)
     run = Run(tmp_path, monkeypatch).run()
 
-    assert [e.errno for e in run.failures] == [errno.ENOSPC]
-    assert run.failures[0].space_key == base_module.DISK_SPACE_SHORT_WHOLE
+    assert [e.errno for e in run.failures] == [code]
+    assert run.failures[0].space_key == key
     assert run.left() == []
 
 

@@ -1229,19 +1229,22 @@ def test_engine_keeps_handed_in_segments_and_removes_other_files_from_the_segmen
 # ================================================================ 전체 다운로드 (보존)
 
 
-def test_download_without_sections_keeps_the_remux_path(host, sources, tmp_path) -> None:
-    """구간이 없으면 지금처럼 세그먼트 전부를 받아 output_path로 재포장해야 한다.
+@pytest.mark.parametrize(
+    ("playlist", "kind"), [("plain/broken.m3u8", "remux"), ("plain/media.m3u8", "single_file")]
+)
+def test_download_without_sections_makes_the_whole_file(host, tmp_path, playlist, kind) -> None:
+    """구간이 없으면 세그먼트 전부를 받아 output_path의 파일 하나로 만들어야 한다.
 
-    plain, selections 빈 튜플
-    -> 완료 1회, output_path가 있고, 세그먼트 전체 요청 6건, 후처리 종류 "remux"
+    selections 빈 튜플. broken은 끊긴 자리가 있어 재포장하고, 없으면 파일 하나에 받는다 (#190)
+    -> 완료 1회, output_path가 있고, 세그먼트 전체 요청 6건, 후처리 종류 "remux" · "single_file"
     """
-    run = _Run(host, tmp_path, []).start()
+    run = _Run(host, tmp_path, [], playlist).start()
 
     assert (run.finished, run.failures) == (1, [])
     assert os.path.getsize(run.data.output_path) > 0
     assert len(_requests_for(host, ".m4s", ranged=False)) == SEGMENTS
     assert _requests_for(host, ".m4s", ranged=True) == []
-    assert dict(run.logger.calls)["log_postprocess_start"] == ("remux",)
+    assert dict(run.logger.calls)["log_postprocess_start"] == (kind,)
 
 
 # ================================================================ 실패한 구간만 다시 처리 (#309)
@@ -2374,13 +2377,14 @@ def test_remux_that_hits_the_file_size_limit_carries_a_key_by_the_filesystem(
 ) -> None:
     """구간 없는 다운로드의 재포장이 "File too large"로 실패하면 저장 폴더의 파일 시스템에 맞는 키가 적혀야 한다.
 
-    plain, selections 빈 튜플. 재포장(remux_stream)이 세그먼트를 다 받아 넘긴 뒤 stderr에
+    broken(끊긴 자리가 있어 재포장한다), selections 빈 튜플. 재포장(remux_stream)이 세그먼트를
+    다 받아 넘긴 뒤 stderr에
     "Error submitting a packet to the muxer: File too large"가 든 RemuxError를 냄
     -> 실패 1건(PostprocessError), space_key가 "msdos" · 읽지 못함(None)이면
        "File too large for a FAT32 drive", "NTFS"면 "Failed to save file",
        output_path가 없다, 완료 0회
     """
-    run = _Run(host, tmp_path, [])
+    run = _Run(host, tmp_path, [], "plain/broken.m3u8")
     monkeypatch.setattr(base_module, "filesystem_name", lambda folder: name)
 
     def too_large(chunks, dst_path, **kwargs) -> Never:
