@@ -277,6 +277,19 @@ def test_init_segment_times_are_zeroed(path: Path, version: int) -> None:
     assert times[-4:] not in path.read_bytes()
 
 
+@pytest.mark.parametrize("wide", [True, False], ids=["wide", "to_end"])
+def test_init_segment_times_are_zeroed_in_other_box_sizes(path: Path, wide: bool) -> None:
+    """moov의 크기를 8바이트 칸이나 0("끝까지")으로 적은 초기화 세그먼트도 시각이 0이어야 한다."""
+    plain = init_segment()
+    front = len(box(b"ftyp", b"iso6"))
+    content = plain[front + 8 :]
+    moov = box(b"moov", content, wide=True) if wide else struct.pack(">I4s", 0, b"moov") + content
+    init = plain[:front] + moov
+    times = struct.pack(">II", TIMES, TIMES)
+    file = SegmentFile.create(str(path), [init], 1, ROOM)
+    assert file.inits == (init.replace(times, bytes(8)),)
+
+
 # ================================================================ 다시 열기
 
 
@@ -444,6 +457,91 @@ def test_moov_room_holds_a_table_row_per_sample() -> None:
     video, audio, chunks = 2_000 * 60, 2_000 * 48_000 // 1_024, 2 * 3 * 1_000
     # 영상 stsz · stts · ctts 20바이트, 오디오 stsz · stts 12바이트, 청크 stsc · co64 20바이트
     assert moov_room(2_000, 1_000, 60) > video * 20 + audio * 12 + chunks * 20
+
+
+# ================================================================ 일부만 써진 머리
+
+
+class _Stopped(Exception):
+    """쓰기를 끊은 자리."""
+
+
+def stop_write(monkeypatch: pytest.MonkeyPatch, nth: int, kept: int) -> list[int]:
+    """nth번째 쓰기를 앞의 kept바이트만 하고 끊는다. 쓰기마다의 길이를 담는 목록을 돌려준다."""
+    write, lengths = slots._write_at, []
+
+    def cut(f: io.FileIO, at: int, data: bytes) -> None:
+        lengths.append(len(data))
+        if len(lengths) == nth:
+            write(f, at, data[:kept])
+            raise _Stopped
+        write(f, at, data)
+
+    monkeypatch.setattr(slots, "_write_at", cut)
+    return lengths
+
+
+@pytest.mark.parametrize("nth", [1, 2, 4], ids=["hide", "mdat", "moov_head"])
+@pytest.mark.parametrize("completed", [False, True], ids=["first", "again"])
+def test_partly_written_box_head_can_be_completed(
+    path: Path, monkeypatch: pytest.MonkeyPatch, nth: int, completed: bool
+) -> None:
+    """완성하다 상자 머리가 몇 바이트만 써졌어도 다시 열어 완성할 수 있어야 한다.
+
+    앞자리 가리기 · mdat 머리 · moov 머리를 0 ~ 16바이트만 쓰고 끊음. 처음 완성할 때와, 다른 크기의
+    moov로 완성한 파일을 다시 완성할 때
+    """
+    file = create(path)
+    for index in range(3):
+        receive(file, index)
+    if completed:
+        file.complete(moov_box(2_000))
+    before = path.read_bytes()
+    for kept in range(17):
+        path.write_bytes(before)
+        with monkeypatch.context() as patch:
+            lengths = stop_write(patch, nth, kept)
+            with pytest.raises(_Stopped):
+                SegmentFile.reopen(str(path)).complete(moov_box(1_500))
+        assert lengths[-1] in (8, 16)
+        again = SegmentFile.reopen(str(path))
+        assert again.received() == {0, 1, 2}
+        again.complete(moov_box(1_500))
+        assert [kind for kind, _, _ in top_level(path)] == [b"ftyp", b"moov", b"free", b"mdat"]
+
+
+def test_partly_written_state_loses_only_that_segment(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """받은 상태를 쓰다 끊기면 그 세그먼트만 받지 않은 것이고 뒤 번호는 받은 것이어야 한다.
+
+    1번을 다시 받으며 끝난 상태를 0 ~ 19바이트만 쓰고 끊음 -> {0, 2}
+    """
+    file = create(path)
+    for index in range(3):
+        receive(file, index)
+    before = path.read_bytes()
+    body = segment(1)
+    for kept in range(20):
+        path.write_bytes(before)
+        file = SegmentFile.reopen(str(path))
+        with file.place(1, len(body), 0) as writer:
+            writer.write(body)
+            with monkeypatch.context() as patch:
+                stop_write(patch, 1, kept)
+                with pytest.raises(_Stopped):
+                    writer.finish()
+        assert SegmentFile.reopen(str(path)).received() == {0, 2}
+
+
+def test_first_slot_is_found_across_read_pieces(path: Path) -> None:
+    """첫 자리의 표식이 읽는 단위(1MB)의 경계에 걸쳐도 다시 열려야 한다.
+
+    moov 자리의 크기를 1바이트씩 바꿔 표식 8바이트가 경계를 지나가게 함
+    """
+    for room in range(1024 * 1024 - 40, 1024 * 1024 - 8):
+        file = create(path, 1, room)
+        assert SegmentFile.reopen(str(path)).inits == file.inits
 
 
 # ================================================================ 강제 종료

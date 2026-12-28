@@ -7,8 +7,9 @@
 - **자리는 번호순이다.** 도착한 순서로 놓으면 Windows와 macOS의 OS 디코더가 프레임을 빠뜨리거나
   소리를 풀지 못한다. 그래서 앞 번호의 자리가 정해진 뒤에 뒤 번호의 자리를 정한다. 본문은 여러
   스레드가 동시에 쓴다
-- **자리 머리**는 ``free`` 상자 모양이고 번호 · 길이 · 본문의 crc32를 적는다. 파일만 다시 읽어도
-  온전히 받은 세그먼트를 가려낼 수 있다. 영상을 알아볼 수 있는 값은 적지 않는다
+- **자리 머리**는 ``free`` 상자 모양이다. 번호 · 자리의 크기는 한 번만 쓰고, 받은 상태(길이 · 본문의
+  crc32)는 따로 고쳐 쓴다. 파일만 다시 읽어도 온전히 받은 세그먼트를 가려낼 수 있고, 상태를 쓰다
+  끝나도 뒤 번호를 찾을 수 있다. 영상을 알아볼 수 있는 값은 적지 않는다
 - **완성**은 세그먼트 전체를 mdat 상자 하나로 덮고 앞자리에 moov를 쓴다. moov의 머리 8바이트를
   맨 나중에 쓴다. 그 전에 프로세스가 끝나면 앞자리는 ``free``로 남는다
 - **방송 시각**은 남기지 않는다. 세그먼트의 ``emsg`` 본문과 초기화 세그먼트의 만든 시각 · 고친
@@ -37,10 +38,12 @@ _BOX = struct.Struct(">I4s")  # 상자의 크기 · 종류
 _WIDE_BOX = struct.Struct(">I4sQ")  # 크기 칸이 1이면 뒤의 8바이트가 실제 크기다
 
 _MAGIC = b"CVDSLOT1"
-# 상자 크기 · "free" · _MAGIC · 종류 · 번호 · 초기화 세그먼트 수 · 세그먼트 수 · 끝났는지 ·
-# 본문 길이 · 자리의 크기 · 본문 crc32
-_SLOT = struct.Struct(">I4s8s4sIIIIQQI")
-_SLOT_BYTES = _SLOT.size + 4  # 끝 4바이트는 자리 머리 자신의 crc32
+# 자리 머리 = _SLOT · 그 crc32(4바이트) · _STATE · 그 crc32(4바이트)
+# _SLOT: 상자 크기 · "free" · _MAGIC · 종류 · 번호 · 초기화 세그먼트 수 · 세그먼트 수 · 자리의 크기
+_SLOT = struct.Struct(">I4s8s4sIIIQ")
+_STATE = struct.Struct(">IQI")  # 끝났는지 · 본문 길이 · 본문 crc32. 받기 전에는 모두 0이다
+_STATE_AT = _SLOT.size + 4  # 자리 머리 안에서 _STATE가 시작하는 위치
+_SLOT_BYTES = _STATE_AT + _STATE.size + 4
 
 _INIT, _MEDIA = b"init", b"medi"  # 자리의 종류
 
@@ -162,7 +165,8 @@ class SegmentFile:
             _write_at(f, file._mdat_at, _WIDE_BOX.pack(1, b"mdat", 0))
             for number, init in enumerate(file.inits):
                 slot = _Slot(file._end + _SLOT_BYTES, len(init), len(init), zlib.crc32(init), True)
-                _write_at(f, file._end, _slot_head(_INIT, number, file._totals, slot) + init)
+                head = _slot_head(_INIT, number, file._totals, slot.capacity)
+                _write_at(f, file._end, head + _slot_state(slot) + init)
                 file._end = slot.end
             _write_at(f, 0, _FTYP)
         return file
@@ -181,12 +185,8 @@ class SegmentFile:
             OSError: 파일을 읽지 못한 경우
         """
         with open(path, "rb") as f:
-            mdat_at = _find_mdat(f)
-            at = mdat_at + _WIDE_BOX.size
-            first = _read_slot(f, at)
-            if first is None:
-                raise SegmentFileError("초기화 세그먼트의 자리가 없다")
-            file = cls(path, mdat_at - len(_FTYP), first.totals)
+            at, first = _find_first_slot(f)
+            file = cls(path, at - _WIDE_BOX.size - len(_FTYP), first.totals)
             inits = []
             for number in range(file._totals.inits):
                 slot = file._scan_slot(f, _INIT, number)
@@ -247,7 +247,8 @@ class SegmentFile:
                 return None
             if index in self._writing:
                 raise ValueError(f"세그먼트 {index}번을 이미 쓰고 있다")
-            if index < len(self._slots):
+            new = index == len(self._slots)
+            if not new:
                 slot = self._slots[index]
                 if length > slot.capacity:
                     raise SlotTooSmallError(index, length, slot.capacity)
@@ -256,14 +257,14 @@ class SegmentFile:
                 slot = _Slot(self._end + _SLOT_BYTES, length, length)
             self._writing.add(index)
         try:
-            writer = SlotWriter(self, index, slot)
+            writer = SlotWriter(self, index, slot, new=new)
         except BaseException:
             self._release(index)
             raise
         # 자리 머리가 파일에 놓인 뒤에 다음 번호를 보낸다. 다시 열 때 앞에서부터 머리를 따라가므로,
         # 중간에 머리가 없는 자리가 있으면 그 뒤를 찾지 못한다
         with self._changed:
-            if index == len(self._slots):
+            if new:
                 self._slots.append(slot)
                 self._end = slot.end
                 self._changed.notify_all()
@@ -343,7 +344,8 @@ class SlotWriter:
     ``with``로 쓴다. ``finish`` 없이 끝나면 받지 않은 세그먼트로 남고, 자리는 다시 쓸 수 있다.
     """
 
-    def __init__(self, file: SegmentFile, index: int, slot: _Slot) -> None:
+    def __init__(self, file: SegmentFile, index: int, slot: _Slot, *, new: bool) -> None:
+        """직접 부르지 않는다. new면 자리 머리를 새로 쓰고, 아니면 받은 상태만 지운다."""
         self._file = file
         self._index = index
         self._slot = slot
@@ -352,7 +354,11 @@ class SlotWriter:
         self._events = _EventEraser()
         self._handle = open(file.path, "r+b", buffering=0)  # 스레드끼리 위치를 나눠 쓰지 않게 따로
         try:
-            self._write_head()
+            if new:
+                head = _slot_head(_MEDIA, index, file._totals, slot.capacity)
+                _write_at(self._handle, slot.offset - _SLOT_BYTES, head + _NOT_RECEIVED)
+            else:
+                self._write_state(_NOT_RECEIVED)
         except BaseException:
             self._handle.close()
             raise
@@ -391,7 +397,7 @@ class SlotWriter:
                 f"세그먼트 {self._index}: {slot.size}바이트인데 받은 본문은 {self._written}바이트다"
             )
         slot.crc = self._crc
-        self._write_head(done=True)
+        self._write_state(_slot_state(slot))
         self._file._finished(slot)
 
     def close(self) -> None:
@@ -400,11 +406,9 @@ class SlotWriter:
             self._handle.close()
             self._file._release(self._index)
 
-    def _write_head(self, *, done: bool = False) -> None:
-        slot = self._slot
-        head = _Slot(slot.offset, slot.capacity, slot.size, slot.crc, done)
-        data = _slot_head(_MEDIA, self._index, self._file._totals, head)
-        _write_at(self._handle, slot.offset - _SLOT_BYTES, data)
+    def _write_state(self, data: bytes) -> None:
+        """자리 머리의 받은 상태만 고쳐 쓴다."""
+        _write_at(self._handle, self._slot.offset - _SLOT_BYTES + _STATE_AT, data)
 
 
 # ================================================================ 내부
@@ -512,9 +516,15 @@ def _boxes(data: bytearray, start: int, end: int) -> Iterator[tuple[bytes, int, 
     """상자들을 (종류, 본문 시작, 끝)으로 낸다. 구조가 맞지 않는 곳에서 멈춘다."""
     while start + _BOX.size <= end:
         size, kind = _BOX.unpack_from(data, start)
-        if size < _BOX.size or start + size > end:
+        body = start + _BOX.size
+        if size == 1 and start + _WIDE_BOX.size <= end:
+            size = _WIDE_BOX.unpack_from(data, start)[2]
+            body = start + _WIDE_BOX.size
+        elif size == 0:  # "끝까지"
+            size = end - start
+        if start + size < body or start + size > end:
             return
-        yield kind, start + _BOX.size, start + size
+        yield kind, body, start + size
         start += size
 
 
@@ -527,27 +537,45 @@ class _SlotHead(NamedTuple):
     slot: _Slot
 
 
-def _slot_head(kind: bytes, index: int, totals: _Totals, slot: _Slot) -> bytes:
-    """자리 머리의 bytes."""
-    head = _SLOT.pack(
-        _SLOT_BYTES, b"free", _MAGIC, kind, index, *totals,
-        slot.done, slot.size, slot.capacity, slot.crc,
-    )  # fmt: skip
-    return head + zlib.crc32(head).to_bytes(4, "big")
+def _sealed(data: bytes) -> bytes:
+    """data의 뒤에 그 crc32를 붙인다."""
+    return data + zlib.crc32(data).to_bytes(4, "big")
+
+
+def _unsealed(data: bytes, layout: struct.Struct) -> tuple | None:
+    """``_sealed``로 쓴 값을 푼다. 잘렸거나 crc32가 다르면 None이다."""
+    body, crc = data[: layout.size], data[layout.size : layout.size + 4]
+    if len(crc) < 4 or zlib.crc32(body) != int.from_bytes(crc, "big"):
+        return None
+    return layout.unpack(body)
+
+
+def _slot_head(kind: bytes, index: int, totals: _Totals, capacity: int) -> bytes:
+    """자리 머리에서 바뀌지 않는 부분."""
+    return _sealed(_SLOT.pack(_SLOT_BYTES, b"free", _MAGIC, kind, index, *totals, capacity))
+
+
+def _slot_state(slot: _Slot) -> bytes:
+    """끝까지 받은 자리의 상태."""
+    return _sealed(_STATE.pack(1, slot.size, slot.crc))
+
+
+_NOT_RECEIVED = _sealed(_STATE.pack(0, 0, 0))  # 받는 중인 자리의 상태
 
 
 def _read_slot(f: BinaryIO, at: int) -> _SlotHead | None:
-    """at 위치의 자리 머리를 읽는다. 자리 머리가 아니거나 손상됐으면 None이다."""
+    """at 위치의 자리 머리를 읽는다. 자리 머리가 아니거나 손상됐으면 None이다.
+
+    상태만 손상됐으면 받지 않은 자리로 읽는다.
+    """
     f.seek(at)
     data = f.read(_SLOT_BYTES)
-    if len(data) < _SLOT_BYTES or zlib.crc32(data[: _SLOT.size]) != int.from_bytes(
-        data[-4:], "big"
-    ):
+    fixed = _unsealed(data, _SLOT)
+    if fixed is None or fixed[2] != _MAGIC:
         return None
-    _, _, magic, kind, index, inits, segments, done, size, capacity, crc = _SLOT.unpack_from(data)
-    if magic != _MAGIC:
-        return None
-    slot = _Slot(at + _SLOT_BYTES, capacity, size, crc, bool(done))
+    _, _, _, kind, index, inits, segments, capacity = fixed
+    done, size, crc = _unsealed(data[_STATE_AT:], _STATE) or (0, 0, 0)
+    slot = _Slot(at + _SLOT_BYTES, capacity, size if done else capacity, crc, bool(done))
     return _SlotHead(kind, index, _Totals(inits, segments), slot)
 
 
@@ -564,25 +592,32 @@ def _body_crc(f: BinaryIO, slot: _Slot) -> int | None:
     return crc
 
 
-def _find_mdat(f: BinaryIO) -> int:
-    """mdat 머리의 위치를 찾는다. 앞자리는 ``free`` 하나이거나 완성한 뒤의 ``moov`` · ``free``다."""
+def _find_first_slot(f: BinaryIO) -> tuple[int, _SlotHead]:
+    """첫 자리의 위치와 머리를 찾는다 — 0번 초기화 세그먼트의 자리다.
+
+    앞자리의 상자를 따라가지 않고 ``_MAGIC``을 찾는다. 앞자리의 상자 머리를 쓰는 도중에 끝난
+    파일은 그 크기와 종류를 믿을 수 없다.
+
+    Raises:
+        SegmentFileError: 이 모듈이 만든 파일이 아니거나 첫 자리의 머리가 손상된 경우
+    """
     if f.read(len(_FTYP)) != _FTYP:
         raise SegmentFileError("파일의 맨 앞이 다르다")
-    at = len(_FTYP)
-    for allowed in ((b"free", b"moov"), (b"free", b"mdat"), (b"mdat",)):
-        f.seek(at)
-        head = f.read(_BOX.size)
-        if len(head) < _BOX.size:
-            break
-        size, kind = _BOX.unpack(head)
-        if kind not in allowed:
-            break
-        if kind == b"mdat":
-            return at
-        if size < _BOX.size:
-            break
-        at += size
-    raise SegmentFileError("moov 자리 뒤에 mdat가 없다")
+    kept, start = b"", len(_FTYP)  # start는 kept가 시작하는 위치
+    while chunk := f.read(_SCAN_BYTES):
+        after = f.tell()
+        kept += chunk
+        found = kept.find(_MAGIC)
+        while found >= 0:
+            at = start + found - _BOX.size  # 표식은 상자 머리의 바로 뒤에 있다
+            head = _read_slot(f, at)
+            if head is not None and (head.kind, head.index) == (_INIT, 0):
+                return at, head
+            found = kept.find(_MAGIC, found + 1)
+        kept = kept[-len(_MAGIC) + 1 :]  # 표식이 두 조각에 걸칠 수 있다
+        start = after - len(kept)
+        f.seek(after)
+    raise SegmentFileError("첫 자리의 머리가 없다")
 
 
 def _write_at(f: io.FileIO, at: int, data: bytes) -> None:
