@@ -35,13 +35,11 @@
 
 import array
 import struct
-import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from itertools import accumulate, compress, groupby, islice, repeat
-from operator import add, le, mul, ne, sub
+from itertools import accumulate, islice, repeat
+from operator import add, le, mul, sub
 
 from core.media.mp4 import (
     MP4_INVALID,
@@ -54,6 +52,18 @@ from core.media.mp4 import (
     _sample_offsets,
     _sample_sizes,
     _timescale,
+)
+from core.media.moov_boxes import (
+    _box,
+    _chunk_tables,
+    _edit_list,
+    _measuring,
+    _packed,
+    _Runs,
+    _source_boxes,
+    _SourceTrack,
+    _trak,
+    _with_duration,
 )
 from core.sections.cut_model import CutPiece
 from core.media.mp4_index import Mp4Index, Mp4Track
@@ -77,13 +87,7 @@ RESERVE_PER_ENCODED_PIECE = 276  # 조각 하나 — 청크 하나(stsc 12 + co6
 RESERVE_SLACK = 64  # 표의 이음매에서 늘 수 있는 줄
 _FREE_HEADER_BYTES = 8  # free 상자의 머리 — 남는 자리가 이보다 작으면 상자를 쓸 수 없다
 
-# 지금 머리의 길이만 재는 중인지 — 그때는 긴 표의 내용을 만들지 않고 같은 길이의 0으로 둔다.
-# 배치를 정할 때 옮기는 샘플만으로 쓴 머리의 길이가 필요한데, 긴 영상에서는 표의 내용을
-# 채우는 데 배치 계산의 절반이 든다 (#309)
-_measuring: ContextVar[bool] = ContextVar("_measuring", default=False)
-
 _TIME_SLACK = 1e-9  # 초 — 구간 경계와 오디오 샘플 시각을 견줄 때의 float 오차
-_U32_LIMIT = 1 << 32
 
 
 @dataclass(frozen=True)
@@ -372,49 +376,6 @@ def _plan(
         moov_reserved=reserved,
         body_offset=body_offset,
     )
-
-
-@dataclass(frozen=True)
-class _SourceTrack:
-    leaf: dict[bytes, tuple[int, int]]  # 트랙 안의 상자 — {종류: (본문 시작, 본문 끝)}
-    minf_other: bytes
-
-
-def _source_boxes(moov: bytes) -> tuple[int, bytes, _SourceTrack, _SourceTrack | None]:
-    """moov에서 (무비 timescale, mvhd 본문, 영상 트랙, 오디오 트랙)을 찾는다. 종류마다 첫 트랙이다."""
-    top = list(_boxes(moov, 0, len(moov)))
-    if len(top) != 1 or top[0][0] != b"moov":
-        raise Mp4Error(MP4_INVALID, "moov 상자가 아니다")
-    _, moov_body, moov_end = top[0]
-    mvhd = b""
-    tracks: dict[bytes, _SourceTrack] = {}
-    for box_type, body, body_end in _boxes(moov, moov_body, moov_end):
-        if box_type == b"mvhd":
-            mvhd = moov[body:body_end]
-        elif box_type == b"trak":
-            leaf = _leaf_boxes(moov, body, body_end)
-            if b"hdlr" not in leaf or b"mdhd" not in leaf or b"tkhd" not in leaf:
-                continue
-            handler = moov[leaf[b"hdlr"][0] + 8 : leaf[b"hdlr"][0] + 12]
-            if handler in (b"vide", b"soun") and handler not in tracks:
-                tracks[handler] = _SourceTrack(leaf, _minf_other(moov, body, body_end))
-    if not mvhd or b"vide" not in tracks:
-        raise Mp4Error(MP4_INVALID, "mvhd나 영상 트랙이 없다")
-    return _timescale(mvhd, 0), mvhd, tracks[b"vide"], tracks.get(b"soun")
-
-
-def _minf_other(moov: bytes, start: int, end: int) -> bytes:
-    """trak 안 minf의, stbl이 아닌 상자들을 머리째로 이어 돌려준다."""
-    for box_type, body, body_end in _boxes(moov, start, end):
-        if box_type == b"mdia":
-            for inner_type, inner, inner_end in _boxes(moov, body, body_end):
-                if inner_type == b"minf":
-                    return b"".join(
-                        _box(kind, moov[kind_body:kind_end])
-                        for kind, kind_body, kind_end in _boxes(moov, inner, inner_end)
-                        if kind != b"stbl"
-                    )
-    return b""
 
 
 def _run_table(data: bytes, span: tuple[int, int], *, signed: bool) -> tuple[array.array, array.array, array.array]:  # fmt: skip
@@ -732,62 +693,11 @@ def build_section_head(plan: SectionFilePlan, encoded: Sequence[EncodedPiece]) -
     )
 
 
-def _box(kind: bytes, payload: bytes) -> bytes:
-    return struct.pack(">I4s", len(payload) + 8, kind) + payload
-
-
 def _as_array(typecode: str, values) -> array.array:
     """그 종류의 배열로 — 이미 그 종류의 배열이면 그대로 쓴다(값마다 바꾸는 반복을 돌지 않는다)."""
     if type(values) is array.array and values.typecode == typecode:
         return values
     return array_in_chunks(typecode, values)
-
-
-def _packed(typecode: str, values, count: int) -> bytes:
-    """정수 count개를 빅엔디언으로 이어 쓴다. 길이만 재는 중이면 같은 길이의 0을 돌려준다."""
-    if _measuring.get():
-        return bytes(count * array.array(typecode).itemsize)
-    table = array_in_chunks(typecode, values)
-    if sys.byteorder == "little":
-        table.byteswap()
-    return table.tobytes()
-
-
-class _Runs:
-    """(개수, 값) 구간을 이어 붙인다 — 이어지는 같은 값은 한 구간으로 합친다."""
-
-    def __init__(self) -> None:
-        self.counts = array.array("Q")
-        self.values = array.array("q")
-
-    def extend(self, counts, values) -> None:
-        if not len(counts):
-            return
-        if self.counts and self.values[-1] == values[0]:
-            self.counts[-1] += counts[0]
-            counts, values = counts[1:], values[1:]
-        fill_in_chunks(self.counts, counts)
-        fill_in_chunks(self.values, values)
-
-    def extend_values(self, values: Sequence[int]) -> None:
-        for value, group in groupby(values):
-            self.extend([sum(1 for _ in group)], [value])
-
-    def table(self, kind: bytes) -> bytes:
-        """stts · ctts 상자. 음수가 있으면 버전 1(부호 있는 값)로 쓴다."""
-        if _measuring.get():
-            # 버전은 길이를 바꾸지 않는다
-            return _box(
-                kind, struct.pack(">BxxxI", 0, len(self.counts)) + bytes(8 * len(self.counts))
-            )
-        negative = bool(self.values) and min(map(min, in_chunks(self.values))) < 0
-        cells = array.array("I", bytes(8 * len(self.counts)))
-        cells[0::2] = array_in_chunks("I", self.counts)
-        cells[1::2] = array_in_chunks(
-            "I", (value & 0xFFFFFFFF for value in self.values) if negative else self.values
-        )
-        head = struct.pack(">BxxxI", 1 if negative else 0, len(self.counts))
-        return _box(kind, head + _packed("I", cells, len(cells)))
 
 
 def _moov(plan: SectionFilePlan, encoded: tuple[EncodedPiece, ...]) -> bytes:
@@ -797,74 +707,6 @@ def _moov(plan: SectionFilePlan, encoded: tuple[EncodedPiece, ...]) -> bytes:
         parts.append(_audio_trak(plan, movie_duration))
     mvhd = _box(b"mvhd", _with_duration(plan._mvhd, movie_duration, 12))
     return _box(b"moov", mvhd + b"".join(parts))
-
-
-def _with_duration(body: bytes, duration: int, at: int) -> bytes:
-    """mvhd · mdhd(at=12) · tkhd(at=16) 본문의 길이 칸을 고친 본문을 돌려준다.
-
-    at은 버전 0에서 길이 칸 앞의 칸(timescale 또는 예약)이 시작하는 자리다. 버전 0의 32비트
-    칸에 담기지 않는 길이는 버전 1(64비트 시각 칸)로 바꿔 쓴다.
-    """
-    if body[0] == 1:
-        patched = bytearray(body)
-        struct.pack_into(">Q", patched, at + 12, duration)  # 시각 칸 둘이 8바이트씩이다
-    elif duration < _U32_LIMIT:
-        patched = bytearray(body)
-        struct.pack_into(">I", patched, at + 4, duration)
-    else:
-        created, modified = struct.unpack_from(">II", body, 4)
-        patched = bytearray(
-            bytes([1]) + body[1:4] + struct.pack(">QQ", created, modified)
-            + body[12 : at + 4] + struct.pack(">Q", duration) + body[at + 8 :]
-        )  # fmt: skip
-    return bytes(patched)
-
-
-def _edit_list(movie_duration: int, media_time: int, empty: int = 0) -> bytes:
-    """edts 상자 — 앞의 빈 편집(empty, 무비 틱)과 구간 하나."""
-    rows = [(empty, -1)] if empty else []
-    rows.append((movie_duration, media_time))
-    if any(length >= _U32_LIMIT or time >= 1 << 31 for length, time in rows):
-        payload = struct.pack(">BxxxI", 1, len(rows)) + b"".join(
-            struct.pack(">QqI", length, time, 0x00010000) for length, time in rows
-        )
-    else:
-        payload = struct.pack(">BxxxI", 0, len(rows)) + b"".join(
-            struct.pack(">IiI", length, time, 0x00010000) for length, time in rows
-        )
-    return _box(b"edts", _box(b"elst", payload))
-
-
-def _trak(
-    part: _TrackPart, stsd: bytes, tables: bytes, media_duration: int, movie_duration: int, edits: bytes
-) -> bytes:  # fmt: skip
-    stbl = _box(b"stbl", _box(b"stsd", stsd) + tables)
-    mdia = _box(
-        b"mdia",
-        _box(b"mdhd", _with_duration(part.mdhd, media_duration, 12))
-        + _box(b"hdlr", part.hdlr)
-        + _box(b"minf", part.minf_other + stbl),
-    )
-    tkhd = _box(b"tkhd", _with_duration(part.tkhd, movie_duration, 16))
-    return _box(b"trak", tkhd + edits + mdia)
-
-
-def _chunk_tables(positions, counts, body_offset: int) -> bytes:
-    """stsc · co64 — 청크마다의 샘플 수와 위치."""
-    # stsc는 샘플 수가 바뀌는 청크만 적는다(청크 번호는 1부터). 바뀌는 자리를 청크마다 파이썬
-    # 코드를 돌지 않고 찾는다
-    counts = array_in_chunks("I", counts)
-    changes = array.array("I", [0] if counts else [])
-    fill_in_chunks(changes, compress(range(1, len(counts)), map(ne, counts[1:], counts)))
-    cells = array.array("I", bytes(12 * len(changes)))
-    cells[0::3] = array_in_chunks("I", map(add, changes, repeat(1)))
-    cells[1::3] = array_in_chunks("I", map(counts.__getitem__, changes))
-    cells[2::3] = array.array("I", [1]) * len(changes)  # 샘플 설명은 늘 첫 번째 것이다
-    stsc = struct.pack(">II", 0, len(changes)) + _packed("I", cells, len(cells))
-    offsets = map(add, positions, repeat(body_offset))
-    return _box(b"stsc", stsc) + _box(
-        b"co64", struct.pack(">II", 0, len(positions)) + _packed("Q", offsets, len(positions))
-    )
 
 
 def _video_trak(plan: SectionFilePlan, encoded: tuple[EncodedPiece, ...], movie_duration: int) -> bytes:  # fmt: skip
