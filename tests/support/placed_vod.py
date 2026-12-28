@@ -74,9 +74,10 @@ class Vod:
         video_edits: list[tuple[int, int]] | None = None,
     ) -> None:
         """초기화 세그먼트를 더한다. 뒤이어 더하는 세그먼트는 이것에 걸린다."""
+        config = video_config.ljust(8, b"\0")
         tracks = [
             InitTrack(
-                VIDEO_ID, b"vide", video_rate, config=video_config.ljust(8, b"\0"),
+                VIDEO_ID, b"vide", video_rate, config=config,
                 edits=video_edits, minf_other=full_box(b"vmhd", bytes(8)),
             )
         ]  # fmt: skip
@@ -89,7 +90,7 @@ class Vod:
                 )
             )  # fmt: skip
         self.inits.append(init_segment(tracks, created=CREATED))
-        video = struct.pack(">I", 16) + b"avc1" + video_config.ljust(8, b"\0")
+        video = struct.pack(">I", 8 + len(config)) + b"avc1" + config
         self.configs.append({b"vide": video, b"soun": entry})
 
     def add_segment(

@@ -212,6 +212,33 @@ def test_hidden_start_of_the_source_stays_hidden() -> None:
     assert _shown(tracks, b"vide") == [(8 * FRAME, 2 * FRAME)]
 
 
+def test_frame_shown_before_the_first_decode_time_is_kept() -> None:
+    """첫 DTS보다 먼저 표시되는 프레임이 있으면 PTS를 모두 늦춰 편집 목록이 0에서 시작해야 한다.
+
+    DTS 15360부터 · PTS − DTS = −1 · 0 · 0 -> media_time 0 · PTS − DTS = 0 · 1 · 1
+    """
+    vod = Vod()
+    vod.add_init(audio=False)
+    vod.add_segment([(Samples(VIDEO_RATE, [FRAME] * 3, {0}, [-1, 0, 0]), None)])
+    _, tracks = _build(vod)
+    assert _shown(tracks, b"vide") == [(3 * FRAME + 1, 0)]
+    assert cells(tracks[b"vide"][b"ctts"], "Ii") == [(1, 0), (2, 1)]
+
+
+def test_shortened_last_sample_shortens_the_shown_length() -> None:
+    """다음 세그먼트가 앞 샘플의 끝보다 먼저 시작하면 표시 길이도 줄어든 길이로 적어야 한다.
+
+    앞 샘플 0부터 15360틱, 다음 샘플 256부터 256틱 -> 표시 길이 · mdhd 모두 512
+    """
+    vod = Vod()
+    vod.add_init(audio=False)
+    vod.add_segment([(Samples(0, [VIDEO_RATE], {0}), None)])
+    vod.add_segment([(Samples(FRAME, [FRAME], {0}), None)])
+    _, tracks = _build(vod)
+    assert _shown(tracks, b"vide") == [(2 * FRAME, 0)]
+    assert struct.unpack_from(">I", tracks[b"vide"][b"mdhd"], 16)[0] == 2 * FRAME
+
+
 def test_all_key_frames_leave_out_the_sync_table() -> None:
     """모든 프레임이 키프레임이면 stss를 쓰지 않아야 한다."""
     vod = Vod()

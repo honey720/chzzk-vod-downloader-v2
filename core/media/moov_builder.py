@@ -112,10 +112,12 @@ class _TrackTables:
         self.chunk_descriptions = array.array("I")  # 청크마다의 샘플 설명 번호(1부터)
         self.end = 0  # 지금까지 놓은 샘플 바이트가 끝나는 위치
         self.first = 0  # 첫 샘플의 DTS(틱)
+        self.lead = 0  # 산출물의 PTS를 늦춘 틱 — ``finish``가 정한다
         self.last = 0  # 마지막 샘플의 DTS(틱)
         self.last_duration = 0
         self.shown_from: int | None = None  # 가장 이른 PTS(틱). 샘플이 없으면 None
-        self.shown_until = 0  # 가장 늦게 끝나는 샘플의 표시 끝(틱)
+        self.last_shown = 0  # 마지막 샘플의 PTS(틱)
+        self.shown_until = 0  # 가장 늦은 표시 끝(틱). 길이가 정해지지 않은 마지막 샘플은 뺀다
 
     def add(self, run: SampleRun, base: int, description: int) -> None:
         """이어진 샘플 묶음 하나를 더한다. base는 그 세그먼트가 산출물 안에서 시작하는 위치다."""
@@ -123,7 +125,7 @@ class _TrackTables:
         before = len(self.sizes)
         if before:
             run = _after(run, self.last)
-            self.deltas.extend([1], [run.start - self.last])
+            self._settle_last(run.start - self.last)
         else:
             self.first = run.start
         self.deltas.extend(*_grouped(run.durations[:-1]))
@@ -133,14 +135,21 @@ class _TrackTables:
         self.sync.extend([before + number + 1 for number in run.sync_samples])
         self._place(run.sizes, base + run.offset, description)
 
+    def _settle_last(self, duration: int) -> None:
+        """마지막 샘플의 길이를 정한다 — 다음 샘플이 오면 그 시작까지, 끝이면 원래 길이다."""
+        self.deltas.extend([1], [duration])
+        self.shown_until = max(self.shown_until, self.last_shown + duration)
+
     def _stretch(self, run: SampleRun) -> None:
         """마지막 샘플과 표시 범위를 run까지 늘린다."""
         times = list(accumulate(run.durations[:-1], initial=run.start))
         shown = list(map(add, times, run.composition))
         earliest = min(shown)
         self.shown_from = earliest if self.shown_from is None else min(self.shown_from, earliest)
-        self.shown_until = max(self.shown_until, max(map(add, shown, run.durations)))
-        self.last, self.last_duration = times[-1], run.durations[-1]
+        ends = map(add, shown[:-1], run.durations)
+        self.shown_until = max(self.shown_until, max(ends, default=0))
+        self.last, self.last_shown = times[-1], shown[-1]
+        self.last_duration = run.durations[-1]
 
     def _place(self, sizes: Sequence[int], position: int, description: int) -> None:
         """이어진 샘플을 청크로 나눠 놓는다."""
@@ -154,6 +163,22 @@ class _TrackTables:
             self.chunk_descriptions.append(description)
             position += sum(chunk)
         self.end = position
+
+    def finish(self) -> None:
+        """마지막 샘플의 길이를 정하고 시각을 마무리한다. 표를 모두 모은 뒤 한 번 부른다."""
+        self._settle_last(self.last_duration)
+        # 첫 DTS보다 먼저 표시되는 샘플이 있으면 편집 목록의 시작이 음수가 된다(-1은 빈 편집이라는
+        # 뜻이다). 트랙의 PTS를 모두 같은 만큼 늦추고 편집 목록도 그만큼 뒤에서 시작한다
+        self.lead = max(0, self.first - self.shown_start)
+        if self.lead:
+            self.composition.values = array.array(
+                "q", [value + self.lead for value in self.composition.values]
+            )
+
+    @property
+    def edit_start(self) -> int:
+        """편집 목록에 적을 시작(틱) — 산출물의 첫 DTS를 0으로 센 PTS다."""
+        return self.shown_start + self.lead - self.first
 
     @property
     def duration(self) -> int:
@@ -172,8 +197,7 @@ class _TrackTables:
         return self.track.empty_edit + Fraction(self.shown_start - hidden, self.timescale)
 
     def boxes(self) -> bytes:
-        """stbl에서 샘플 설명 뒤에 놓이는 표들. 표를 모두 모은 뒤 한 번 부른다."""
-        self.deltas.extend([1], [self.last_duration])
+        """stbl에서 샘플 설명 뒤에 놓이는 표들. ``finish`` 뒤에 부른다."""
         out = self.deltas.table(b"stts")
         if any(self.composition.values):
             out += self.composition.table(b"ctts")
@@ -351,6 +375,8 @@ def _build_moov(inits: Sequence[bytes], segments: Iterable[PlacedSegment]) -> by
     tables = {kind: made for kind, made in collected.items() if made.sizes}
     if "vide" not in tables:
         raise Mp4Error(MP4_INVALID, "영상 샘플이 없다")
+    for made in tables.values():
+        made.finish()
 
     mvhd, heads = _heads(_moov_of(inits[0]), tables)
     movie_timescale = max(made.timescale for made in tables.values())
@@ -361,7 +387,7 @@ def _build_moov(inits: Sequence[bytes], segments: Iterable[PlacedSegment]) -> by
         shown = Fraction(made.shown_until - made.shown_start, made.timescale)
         length = round(shown * movie_timescale)
         movie_duration = max(movie_duration, empty + length)
-        edits = _edit_list(length, made.shown_start - made.first, empty)
+        edits = _edit_list(length, made.edit_start, empty)
         traks += _trak(
             heads[kind], descriptions.stsd(kind), made.boxes(), made.duration, empty + length, edits
         )
