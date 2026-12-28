@@ -230,6 +230,28 @@ def test_the_notice_text_follows_the_room(
     assert (button.sizeHint(), button.minimumSizeHint()) == hints
 
 
+def test_dismissing_gives_the_minimum_width_back(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """알림 때문에 넓어진 창 최소폭은 알림을 닫으면 원래 값으로 돌아와야 한다.
+
+    메뉴바가 창 최소폭보다 넓어지는 긴 버전 -> 최소폭 = 메뉴바 최소폭 > 처음 값, ✕ 누름 -> 처음 값
+    """
+    window = make_window()
+    before = window.minimumWidth()
+    long = "9" * (before // window.updateNotice.fontMetrics().horizontalAdvance("9") + 1)
+    answers.append(Release(f"{long}.0.0", PAGE))
+    # 버전 자릿수 한도를 넘는 글이라 비교는 거치지 않는다
+    monkeypatch.setattr(UpdateCheck, "hasNewer", lambda self: self.release is not None)
+    _started(qtbot, window)
+    assert window.minimumWidth() == window.menuRow.minimumSize().width() > before
+    _click(window.updateNotice.closeButton)
+    assert window.minimumWidth() == before
+
+
 def test_a_browser_that_does_not_open_is_reported(
     make_window: Callable[[], VodDownloader],  # noqa: F811
     qtbot: QtBot,
@@ -361,11 +383,12 @@ def test_the_result_does_not_change_the_settings_window_width(
 
 # ============ 시작 경로 ============
 
-# 진입점을 __main__으로 돌린다. 요청 자리는 대역이고, 확인이 끝날 시간이 지나면 메인 창을 닫는다
+# 진입점을 __main__으로 돌린다. 요청 자리는 대역이고, 확인이 끝나면(늦어도 30초 뒤) 메인 창을 닫는다
 _START = textwrap.dedent(
     """
     import runpy
     import sys
+    import time
 
     root, enabled = sys.argv[1:3]
     sys.path.insert(0, root)
@@ -385,13 +408,18 @@ _START = textwrap.dedent(
     release_check.fetch_latest_release = fetch
     real_exec = QApplication.exec
 
+    deadline = time.monotonic() + 30
+
     def look():
         [window] = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMainWindow)]
+        if window.updateCheck.state == "checking" and time.monotonic() < deadline:
+            QTimer.singleShot(20, look)
+            return
         print("notice", window.updateNotice.isVisible())
         window.close()
 
     def exec_and_look(*_args):
-        QTimer.singleShot(1000, look)
+        QTimer.singleShot(0, look)
         return real_exec()
 
     QApplication.exec = exec_and_look

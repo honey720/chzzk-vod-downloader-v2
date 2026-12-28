@@ -61,7 +61,7 @@ def test_the_start_check_reads_once_without_blocking(
     """켤 때의 확인은 답을 기다리지 않고 돌아오고, 결과는 메인 스레드로 와야 한다.
 
     답을 막아 둠 -> checkAtStart가 돌아온 때 CHECKING, 답을 풀면 DONE · 알림 9.1.0,
-    읽은 스레드 1개 ≠ 메인 스레드, changed를 받은 스레드 = 메인 스레드
+    읽은 스레드 1개 ≠ 메인 스레드, 답을 푼 뒤 changed 1번 · 받은 스레드 = 메인 스레드
     """
     updates = UpdateCheck()
     heard: list[threading.Thread] = []
@@ -70,12 +70,13 @@ def test_the_start_check_reads_once_without_blocking(
     updates.checkAtStart()
     assert updates.state is CheckState.CHECKING
     assert updates.notice() is None
+    heard.clear()
     source.gate.set()
     settle(updates)
     assert (updates.state, updates.notice()) == (CheckState.DONE, NEW)
     assert len(source.threads) == 1
     assert source.threads[0] is not threading.main_thread()
-    assert set(heard) == {threading.main_thread()}
+    assert heard == [threading.main_thread()]
 
 
 def test_the_start_check_sends_nothing_when_turned_off(

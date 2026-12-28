@@ -1461,9 +1461,10 @@ class VodDownloader(QMainWindow):
             self._syncDownloadButton()
 
     def _fitUpdateNotice(self) -> None:
-        """새 버전 알림이 나타나거나 사라진 메뉴바를 다시 배치하고, 창 최소폭이 메뉴바보다 좁으면 넓힌다 (#919)."""
+        """새 버전 알림이 나타나거나 사라진 메뉴바를 다시 배치하고, 창 최소폭의 메뉴바 몫을 다시 잰다 (#919)."""
         self._settleLayout()
-        self.setMinimumWidth(max(self.minimumWidth(), self.menuRow.minimumSize().width()))
+        self.minimumParts["메뉴바"] = self.menuRow.minimumSize().width()
+        self.setMinimumWidth(max(self.minimumParts.values()))
 
     def onSetting(self) -> None:
         """설정 창을 띄운다 — 저장하면 테마(#649) · 카드 화면 설정(#645) · 저장 위치(#646)를 다시 읽는다."""

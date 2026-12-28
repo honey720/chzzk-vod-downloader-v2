@@ -96,7 +96,7 @@ class UpdateNotice(QWidget):
         self.closeButton = IconButton(self)
         self.closeButton.setObjectName("updateNoticeClose")
         self.closeButton.setIconName("delete")
-        self.closeButton.setGlyphMetric("narrowIcon")
+        self.closeButton.setGlyphMetric("menuIcon")
         self.closeButton.setIdleToken("text")
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
