@@ -26,6 +26,8 @@ class InitTrack:
         0,
         0,
     )  # (기본 길이, 기본 크기, 기본 플래그). None이면 trex 없음
+    config: bytes = bytes(8)  # 샘플 엔트리에서 4글자 코드 뒤의 bytes
+    minf_other: bytes = b""  # minf 안에서 stbl 앞에 놓을 상자 bytes
 
 
 @dataclass
@@ -45,6 +47,7 @@ class Run:
     samples: list[Sample]
     first_sample_flags: int | None = None
     version: int = 0  # 1이면 composition offset이 부호 있는 값이다
+    data_offset: int | None = None  # 첫 샘플의 위치 — moof의 시작부터 센 바이트. None이면 없음
 
 
 @dataclass
@@ -70,14 +73,15 @@ class Fragment:
 
 
 def init_segment(
-    tracks: list[InitTrack], *, movie_timescale: int = 1000, mvex: bool = True
+    tracks: list[InitTrack], *, movie_timescale: int = 1000, mvex: bool = True, created: int = 0
 ) -> bytes:
-    """ftyp · moov(mvhd · trak… · mvex)로 된 초기화 세그먼트."""
-    mvhd = full_box(b"mvhd", struct.pack(">IIII", 0, 0, movie_timescale, 0) + bytes(80))
+    """ftyp · moov(mvhd · trak… · mvex)로 된 초기화 세그먼트. created는 만든 시각 · 고친 시각이다."""
+    dates = (created, created)
+    mvhd = full_box(b"mvhd", struct.pack(">IIII", *dates, movie_timescale, 0) + bytes(80))
     traks = b""
     trexes = b""
     for track in tracks:
-        tkhd = full_box(b"tkhd", struct.pack(">III", 0, 0, track.track_id) + bytes(68))
+        tkhd = full_box(b"tkhd", struct.pack(">III", *dates, track.track_id) + bytes(68))
         parts = [tkhd]
         if track.edits is not None:
             rows = b"".join(
@@ -87,16 +91,16 @@ def init_segment(
             parts.append(
                 box(b"edts", full_box(b"elst", struct.pack(">I", len(track.edits)) + rows))
             )
-        mdhd = full_box(b"mdhd", struct.pack(">IIII", 0, 0, track.timescale, 0) + bytes(4))
+        mdhd = full_box(b"mdhd", struct.pack(">IIII", *dates, track.timescale, 0) + bytes(4))
         hdlr = full_box(b"hdlr", bytes(4) + track.handler + bytes(12) + b"\x00")
         # stsd: 항목 수 1 + 샘플 엔트리(크기 · 4글자 코드 · 나머지)
-        entry = struct.pack(">I4s", 16, track.codec) + bytes(8)
+        entry = struct.pack(">I4s", 8 + len(track.config), track.codec) + track.config
         stsd = full_box(b"stsd", struct.pack(">I", 1) + entry)
         empty = b"".join(
             full_box(kind, struct.pack(">I", 0)) for kind in (b"stts", b"stsc", b"stco")
         )
         stbl = box(b"stbl", stsd + empty + full_box(b"stsz", struct.pack(">II", 0, 0)))
-        parts.append(box(b"mdia", mdhd + hdlr + box(b"minf", stbl)))
+        parts.append(box(b"mdia", mdhd + hdlr + box(b"minf", track.minf_other + stbl)))
         traks += box(b"trak", b"".join(parts))
         if track.trex is not None:
             trexes += full_box(b"trex", struct.pack(">5I", track.track_id, 1, *track.trex))
@@ -107,12 +111,15 @@ def init_segment(
 def _trun(run: Run) -> bytes:
     first = run.samples[0] if run.samples else Sample()
     flags = 0
+    flags |= 0x000001 if run.data_offset is not None else 0
     flags |= 0x000004 if run.first_sample_flags is not None else 0
     flags |= 0x000100 if first.duration is not None else 0
     flags |= 0x000200 if first.size is not None else 0
     flags |= 0x000400 if first.flags is not None else 0
     flags |= 0x000800 if first.composition is not None else 0
     body = struct.pack(">I", len(run.samples))
+    if run.data_offset is not None:
+        body += struct.pack(">i", run.data_offset)
     if run.first_sample_flags is not None:
         body += struct.pack(">I", run.first_sample_flags)
     for sample in run.samples:

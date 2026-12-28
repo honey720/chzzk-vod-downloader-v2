@@ -12,6 +12,8 @@
 - ``parse_media_segment`` — 미디어 세그먼트의 moof에서 샘플별 DTS·PTS·크기·키프레임을
   읽는다. mdat 본문은 보지 않으므로 세그먼트의 앞부분만 줘도 된다
 - ``read_media_segment`` — 읽기 함수로 세그먼트의 moof만 골라 읽어 같은 해석을 한다
+- ``read_sample_runs`` — 읽기 함수로 세그먼트의 moof만 골라 읽어 샘플이 세그먼트의 어디에 있는지를
+  낸다. 세그먼트를 옮기지 않고 mp4로 바꿀 때 쓴다(``core.media.moov_builder``, #190)
 - ``scan_moof`` — 세그먼트 앞부분만으로 위 해석이 되는지, moof가 어디서 끝나는지
 - ``fmp4_origin`` · ``build_fmp4_index`` — 여러 세그먼트를 VOD 시작 = 0 기준의
   초 단위 색인으로 잇는다
@@ -19,9 +21,11 @@
 bytes(또는 주입받은 읽기 함수)만 받는 순수 함수다. 실패는 ``core.media.mp4.Mp4Error``로 던진다.
 """
 
+import array
 import struct
 from collections.abc import Callable, Iterator, Sequence
 from fractions import Fraction
+from typing import NamedTuple
 
 from core.media.mp4 import (
     _MAX_SAMPLES,
@@ -33,6 +37,7 @@ from core.media.mp4 import (
     _declared_bitrate,
     _edit_list,
     _leaf_boxes,
+    _read_table,
     _timescale,
 )
 from core.media.fmp4_index import (
@@ -42,6 +47,7 @@ from core.media.fmp4_index import (
     Fmp4Segment,
     Fmp4Track,
     MoofScan,
+    SampleRun,
 )
 
 # tfhd 플래그 — 켜져 있으면 그 칸이 상자에 있다
@@ -50,6 +56,7 @@ _TFHD_SAMPLE_DESCRIPTION = 0x000002
 _TFHD_DEFAULT_DURATION = 0x000008
 _TFHD_DEFAULT_SIZE = 0x000010
 _TFHD_DEFAULT_FLAGS = 0x000020
+_TFHD_DEFAULT_BASE_IS_MOOF = 0x020000  # 샘플 위치를 moof의 시작부터 센다
 
 # trun 플래그 — 켜져 있으면 그 칸이 상자에(샘플마다) 있다
 _TRUN_DATA_OFFSET = 0x000001
@@ -62,7 +69,7 @@ _TRUN_SAMPLE_COMPOSITION = 0x000800
 # 샘플 플래그의 sample_is_non_sync_sample 비트 — 꺼져 있으면 단독 디코드 가능(키프레임)
 _SAMPLE_IS_NON_SYNC = 0x00010000
 
-# 세그먼트 파일에서 moof만 골라 읽을 때(read_media_segment) mdat가 아닌 상자 하나로
+# 세그먼트 파일에서 moof만 골라 읽을 때(_kept_boxes) mdat가 아닌 상자 하나로
 # 받아들이는 최대 크기(바이트) — 16MB. 손상된 크기 칸을 믿고 통째로 읽지 않게 한다.
 # moof를 범위 요청으로 읽을 때의 상한(core.sections.hls_fmp4)과 같은 값이다
 _MAX_KEPT_BOX_BYTES = 16 * 1024 * 1024
@@ -137,33 +144,41 @@ def read_media_segment(read: Callable[[int, int], bytes], init: Fmp4Init) -> Fmp
         Mp4Error: 상자 크기가 머리보다 작거나, mdat가 아닌 상자가 너무 크거나 잘렸거나,
             상자가 너무 많은 경우(``MP4_INVALID``). 그 밖은 ``parse_media_segment``와 같다
     """
-    kept = []
-    offset = 0
-    for _ in range(_MAX_TOP_LEVEL_BOXES):
-        head = read(offset, 16)
-        if len(head) < 8:
-            return parse_media_segment(b"".join(kept), init)
-        size, box_type = struct.unpack_from(">I4s", head, 0)
-        header = 8
-        if size == 1:
-            if len(head) < 16:
-                raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}의 머리가 잘렸다")
-            size = struct.unpack_from(">Q", head, 8)[0]
-            header = 16
-        if box_type == b"mdat":
-            if size == 0:  # "끝까지" — 그 뒤에는 아무것도 없다
-                return parse_media_segment(b"".join(kept), init)
-        elif size > _MAX_KEPT_BOX_BYTES:
-            raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}의 크기 {size}")
-        if size < header:
-            raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}의 크기 {size}")
-        if box_type != b"mdat":
-            body = read(offset, size)
-            if len(body) != size:
-                raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}가 잘렸다")
-            kept.append(body)
-        offset += size
-    raise Mp4Error(MP4_INVALID, f"최상위 상자가 {_MAX_TOP_LEVEL_BOXES}개를 넘는다")
+    return parse_media_segment(b"".join(box for _offset, box in _kept_boxes(read)), init)
+
+
+def read_sample_runs(read: Callable[[int, int], bytes], init: Fmp4Init) -> tuple[SampleRun, ...]:
+    """읽기 함수로 미디어 세그먼트의 moof만 읽어, 이어진 샘플 묶음(trun)마다 위치와 표를 낸다 (#190).
+
+    ``read_media_segment``와 같은 상자를 읽고 같은 규칙으로 값을 고른다. 다른 점은 샘플이
+    세그먼트의 어디에 있는지(``SampleRun.offset``)를 함께 내고, 값을 배열로 담는 것이다 —
+    몇 시간짜리 영상의 세그먼트 수천 개를 이어서 읽는 데 쓴다.
+
+    세그먼트가 온전한지, 샘플이 mdat 안에 있는지는 보지 않는다 — 온전한지는
+    core/engine/integrity.py가 받을 때 검사한다.
+
+    Args:
+        read: ``read_media_segment``의 것과 같다
+        init: 이 세그먼트에 걸린 초기화 세그먼트의 ``parse_init_segment`` 결과
+
+    Returns:
+        세그먼트에 놓인 순서의 묶음들. 영상 · 오디오가 아닌 트랙과 샘플이 없는 trun은 뺀다
+
+    Raises:
+        Mp4Error: 샘플 위치의 기준을 알 수 없는 traf면 ``MP4_UNSUPPORTED``. 그 밖은
+            ``read_media_segment``와 같다
+    """
+    _require_distinct_tracks(init)
+    limits = {t.track_id: _RunLimit(t) for t in (init.video, init.audio) if t is not None}
+    runs: list[SampleRun] = []
+    try:
+        for offset, box in _kept_boxes(read):
+            for box_type, body, body_end in _boxes(box, 0, len(box)):
+                if box_type == b"moof":
+                    runs += _moof_runs(box, body, body_end, offset, limits)
+    except (struct.error, IndexError) as e:
+        raise Mp4Error(MP4_INVALID, str(e)) from e
+    return tuple(runs)
 
 
 def scan_moof(data: bytes) -> MoofScan:
@@ -357,6 +372,37 @@ def _require_distinct_tracks(init: Fmp4Init) -> None:
         raise Mp4Error(MP4_INVALID, f"영상과 오디오의 트랙 번호가 같다: {init.video.track_id}")
 
 
+def _kept_boxes(read: Callable[[int, int], bytes]) -> Iterator[tuple[int, bytes]]:
+    """세그먼트의 최상위 상자 중 mdat가 아닌 것을 (세그먼트 안의 위치, 상자 전체)로 낸다."""
+    offset = 0
+    for _ in range(_MAX_TOP_LEVEL_BOXES):
+        head = read(offset, 16)
+        if len(head) < 8:
+            return
+        box_type, size, header = _box_head(head)
+        if box_type == b"mdat" and size == 0:  # "끝까지" — 그 뒤에는 아무것도 없다
+            return
+        if size < header or (box_type != b"mdat" and size > _MAX_KEPT_BOX_BYTES):
+            raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}의 크기 {size}")
+        if box_type != b"mdat":
+            box = read(offset, size)
+            if len(box) != size:
+                raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}가 잘렸다")
+            yield offset, box
+        offset += size
+    raise Mp4Error(MP4_INVALID, f"최상위 상자가 {_MAX_TOP_LEVEL_BOXES}개를 넘는다")
+
+
+def _box_head(head: bytes) -> tuple[bytes, int, int]:
+    """상자의 앞 16바이트(8바이트 이상)에서 (종류, 크기, 머리의 길이)를 읽는다."""
+    size, box_type = struct.unpack_from(">I4s", head, 0)
+    if size != 1:
+        return box_type, size, 8
+    if len(head) < 16:
+        raise Mp4Error(MP4_INVALID, f"상자 {box_type!r}의 머리가 잘렸다")
+    return box_type, struct.unpack_from(">Q", head, 8)[0], 16
+
+
 def _top_level(data: bytes) -> Iterator[tuple[bytes, int, int]]:
     """최상위 상자를 (종류, 본문 시작, 본문 끝)으로 낸다. 본문이 bytes 밖으로 나가는 상자에서 멈춘다.
 
@@ -383,13 +429,54 @@ def _top_level(data: bytes) -> Iterator[tuple[bytes, int, int]]:
         position += size
 
 
+class _RunLimit:
+    """한 트랙이 세그먼트 하나에서 선언한 샘플 수를 세고 상한을 넘으면 거부한다."""
+
+    def __init__(self, track: Fmp4Track) -> None:
+        self.track = track
+        self.limit = _MAX_SAMPLES[track.handler.encode("ascii")]
+        self.count = 0  # 지금까지 선언한 샘플 수
+        self.implied = 0  # 그중 샘플마다의 칸이 없는 trun이 선언한 것
+
+    def admit(self, count: int, fields: int, room: int, default_duration: int) -> None:
+        """trun 하나의 샘플을 펼치기 전에 개수를 묶는다.
+
+        샘플마다 칸이 있으면 상자 크기가, 없으면 기본 샘플 길이로 센 분량(세그먼트 길이 ×
+        프레임률)이 막는다.
+
+        Args:
+            count: trun이 선언한 샘플 수
+            fields: 샘플마다의 칸 수(칸 하나가 4바이트)
+            room: trun에서 샘플 칸이 놓일 수 있는 바이트 수
+            default_duration: 기본 샘플 길이(틱)
+        """
+        if count * fields * 4 > room:
+            raise Mp4Error(MP4_INVALID, f"trun의 샘플 {count}개가 상자 크기를 넘는다")
+        if not fields and count:
+            if default_duration <= 0:
+                raise Mp4Error(MP4_INVALID, "샘플마다의 칸이 없는 trun에 기본 샘플 길이가 없다")
+            allowed = _MAX_IMPLIED_SECONDS * self.track.timescale // default_duration
+            if self.implied + count > allowed:
+                raise Mp4Error(
+                    MP4_TOO_LONG,
+                    f"{self.track.handler} 샘플 {self.implied + count}개 · "
+                    f"세그먼트 하나의 상한 {allowed}개({_MAX_IMPLIED_SECONDS}초)",
+                )
+            self.implied += count
+        if self.count + count > self.limit:
+            raise Mp4Error(
+                MP4_TOO_LONG,
+                f"{self.track.handler} 샘플 {self.count + count}개 · 상한 {self.limit}",
+            )
+        self.count += count
+
+
 class _Run:
     """한 트랙의 샘플을 세그먼트 안에서 모으는 그릇."""
 
     def __init__(self, track: Fmp4Track) -> None:
         self.track = track
-        self.limit = _MAX_SAMPLES[track.handler.encode("ascii")]
-        self.implied = 0  # 샘플마다의 칸이 없는 trun이 선언한 샘플 수의 합
+        self.limit = _RunLimit(track)
         self.decode_times: list[int] = []
         self.presentation_times: list[int] = []
         self.durations: list[int] = []
@@ -427,49 +514,108 @@ def _parse_media_segment(data: bytes, init: Fmp4Init) -> Fmp4Segment:
     return Fmp4Segment(video=video.freeze(), audio=audio.freeze(), fragments=fragments)
 
 
-def _read_track_fragment(data: bytes, start: int, end: int, runs: dict[int, _Run]) -> None:
-    """traf 하나 — tfhd의 기본값과 tfdt의 시작 시각으로 trun들의 샘플을 run에 더한다."""
+class _Defaults(NamedTuple):
+    """trun에 칸이 없을 때 쓰는 샘플 값."""
+
+    duration: int
+    size: int
+    flags: int
+
+
+class _Fragment(NamedTuple):
+    """traf 하나의 머리."""
+
+    track_id: int
+    header: tuple[int, int]  # tfhd 본문의 (시작, 끝)
+    flags: int  # tfhd의 플래그
+    decode_time: int | None  # tfdt의 시작 DTS(틱). 상자가 없으면 None
+    truns: list[tuple[int, int]]  # trun마다의 (본문 시작, 본문 끝)
+
+
+class _RunHead(NamedTuple):
+    """trun 하나의 머리."""
+
+    version: int
+    flags: int
+    count: int  # 샘플 수
+    data_offset: int | None  # 첫 샘플의 위치 — traf의 기준에서 센 바이트. 없으면 앞 trun에 이어진다
+    first_flags: int | None  # 첫 샘플만의 플래그
+    position: int  # 샘플마다의 칸이 시작하는 위치
+
+
+def _field(data: bytes, layout: str, position: int, end: int) -> int:
+    """상자 안의 칸 하나를 읽는다. 칸이 상자의 끝(end)을 넘으면 거부한다.
+
+    끝을 보지 않으면 잘린 상자에서 다음 상자의 머리를 값으로 읽는다.
+    """
+    if position + struct.calcsize(layout) > end:
+        raise Mp4Error(MP4_INVALID, "상자의 칸이 잘렸다")
+    return struct.unpack_from(layout, data, position)[0]
+
+
+def _read_fragment(data: bytes, start: int, end: int) -> _Fragment:
     header = decode_time = None
     truns = []
     for kind, body, body_end in _boxes(data, start, end):
         if kind == b"tfhd":
-            header = body
+            header = (body, body_end)
         elif kind == b"tfdt":
-            decode_time = struct.unpack_from(">Q" if data[body] == 1 else ">I", data, body + 4)[0]
+            layout = ">Q" if _field(data, ">B", body, body_end) == 1 else ">I"
+            decode_time = _field(data, layout, body + 4, body_end)
         elif kind == b"trun":
             truns.append((body, body_end))
     if header is None:
         raise Mp4Error(MP4_INVALID, "traf에 tfhd가 없다")
-    flags = struct.unpack_from(">I", data, header)[0] & 0xFFFFFF
-    run = runs.get(struct.unpack_from(">I", data, header + 4)[0])
-    if run is None:
-        return  # 영상·오디오가 아닌 트랙
-    if decode_time is None:
-        raise Mp4Error(MP4_UNSUPPORTED, "traf에 tfdt가 없다 — 조각의 시작 시각을 알 수 없다")
+    flags = _field(data, ">I", *header)
+    track_id = _field(data, ">I", header[0] + 4, header[1])
+    return _Fragment(track_id, header, flags & 0xFFFFFF, decode_time, truns)
 
-    # tfhd의 선택 칸은 플래그 순서대로 놓인다. 있으면 trex 기본값을 덮는다
-    position = header + 8
+
+def _start_time(fragment: _Fragment) -> int:
+    if fragment.decode_time is None:
+        raise Mp4Error(MP4_UNSUPPORTED, "traf에 tfdt가 없다 — 조각의 시작 시각을 알 수 없다")
+    return fragment.decode_time
+
+
+def _fragment_defaults(data: bytes, fragment: _Fragment, track: Fmp4Track) -> _Defaults:
+    """tfhd에 있으면 그 값, 없으면 trex의 기본값."""
+    # tfhd의 선택 칸은 플래그 순서대로 놓인다
+    flags = fragment.flags
+    position = fragment.header[0] + 8
     position += 8 if flags & _TFHD_BASE_DATA_OFFSET else 0
     position += 4 if flags & _TFHD_SAMPLE_DESCRIPTION else 0
-    track = run.track
-    default_duration, default_size, default_flags = (
-        track.default_duration,
-        track.default_size,
-        track.default_flags,
-    )
-    if flags & _TFHD_DEFAULT_DURATION:
-        default_duration = struct.unpack_from(">I", data, position)[0]
-        position += 4
-    if flags & _TFHD_DEFAULT_SIZE:
-        default_size = struct.unpack_from(">I", data, position)[0]
-        position += 4
-    if flags & _TFHD_DEFAULT_FLAGS:
-        default_flags = struct.unpack_from(">I", data, position)[0]
+    values = [track.default_duration, track.default_size, track.default_flags]
+    for place, bit in enumerate((_TFHD_DEFAULT_DURATION, _TFHD_DEFAULT_SIZE, _TFHD_DEFAULT_FLAGS)):
+        if flags & bit:
+            values[place] = _field(data, ">I", position, fragment.header[1])
+            position += 4
+    return _Defaults(*values)
 
-    for body, body_end in truns:
-        decode_time = _read_run(
-            data, body, body_end, run, decode_time, (default_duration, default_size, default_flags)
-        )
+
+def _read_run_head(data: bytes, body: int, body_end: int) -> _RunHead:
+    flags = _field(data, ">I", body, body_end) & 0xFFFFFF
+    count = _field(data, ">I", body + 4, body_end)
+    position = body + 8
+    data_offset = first_flags = None
+    if flags & _TRUN_DATA_OFFSET:
+        data_offset = _field(data, ">i", position, body_end)
+        position += 4
+    if flags & _TRUN_FIRST_SAMPLE_FLAGS:
+        first_flags = _field(data, ">I", position, body_end)
+        position += 4
+    return _RunHead(data[body], flags, count, data_offset, first_flags, position)
+
+
+def _read_track_fragment(data: bytes, start: int, end: int, runs: dict[int, _Run]) -> None:
+    """traf 하나 — tfhd의 기본값과 tfdt의 시작 시각으로 trun들의 샘플을 run에 더한다."""
+    fragment = _read_fragment(data, start, end)
+    run = runs.get(fragment.track_id)
+    if run is None:
+        return  # 영상·오디오가 아닌 트랙
+    decode_time = _start_time(fragment)
+    defaults = _fragment_defaults(data, fragment, run.track)
+    for body, body_end in fragment.truns:
+        decode_time = _read_run(data, body, body_end, run, decode_time, defaults)
 
 
 def _read_run(
@@ -478,46 +624,19 @@ def _read_run(
     body_end: int,
     run: _Run,
     decode_time: int,
-    defaults: tuple[int, int, int],
+    defaults: _Defaults,
 ) -> int:
     """trun 하나의 샘플을 run에 더하고, 이어지는 trun의 시작 DTS를 돌려준다."""
     default_duration, default_size, default_flags = defaults
-    version = data[body]
-    flags = struct.unpack_from(">I", data, body)[0] & 0xFFFFFF
-    count = struct.unpack_from(">I", data, body + 4)[0]
-    position = body + 8
-    position += 4 if flags & _TRUN_DATA_OFFSET else 0
-    first_flags = None
-    if flags & _TRUN_FIRST_SAMPLE_FLAGS:
-        first_flags = struct.unpack_from(">I", data, position)[0]
-        position += 4
-
+    version, flags, count, _data_offset, first_flags, position = _read_run_head(
+        data, body, body_end
+    )
     has_duration = bool(flags & _TRUN_SAMPLE_DURATION)
     has_size = bool(flags & _TRUN_SAMPLE_SIZE)
     has_flags = bool(flags & _TRUN_SAMPLE_FLAGS)
     has_composition = bool(flags & _TRUN_SAMPLE_COMPOSITION)
     fields = has_duration + has_size + has_flags + has_composition
-
-    # 펼치기 전에 개수를 묶는다 — 샘플마다 칸이 있으면 상자 크기가, 없으면 기본 샘플 길이로
-    # 센 분량(세그먼트 길이 × 프레임률)이 막는다
-    if count * fields * 4 > body_end - position:
-        raise Mp4Error(MP4_INVALID, f"trun의 샘플 {count}개가 상자 크기를 넘는다")
-    if not fields and count:
-        if default_duration <= 0:
-            raise Mp4Error(MP4_INVALID, "샘플마다의 칸이 없는 trun에 기본 샘플 길이가 없다")
-        allowed = _MAX_IMPLIED_SECONDS * run.track.timescale // default_duration
-        if run.implied + count > allowed:
-            raise Mp4Error(
-                MP4_TOO_LONG,
-                f"{run.track.handler} 샘플 {run.implied + count}개 · "
-                f"세그먼트 하나의 상한 {allowed}개({_MAX_IMPLIED_SECONDS}초)",
-            )
-        run.implied += count
-    if len(run.decode_times) + count > run.limit:
-        raise Mp4Error(
-            MP4_TOO_LONG,
-            f"{run.track.handler} 샘플 {len(run.decode_times) + count}개 · 상한 {run.limit}",
-        )
+    run.limit.admit(count, fields, body_end - position, default_duration)
 
     # composition offset은 버전 1에서 부호 있는 값이다
     layout = (
@@ -545,3 +664,90 @@ def _read_run(
         run.sizes.append(size)
         decode_time += duration
     return decode_time
+
+
+def _moof_runs(
+    data: bytes, start: int, end: int, moof_offset: int, limits: dict[int, _RunLimit]
+) -> list[SampleRun]:
+    """moof 하나의 trun들을 위치와 함께 읽는다. moof_offset은 세그먼트 안에서 moof 상자의 위치다."""
+    runs: list[SampleRun] = []
+    trafs = [span for kind, *span in _boxes(data, start, end) if kind == b"traf"]
+    for number, (traf, traf_end) in enumerate(trafs):
+        fragment = _read_fragment(data, traf, traf_end)
+        limit = limits.get(fragment.track_id)
+        if limit is None:
+            continue  # 영상·오디오가 아닌 트랙
+        decode_time = _start_time(fragment)
+        defaults = _fragment_defaults(data, fragment, limit.track)
+        base = position = _data_base(data, fragment, moof_offset, first=number == 0)
+        for body, body_end in fragment.truns:
+            head = _read_run_head(data, body, body_end)
+            if head.data_offset is not None:
+                position = base + head.data_offset
+            if position < 0:
+                raise Mp4Error(MP4_INVALID, f"샘플의 위치 {position}")
+            run = _sample_run(data, head, body_end, limit, defaults, decode_time, position)
+            decode_time += sum(run.durations)
+            position += sum(run.sizes)
+            if run.sizes:
+                runs.append(run)
+    return runs
+
+
+def _data_base(data: bytes, fragment: _Fragment, moof_offset: int, *, first: bool) -> int:
+    """traf의 샘플 위치를 세는 기준 — 세그먼트 안의 위치.
+
+    tfhd에 적힌 위치가 있으면 그 값이고, moof 기준 플래그가 있거나 moof의 첫 traf면 moof의
+    시작이다. 둘 다 아니면 앞 traf의 데이터가 끝나는 곳인데, 그런 세그먼트는 확인한 적이 없어
+    추정하지 않고 거부한다.
+    """
+    if fragment.flags & _TFHD_BASE_DATA_OFFSET:
+        return _field(data, ">Q", fragment.header[0] + 8, fragment.header[1])
+    if first or fragment.flags & _TFHD_DEFAULT_BASE_IS_MOOF:
+        return moof_offset
+    raise Mp4Error(MP4_UNSUPPORTED, "샘플 위치의 기준이 앞 traf에 걸려 있다")
+
+
+def _sample_run(
+    data: bytes,
+    head: _RunHead,
+    body_end: int,
+    limit: _RunLimit,
+    defaults: _Defaults,
+    decode_time: int,
+    offset: int,
+) -> SampleRun:
+    """trun 하나의 샘플 값을 배열로 읽는다."""
+    present = [
+        bit
+        for bit in (
+            _TRUN_SAMPLE_DURATION,
+            _TRUN_SAMPLE_SIZE,
+            _TRUN_SAMPLE_FLAGS,
+            _TRUN_SAMPLE_COMPOSITION,
+        )
+        if head.flags & bit
+    ]
+    fields = len(present)
+    limit.admit(head.count, fields, body_end - head.position, defaults.duration)
+    cells = _read_table(data, head.position, head.count * fields, "I")
+    columns = {bit: cells[place::fields] for place, bit in enumerate(present)}
+
+    def column(bit: int, default: int) -> array.array:
+        return columns[bit] if bit in columns else array.array("I", [default]) * head.count
+
+    flags = column(_TRUN_SAMPLE_FLAGS, defaults.flags)
+    if head.first_flags is not None and head.count and _TRUN_SAMPLE_FLAGS not in columns:
+        flags[0] = head.first_flags
+    # 버전 0은 부호 없는 값이지만 음수를 넣는 파일이 있어 버전과 무관하게 부호 있는 값으로
+    # 읽는다 — core.media.mp4가 ctts를 읽는 규칙과 같다
+    composition = array.array("i", column(_TRUN_SAMPLE_COMPOSITION, 0).tobytes())
+    return SampleRun(
+        handler=limit.track.handler,
+        start=decode_time,
+        offset=offset,
+        durations=column(_TRUN_SAMPLE_DURATION, defaults.duration),
+        sizes=column(_TRUN_SAMPLE_SIZE, defaults.size),
+        composition=composition,
+        sync_samples=tuple(n for n, flag in enumerate(flags) if not flag & _SAMPLE_IS_NON_SYNC),
+    )

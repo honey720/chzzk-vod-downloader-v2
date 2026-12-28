@@ -11,6 +11,7 @@
 해석은 ``core.media.fmp4``가 한다.
 """
 
+import array
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -65,6 +66,23 @@ class Fmp4Segment:
     video: Fmp4Samples  # 영상 트랙의 샘플. 이 세그먼트에 없으면 빈 튜플들이다
     audio: Fmp4Samples  # 오디오 트랙의 샘플. 없으면 빈 튜플들이다
     fragments: int  # 읽은 moof의 수
+
+
+@dataclass(frozen=True, eq=False)
+class SampleRun:
+    """미디어 세그먼트에서 바이트가 이어져 있는 샘플 묶음(trun 하나)을 담는다 (#190).
+
+    배열은 길이가 모두 같고 **디코드 순서**다. 시각은 그 트랙 timescale의 틱이고 편집 목록을
+    적용하기 전의 값이다.
+    """
+
+    handler: str  # 트랙의 종류 — "vide" 또는 "soun"
+    start: int  # 첫 샘플의 DTS(틱)
+    offset: int  # 첫 샘플의 위치 — 세그먼트의 시작부터 센 바이트. 나머지는 빈틈없이 이어진다
+    durations: array.array  # 샘플별 길이(틱)
+    sizes: array.array  # 샘플별 크기(바이트)
+    composition: array.array  # 샘플별 (PTS − DTS)
+    sync_samples: tuple[int, ...]  # 단독으로 디코드를 시작할 수 있는 샘플의 인덱스(오름차순)
 
 
 @dataclass(frozen=True)
