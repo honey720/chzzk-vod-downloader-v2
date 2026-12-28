@@ -450,6 +450,27 @@ def test_responses_without_a_length_are_placed_after_the_body(tmp_path, monkeypa
     assert_complete(run)
 
 
+def test_segment_kept_apart_stays_in_the_output_folder(tmp_path, monkeypatch) -> None:
+    """임시 폴더가 다른 곳이어도 자리에 못 쓴 세그먼트는 여유 공간을 확인한 산출물 폴더에 두어야 한다."""
+    save, scratch = tmp_path / "save", tmp_path / "scratch"
+    save.mkdir()
+    monkeypatch.setattr(m3u8_module, "choose_temp_dir", lambda _path: str(scratch / "temp"))
+    run = Run(save, monkeypatch, lambda request: Response(request.body, length=None))
+    seen: list[str] = []
+    check = single_module.SlotTarget.finish
+
+    def finish(self: object, size: int) -> bool:
+        seen.append(os.path.dirname(self._board.spill_path(self._index)))
+        return check(self, size)
+
+    monkeypatch.setattr(single_module.SlotTarget, "finish", finish)
+    run.run()
+
+    assert_complete(run)
+    assert set(seen) == {str(run.temp)}
+    assert not (scratch / "temp").exists()
+
+
 def test_waiting_bodies_stay_under_the_memory_limit(tmp_path: Path, monkeypatch) -> None:
     """앞 번호를 기다리는 본문의 합이 상한에 닿으면 더 읽지 않아야 한다.
 
@@ -601,14 +622,20 @@ def test_pause_and_resume_while_waiting_completes(tmp_path: Path, monkeypatch) -
 
     run = Run(tmp_path, monkeypatch, reply)
     thread = run.start()
-    assert asked.wait(JOIN_SECONDS)
-    run.data.model.pause()
-    release.set()
-    time.sleep(0.3)  # 일시정지한 동안 진행하지 않는지 볼 시간
-    assert run.finished == 0
-    assert run.part.exists()
-    run.data.model.resume()
-    run.join(thread)
+    try:
+        assert asked.wait(JOIN_SECONDS)
+        run.data.model.pause()
+        release.set()
+        time.sleep(0.3)  # 일시정지한 동안 진행하지 않는지 볼 시간
+        assert run.finished == 0
+        assert run.part.exists()
+        run.data.model.resume()
+    except AssertionError:
+        run.data.model.stop()  # 엔진이 테스트보다 오래 남지 않게 끝낸다
+        raise
+    finally:
+        release.set()
+        run.join(thread)
 
     assert_complete(run)
 

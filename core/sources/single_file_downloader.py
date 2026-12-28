@@ -43,7 +43,7 @@ from core.media.mp4 import Mp4Error
 from core.models.events import ProgressEvent
 from core.sources.segment_target import SegmentTarget, SlotBoard, SlotTarget
 from core.utils.ffmpeg import read_in_chunks
-from core.utils.paths import segment_file_path_for
+from core.utils.paths import segment_file_path_for, temp_dir_for
 
 _READ_BYTES = 1024 * 1024  # 1MB — 옮겨 담을 때 읽는 단위
 _FRAME_RATE = 60.0  # 재생 목록이 프레임률을 알리지 않을 때 moov 자리의 어림에 쓰는 값
@@ -145,6 +145,8 @@ class SingleFileDownloader(BaseDownloader):
             segment_target.WAITING_BYTES if limit is None else limit,
         )
         shutil.rmtree(self.temp_dir)  # 초기화 세그먼트는 파일 안에 있다
+        # 따로 두는 세그먼트는 여유 공간을 확인한 산출물 폴더에 둔다
+        self.temp_dir = temp_dir_for(self.s.output_path)
         self.postprocess_kind = "single_file"
         self._log_if_supported("info", f"Single file: used - {segments} segments")
 
