@@ -268,6 +268,7 @@ def test_whole_download_becomes_a_plain_mp4(tmp_path: Path, monkeypatch) -> None
         ),
         (playlist_of(head="#EXT-X-MEDIA-SEQUENCE:x"), "playlist not parsed"),
     ],
+    ids=["discontinuity", "discontinuity-first", "two-maps", "unparsed"],
 )
 def test_playlist_that_cannot_use_a_single_file_is_received_the_old_way(
     tmp_path: Path, monkeypatch, playlist: str, reason: str
@@ -612,8 +613,9 @@ def test_pause_and_resume_while_waiting_completes(tmp_path: Path, monkeypatch) -
 
 
 def test_stop_during_the_finish_removes_the_file(tmp_path: Path, monkeypatch) -> None:
-    """마무리하는 동안 정지하면 실패를 알리지 않고 파일이 남지 않아야 한다."""
+    """마무리하는 동안 정지하면 받던 파일만 지우고 산출물 자리의 파일은 그대로여야 한다."""
     run = Run(tmp_path, monkeypatch)
+    run.output.write_bytes(b"mine")
     read = single_module.read_sample_runs
 
     def stops(*args: object) -> object:
@@ -625,7 +627,8 @@ def test_stop_during_the_finish_removes_the_file(tmp_path: Path, monkeypatch) ->
 
     assert run.failures == []
     assert run.finished == 0
-    assert run.left() == []
+    assert run.left() == ["out.mp4"]
+    assert run.output.read_bytes() == b"mine"
 
 
 def test_full_disk_fails_once_and_removes_the_file(tmp_path: Path, monkeypatch) -> None:
