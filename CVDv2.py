@@ -216,6 +216,7 @@ if __name__ == "__main__":
     ex = VodDownloader()
     if crash_record is not None:
         show_crash_notice(ex, crash_record)  # 메인 창이 뜬 뒤에 알린다 (#882)
+    ex.updateCheck.checkAtStart()  # 새 버전 확인 — 워커 스레드가 읽어 시작을 막지 않는다 (#919)
     exit_code = app.exec()
     mark_clean_exit()
     sys.exit(exit_code)

@@ -41,6 +41,7 @@ from app.viewmodels.footer_monitor import MonitorSnapshot, RunResult, combine_re
 from app.viewmodels.menu_bubble import RESULT_STATES, MenuBubble
 from app.viewmodels.path_gates import check_fetch_path
 from app.viewmodels.save_location import SaveLocations, system_download_path
+from app.viewmodels.update_check import UpdateCheck
 from app.views.settings_dialog import SettingDialog
 from app.views.card_edit_dialog import CardEditDialog
 from app.views.crash_notice import show_engine_crash_notice
@@ -61,6 +62,7 @@ from app.widgets.text_field import TextField
 from app.widgets.focus_ring import KeyFocusMarker, track_input
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips, shortcut_tip
 from app.widgets.os_notice import DownloadEndNotice
+from app.widgets.update_notice import UpdateNotice
 from app.widgets.card_list import ContentListView
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
@@ -362,6 +364,10 @@ class VodDownloader(QMainWindow):
         self.menuDownloadButton.toggled.connect(self._onMenuToggled)
         self.appMenuLayout.addWidget(self.menuDownloadButton)
         self.appMenuLayout.addStretch(1)
+        # 새 버전 알림(#919) — 톱니바퀴 왼쪽 빈자리. 새 버전이 있을 때만 보인다
+        self.updateCheck = UpdateCheck(window)
+        self.updateNotice = UpdateNotice(self.appMenuBar, self.updateCheck)
+        self.appMenuLayout.addWidget(self.updateNotice)
         # 설정 — 메뉴바 오른쪽 끝 톱니바퀴 버튼이 설정 창(모달)을 연다. 메뉴바 탭은 작업 화면만 둔다(설계 §4 ·
         # §13, #611). 이름은 툴팁 「설정 · Ctrl+,」, 단축키는 setupSignals가 건다
         self.settingsButton = IconButton(self.appMenuBar)
@@ -505,7 +511,9 @@ class VodDownloader(QMainWindow):
         self.windowScrollArea.setWidget(self.contentColumn)
         window.setCentralWidget(self.windowScrollArea)
         # 탭 순서 = 화면 순서(위 → 아래, 왼쪽 → 오른쪽): 메뉴 · 헤더 1줄 · 목록 · 하단
-        QWidget.setTabOrder(self.menuDownloadButton, self.settingsButton)
+        QWidget.setTabOrder(self.menuDownloadButton, self.updateNotice.openButton)
+        QWidget.setTabOrder(self.updateNotice.openButton, self.updateNotice.closeButton)
+        QWidget.setTabOrder(self.updateNotice.closeButton, self.settingsButton)
         QWidget.setTabOrder(self.settingsButton, self.urlInput)
         QWidget.setTabOrder(self.urlInput, self.saveLocationButton)
         QWidget.setTabOrder(self.saveLocationButton, self.fetchButton)
@@ -618,6 +626,8 @@ class VodDownloader(QMainWindow):
         """메뉴바 · 헤더바 · 하단바에서 누르거나 쓰는 컨트롤 — 높이 · 커서 · 초점 · 말풍선 규칙이 같다 (#536)."""
         return [
             self.menuDownloadButton,
+            self.updateNotice.openButton,
+            self.updateNotice.closeButton,
             self.settingsButton,
             self.urlInput,
             self.saveLocationButton,
@@ -1034,13 +1044,14 @@ class VodDownloader(QMainWindow):
         self.fetchButton.setFixedWidth(self.fetchButton.reservedWidth())
 
     def _squareFooterButtons(self) -> None:
-        """아이콘 버튼(하단 둘 · 헤더바 선택 · 메뉴바 설정)을 바 컨트롤 높이의 정사각으로 건다 (#504 · #536 · #561 · #611)."""
+        """아이콘 버튼(하단 둘 · 헤더바 선택 · 메뉴바 설정 · 알림 닫기)을 바 컨트롤 높이의 정사각으로 건다 (#504 · #536 · #561 · #611)."""
         side = theme.METRICS["barControl"]
         for button in (
             self.downloadButton,
             self.stopButton,
             self.selectButton,
             self.settingsButton,
+            self.updateNotice.closeButton,
         ):
             button.setFixedSize(side, side)
 
@@ -1102,6 +1113,8 @@ class VodDownloader(QMainWindow):
         self.urlInput.textChanged.connect(self._syncFetchButton)
         self._syncFetchButton()
         self.settingsButton.clicked.connect(self.onSetting)
+        self.updateCheck.changed.connect(self._fitUpdateNotice)
+        self.updateNotice.closing.connect(self._focusListFromBar)
         # 설정 창 단축키 — Ctrl+,(macOS는 Qt가 Cmd+,로 바꾼다, #611)
         self.settingsShortcut = QShortcut(settings_shortcut(), self)
         self.settingsShortcut.activated.connect(self.onSetting)
@@ -1447,9 +1460,14 @@ class VodDownloader(QMainWindow):
             self.contentManager.downloadItem()
             self._syncDownloadButton()
 
+    def _fitUpdateNotice(self) -> None:
+        """새 버전 알림이 나타나거나 사라진 메뉴바를 다시 배치하고, 창 최소폭이 메뉴바보다 좁으면 넓힌다 (#919)."""
+        self._settleLayout()
+        self.setMinimumWidth(max(self.minimumWidth(), self.menuRow.minimumSize().width()))
+
     def onSetting(self) -> None:
         """설정 창을 띄운다 — 저장하면 테마(#649) · 카드 화면 설정(#645) · 저장 위치(#646)를 다시 읽는다."""
-        self.dialog = SettingDialog(parent=self)
+        self.dialog = SettingDialog(parent=self, updates=self.updateCheck)
         self.dialog.accepted.connect(self.applyTheme)
         self.dialog.accepted.connect(self.applyCardDisplay)
         self.dialog.accepted.connect(self.applySaveLocations)

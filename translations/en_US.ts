@@ -482,6 +482,53 @@ Part of the video kept arriving incomplete from the server. Try again later.</tr
     </message>
 </context>
 <context>
+    <name>LatestVersionBox</name>
+    <message>
+        <source>Open</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <source>Open the release page</source>
+        <translation>Open the release page</translation>
+    </message>
+    <message>
+        <source>Check now</source>
+        <translation>Check now</translation>
+    </message>
+    <message>
+        <source>Checking…</source>
+        <translation>Checking…</translation>
+    </message>
+    <message>
+        <source>Could not connect</source>
+        <translation>Could not connect</translation>
+    </message>
+    <message>
+        <source>The server did not respond in time</source>
+        <translation>The server did not respond in time</translation>
+    </message>
+    <message>
+        <source>Too many requests. Try again later</source>
+        <translation>Too many requests. Try again later</translation>
+    </message>
+    <message>
+        <source>Could not read the response</source>
+        <translation>Could not read the response</translation>
+    </message>
+    <message>
+        <source>Not checked yet</source>
+        <translation>Not checked yet</translation>
+    </message>
+    <message>
+        <source>{0} · New version</source>
+        <translation>{0} · New version</translation>
+    </message>
+    <message>
+        <source>{0} · No new version</source>
+        <translation>{0} · No new version</translation>
+    </message>
+</context>
+<context>
     <name>RunResultLabel</name>
     <message>
         <source>Completed {0}</source>
@@ -794,6 +841,14 @@ Check your connection and cookies, then open this window again.</translation>
     <message>
         <source>Theme</source>
         <translation>Theme</translation>
+    </message>
+    <message>
+        <source>Latest version</source>
+        <translation>Latest version</translation>
+    </message>
+    <message>
+        <source>Check for updates at startup</source>
+        <translation>Check for updates at startup</translation>
     </message>
     <message>
         <source>App</source>
@@ -1141,6 +1196,29 @@ The language changes the next time you open the app.</translation>
     <message>
         <source>Paste</source>
         <translation>Paste</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateNotice</name>
+    <message>
+        <source>Warning</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>Could not open &apos;{0}&apos;.</translation>
+    </message>
+    <message>
+        <source>Open the release page</source>
+        <translation>Open the release page</translation>
+    </message>
+    <message>
+        <source>Dismiss this version</source>
+        <translation>Dismiss this version</translation>
+    </message>
+    <message>
+        <source>New version {0}</source>
+        <translation>New version {0}</translation>
     </message>
 </context>
 <context>
