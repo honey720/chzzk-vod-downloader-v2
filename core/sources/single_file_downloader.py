@@ -145,7 +145,7 @@ class SingleFileDownloader(BaseDownloader):
             segment_target.WAITING_BYTES if limit is None else limit,
         )
         shutil.rmtree(self.temp_dir)  # 초기화 세그먼트는 파일 안에 있다
-        self.postprocess_kind = "single file"
+        self.postprocess_kind = "single_file"
         self._log_if_supported("info", f"Single file: used - {segments} segments")
 
     def _space_folders(self) -> tuple[str, str]:

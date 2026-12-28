@@ -253,7 +253,7 @@ def test_whole_download_becomes_a_plain_mp4(tmp_path: Path, monkeypatch) -> None
 
     assert_complete(run)
     assert run.logger.way == [f"Single file: used - {COUNT} segments"]
-    assert run.logger.postprocess_starts == ["single file"]
+    assert run.logger.postprocess_starts == ["single_file"]
     assert run.data.output_size == run.output.stat().st_size
 
 
