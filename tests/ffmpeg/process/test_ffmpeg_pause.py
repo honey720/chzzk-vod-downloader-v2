@@ -41,6 +41,7 @@ from tests.ffmpeg.cut.test_hybrid_cut import mp4_source  # noqa: F401 — 모듈
 
 PAUSE_AFTER = 0.5  # 프로세스를 띄운 뒤 일시정지하기까지(초) — 일하는 명령이 도는 동안이다
 PAUSE_FOR = 1.5  # 일시정지해 두는 시간(초)
+OBSERVE_GAP = 1.0  # 멈춘 동안 두 크기를 재는 간격(초)
 SETTLE = 0.4  # 멈추기가 성공한 뒤 첫 크기를 재기까지(초) — 이미 시작한 쓰기 한 번이 끝날 틈이다
 # 감시 시간 = max(WATCH_FLOOR, WATCH_FACTOR × 혼자 돈 시간 D + WATCH_SLACK) — 넘기면 멈춘 것으로 보고
 # 단서를 남긴다 (#458). 정상 경로가 가장 긴 것은 일시정지 시간 테스트다: 띄운 뒤 0.5초 + 일시정지
@@ -115,7 +116,8 @@ class _Pause:
         """output에 쓰기 시작한 프로세스를 일시정지하고, 멈추기가 성공한 뒤에 observe를 두 번 부른다 (#930).
 
         띄운 지 ``PAUSE_AFTER``초가 지났고 출력 파일이 비어 있지 않으면 일시정지를 켠다. 멈추기가 성공한
-        때부터 ``SETTLE``초 뒤 "early", ``PAUSE_FOR`` - 0.1초 뒤 "late"로 부르고 ``PAUSE_FOR``초 뒤 끈다.
+        때부터 ``SETTLE``초 뒤 "early", 그것이 끝나고 ``OBSERVE_GAP``초 뒤 "late"로 부른다. 멈춘 지
+        ``PAUSE_FOR``초가 지나면 끈다.
         그 전에 프로세스가 끝나면 observe를 부르지 않는다 — 부른 쪽이 ``observed``가 빈 것을 단언한다.
         """
 
@@ -131,9 +133,10 @@ class _Pause:
                     if process.poll() is not None:
                         return
                     time.sleep(0.01)
-                for name, after in (("early", SETTLE), ("late", PAUSE_FOR - 0.1)):
-                    time.sleep(max(0.0, stopped_at + after - time.monotonic()))
-                    observe(name)
+                time.sleep(max(0.0, stopped_at + SETTLE - time.monotonic()))
+                observe("early")
+                time.sleep(OBSERVE_GAP)  # 첫 관측이 끝난 때부터 — 늦게 깨어나도 간격이 줄지 않게
+                observe("late")
                 time.sleep(max(0.0, stopped_at + PAUSE_FOR - time.monotonic()))
             finally:
                 self._event.clear()
@@ -364,7 +367,7 @@ def test_a_paused_ffmpeg_stands_still_and_writes_the_same_file_when_resumed(
 
     일하는 명령을 일시정지 없이 한 번(기준), 띄운 지 0.5초가 지나고 출력 파일이 생긴 뒤 일시정지하며 한 번
     (멈추기가 성공한 때부터 1.5초 동안, #930)
-    -> 일시정지 중 두 시점(멈추기가 성공한 0.4초 뒤 · 끝나기 0.1초 전)에 프로세스가 살아 있고 출력 파일 크기가 같다
+    -> 일시정지 중 두 시점(멈추기가 성공한 0.4초 뒤 · 그 1초 뒤)에 프로세스가 살아 있고 출력 파일 크기가 같다
     -> 진행을 받는 실행: 그 두 시점 사이에 받은 진행 알림의 출력 시각이 많아야 한 값이다(나아가지 않는다)
     -> 종료 코드 0, 걸린 시간 >= 1.5초, 결과 파일의 바이트 == 기준 파일의 바이트
     -> 일시정지하는 실행이 max(120초, 6 × D + 10초) 안에 돌아온다 — D는 기준이 걸린 시간(넘기면 poll 기록 · 스택 · ffmpeg 상태를 남기고 실패, #458 · #505)
@@ -435,16 +438,22 @@ def test_sizes_are_observed_only_after_the_stop_succeeds(tmp_path: Path) -> None
     """출력 파일이 늦게 생기고 멈추기가 늦게 성공해도 크기는 멈춘 뒤에만 재야 한다 (#930).
 
     프로세스 대역(끝나지 않음) · 출력 파일은 띄운 지 0.8초 뒤 생김 · 멈추기는 일시정지 요청 1초 뒤 성공
-    -> 일시정지 요청은 파일이 생긴 뒤 · 두 번 잰 시각은 멈추기가 성공한 0.4초 뒤부터 · 끝나면 요청이 풀림
+    · 첫 관측은 1.2초 걸림
+    -> 일시정지 요청은 파일이 생긴 뒤 · 두 번 잰 시각은 멈추기가 성공한 0.4초 뒤부터 · 두 관측의 간격은
+    1초 이상 · 끝나면 요청이 풀림
     """
     output = tmp_path / "out.mp4"
     record, pause = _PollRecord(), _Pause()
     process = types.SimpleNamespace(poll=lambda: None)
     hooks: list = []
     observed: dict[str, float] = {}
-    pause.observe_while_stopped(
-        hooks, str(output), record, lambda name: observed.setdefault(name, time.monotonic())
-    )
+
+    def observe(name: str) -> None:
+        if name == "early":
+            time.sleep(1.2)  # 첫 관측이 늦어도 간격이 줄지 않는지 본다
+        observed[name] = time.monotonic()
+
+    pause.observe_while_stopped(hooks, str(output), record, observe)
     [on_launch] = hooks
 
     on_launch([str(output)], process)
@@ -463,6 +472,7 @@ def test_sizes_are_observed_only_after_the_stop_succeeds(tmp_path: Path) -> None
     assert observed_before_stop == {}
     assert list(observed) == ["early", "late"]
     assert observed["early"] - record.stopped_at() >= SETTLE
+    assert observed["late"] - observed["early"] >= OBSERVE_GAP - 0.01  # 0.01: 시계 눈금 여유
     assert not pause()
 
 

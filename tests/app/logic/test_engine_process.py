@@ -588,6 +588,7 @@ def _run_check_kill(
     monkeypatch: pytest.MonkeyPatch,
     listings: list[list[dict[str, object]] | OSError],
     returncode: int | None = -15,
+    looked_up: list[list[int]] | None = None,
 ) -> tuple[bool, dict[str, object], list[int], float]:
     """남은 프로세스 조회가 ``listings``를 차례로 내는 kill 점검을 시계 대역으로 돌린다 (#923).
 
@@ -595,6 +596,7 @@ def _run_check_kill(
 
     Args:
         returncode: 띄운 프로세스의 종료 코드. None이면 kill이 끝을 확인하지 못한 대역이다
+        looked_up: 주면 조회할 때마다 찾은 pid 목록을 넣는다
 
     Returns:
         ``_check_kill``의 반환값 · 결과 사전 · 끝낸 pid · 시계 대역에서 지난 시간(초)
@@ -617,6 +619,8 @@ def _run_check_kill(
         now += seconds
 
     def processes(pids: list[int], data_dir: str) -> list[dict[str, object]]:
+        if looked_up is not None:
+            looked_up.append(list(pids))
         listing = remaining.pop(0) if len(remaining) > 1 else remaining[0]
         if isinstance(listing, OSError):
             raise listing
@@ -714,6 +718,24 @@ def test_engine_check_kill_ends_known_engines_when_listing_fails(
 
     assert ok is False
     assert ended == expected
+
+
+@pytest.mark.parametrize(
+    ("returncode", "expected"), [(-15, [102]), (None, [101, 102])], ids=["reaped", "unended"]
+)
+def test_engine_check_kill_does_not_look_up_a_reaped_pid(
+    monkeypatch: pytest.MonkeyPatch, returncode: int | None, expected: list[int]
+) -> None:
+    """kill 점검은 띄운 프로세스를 회수했으면 그 pid를 남은 프로세스로 찾지 않아야 한다 (#930).
+
+    띄운 프로세스 101 · ready.pid 102 · 조회 두 번(처음에만 pid 102)
+    101을 회수함 -> 두 조회 모두 [102] / 101의 끝을 확인하지 못함 -> 두 조회 모두 [101, 102]
+    """
+    looked_up: list[list[int]] = []
+
+    _run_check_kill(monkeypatch, [[{"pid": 102}], []], returncode, looked_up)
+
+    assert looked_up == [expected, expected]
 
 
 def test_engine_check_reports_files_it_cannot_read(

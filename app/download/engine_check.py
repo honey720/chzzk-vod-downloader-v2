@@ -135,18 +135,19 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     result["kill_returned"] = ended
     result["kill_seconds"] = round(time.monotonic() - started, 3)
     result["engine_exit"] = transport.process.returncode
-    # 목록을 읽지 못했을 때 끝낼 pid. 회수한 엔진의 pid는 다른 프로세스가 다시 쓸 수 있어 뺀다 (#930)
-    known = [
+    # 살아 있는지 볼 pid. 회수한 엔진의 pid는 다른 프로세스가 다시 쓸 수 있어 뺀다 (#930)
+    targets = [
         pid for pid in pids if pid != transport.process.pid or transport.process.returncode is None
     ]
+    known = targets  # 목록을 읽지 못했을 때 끝낼 pid — 목록을 읽을 때마다 바꾼다 (#930)
     try:
-        left = _engine_processes(pids, data_dir)
+        left = _engine_processes(targets, data_dir)
         known = [int(row["pid"]) for row in left]
         result["left_after_kill"] = left
         deadline = time.monotonic() + ENGINE_CHECK_LEFT_WAIT_SECONDS
         while left and time.monotonic() < deadline:
             time.sleep(0.1)
-            left = _engine_processes(pids, data_dir)
+            left = _engine_processes(targets, data_dir)
             known = [int(row["pid"]) for row in left]
     except OSError as e:
         # 남은 프로세스를 보지 못했다 — 「남은 것 없음」으로 치지 않고 점검을 실패로 둔다
