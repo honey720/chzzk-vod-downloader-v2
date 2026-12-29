@@ -54,7 +54,7 @@ class TestImportConfigJson:
     def test_the_three_keys_are_imported_and_the_file_is_removed(self) -> None:
         """config.json이 있으면 쿠키 · 저장 위치 · 언어만 넣고, 커밋한 뒤 파일을 지워야 한다.
 
-        config.json 키 여섯 -> 설정 테이블에 cookies · downloadPath · language 셋 · user_version 1
+        config.json 키 여섯 -> 설정 테이블에 cookies · downloadPath · language 셋 · user_version 2
         · config.json 없음
         """
         write_config_json(OLD_CONFIG)
@@ -64,7 +64,7 @@ class TestImportConfigJson:
             "downloadPath": "D:/vod",
             "language": "ko_KR",
         }
-        assert user_version() == 1
+        assert user_version() == settings_module.DATABASE_VERSION
         assert not os.path.exists(_config_json_path())
 
     def test_the_dropped_keys_start_from_defaults(self) -> None:
@@ -90,7 +90,7 @@ class TestImportConfigJson:
     def test_an_unreadable_file_starts_from_defaults_and_is_removed(self, content, caplog) -> None:
         """못 읽는 config.json이면 아무것도 넣지 않고 기본값으로 시작하며 파일을 지워야 한다.
 
-        깨진 config.json -> 설정 테이블 비어 있음 · 읽은 설정 = 기본값 · user_version 1 · 파일 없음 · 경고
+        깨진 config.json -> 설정 테이블 비어 있음 · 읽은 설정 = 기본값 · user_version 2 · 파일 없음 · 경고
         """
         path = write_config_json("")
         with open(path, "wb") as file:
@@ -99,7 +99,7 @@ class TestImportConfigJson:
             settings = settings_module.load_settings()
         assert settings == settings_module.default_settings()
         assert read_settings() == {}
-        assert user_version() == 1
+        assert user_version() == settings_module.DATABASE_VERSION
         assert not os.path.exists(path)
         assert any("config.json" in r.getMessage() for r in caplog.records), caplog.text
 
@@ -117,12 +117,12 @@ class TestImportConfigJson:
     def test_without_a_file_the_database_starts_empty(self) -> None:
         """config.json이 없으면 빈 설정 테이블로 버전 1이 되어야 한다.
 
-        config.json 없음 -> 설정 테이블 있음 · 행 0 · user_version 1
+        config.json 없음 -> 설정 테이블 있음 · 행 0 · user_version 2
         """
         settings_module.load_settings()
         assert has_settings_table()
         assert read_settings() == {}
-        assert user_version() == 1
+        assert user_version() == settings_module.DATABASE_VERSION
 
     def test_a_database_at_version_one_never_looks_for_the_file(self) -> None:
         """DB 버전이 1이면 config.json이 있어도 가져오지도 지우지도 않아야 한다.
@@ -138,7 +138,7 @@ class TestImportConfigJson:
         """단계 안에서 예외가 나면 user_version 0 · 설정 테이블 없음 · config.json 그대로여야 한다.
 
         가져오기 뒤 · 버전 쓰기 전에 예외 -> 예외가 올라옴 · user_version 0 · 테이블 없음 · config.json 남음
-        다음 열기(예외 없음) -> 세 키 가져옴 · user_version 1 · config.json 없음
+        다음 열기(예외 없음) -> 세 키 가져옴 · user_version 2 · config.json 없음
         """
         path = write_config_json(OLD_CONFIG)
         real_import = settings_module.import_config_json
@@ -157,7 +157,7 @@ class TestImportConfigJson:
 
         monkeypatch.setattr(settings_module, "import_config_json", real_import)
         assert settings_module.load_settings()["cookies"] == COOKIES
-        assert user_version() == 1
+        assert user_version() == settings_module.DATABASE_VERSION
         assert not os.path.exists(path)
 
     def test_an_already_raised_version_skips_the_step(self) -> None:
@@ -181,14 +181,14 @@ class TestANewerDatabaseIsNeverWritten:
 
     @pytest.fixture
     def newer(self) -> bytes:
-        """user_version 2(이 코드의 목표 + 1)에 언어 ko_KR이 든 DB."""
+        """user_version 3(이 코드의 목표 + 1)에 언어 ko_KR이 든 DB."""
         write_settings({"language": "ko_KR"}, user_version=settings_module.DATABASE_VERSION + 1)
         return _database_bytes()
 
     def test_open_save_and_reset_leave_the_file_byte_for_byte(self, newer) -> None:
         """시작 · 저장 · 초기화를 거쳐도 DB 파일의 바이트가 그대로여야 한다.
 
-        user_version 2 DB -> open_settings · update_settings(언어 en_US) · reset_settings 뒤 바이트 같음
+        user_version 3 DB -> open_settings · update_settings(언어 en_US) · reset_settings 뒤 바이트 같음
         """
         settings_module.open_settings()
         settings_module.update_settings({"language": "en_US"})
@@ -198,7 +198,7 @@ class TestANewerDatabaseIsNeverWritten:
     def test_the_run_uses_defaults_in_memory(self, newer) -> None:
         """읽은 설정은 기본값이고, 저장한 값은 이번 실행 동안 메모리에서 읽혀야 한다.
 
-        user_version 2 DB(언어 ko_KR) -> 처음 읽기 = 기본값 · 언어 ko_KR 저장 뒤 읽기 = ko_KR
+        user_version 3 DB(언어 ko_KR) -> 처음 읽기 = 기본값 · 언어 ko_KR 저장 뒤 읽기 = ko_KR
         """
         assert settings_module.open_settings() == settings_module.default_settings()
         settings_module.update_settings({"language": "ko_KR"})
@@ -207,7 +207,7 @@ class TestANewerDatabaseIsNeverWritten:
     def test_the_warning_is_logged_once(self, newer, caplog) -> None:
         """경고는 처음 열 때 한 번만 남아야 한다.
 
-        user_version 2 DB · 읽기 셋 · 저장 하나 -> 메모리 경고 1건
+        user_version 3 DB · 읽기 셋 · 저장 하나 -> 메모리 경고 1건
         """
         with caplog.at_level("WARNING", logger="app.system.settings"):
             for _ in range(3):
@@ -219,7 +219,7 @@ class TestANewerDatabaseIsNeverWritten:
     def test_a_newer_database_is_not_set_aside(self, newer) -> None:
         """높은 버전 DB는 손상이 아니다 — 비켜 두지 않고 제자리에 그대로 있어야 한다.
 
-        user_version 2 DB -> open_settings · update_settings 뒤 cvdv2.db.broken 없음 · DB 바이트 같음
+        user_version 3 DB -> open_settings · update_settings 뒤 cvdv2.db.broken 없음 · DB 바이트 같음
         """
         settings_module.open_settings()
         settings_module.update_settings({"language": "en_US"})
@@ -245,16 +245,16 @@ class TestADamagedDatabaseIsSetAside:
     """DB가 아니거나 손상된 파일은 cvdv2.db.broken으로 비켜 두고 새 DB로 시작한다."""
 
     def test_a_file_that_is_not_a_database_is_moved_and_a_new_one_starts(self, caplog) -> None:
-        """DB가 아닌 파일이면 .broken으로 옮겨지고, 새 DB가 버전 1로 생겨 저장이 남아야 한다.
+        """DB가 아닌 파일이면 .broken으로 옮겨지고, 새 DB가 목표 버전으로 생겨 저장이 남아야 한다.
 
-        DB 자리에 글자 파일 -> .broken = 그 바이트 · 새 DB user_version 1 · 읽기 = 기본값
+        DB 자리에 글자 파일 -> .broken = 그 바이트 · 새 DB user_version 2 · 읽기 = 기본값
         · 언어 ko_KR 저장 뒤 새 DB에 그 행 · 오류 로그에 .broken 경로
         """
         damaged = _write_damaged()
         with caplog.at_level("ERROR", logger="app.system.settings"):
             assert settings_module.load_settings() == settings_module.default_settings()
         assert _broken_bytes() == damaged
-        assert user_version() == 1
+        assert user_version() == settings_module.DATABASE_VERSION
         settings_module.update_settings({"language": "ko_KR"})
         assert read_settings() == {"language": "ko_KR"}
         assert any(

@@ -185,7 +185,7 @@ class TestTheSameApiInMemoryMode:
 
     @pytest.fixture
     def newer(self) -> bytes:
-        """user_version 2(이 코드의 목표 + 1)에 정렬 title:asc가 든 DB의 바이트."""
+        """user_version 3(이 코드의 목표 + 1)에 정렬 title:asc가 든 DB의 바이트."""
         write_settings(
             {"sortOrder": "title:asc"}, user_version=settings_module.DATABASE_VERSION + 1
         )
@@ -195,7 +195,7 @@ class TestTheSameApiInMemoryMode:
     def test_keys_are_read_and_written_in_memory(self, newer: bytes) -> None:
         """메모리 모드에서는 기본값으로 읽고, 쓴 키는 이번 실행 동안 읽혀야 하며 DB는 그대로여야 한다.
 
-        user_version 2 DB -> load_setting("sortOrder") == "added:asc"
+        user_version 3 DB -> load_setting("sortOrder") == "added:asc"
         -> update_settings(sortOrder "channel:desc") 뒤 load_setting == "channel:desc" · DB 바이트 같음
         """
         settings_module.open_settings()
@@ -208,7 +208,7 @@ class TestTheSameApiInMemoryMode:
     def test_memory_mode_refuses_the_same_bad_input(self, newer: bytes) -> None:
         """메모리 모드에서도 미등재 키는 KeyError, 검증에 걸리는 값은 InvalidSetting이어야 한다.
 
-        user_version 2 DB -> update_settings(stray) KeyError · update_settings(sortOrder "sideways") InvalidSetting
+        user_version 3 DB -> update_settings(stray) KeyError · update_settings(sortOrder "sideways") InvalidSetting
         -> load_setting("sortOrder") == "added:asc"
         """
         settings_module.open_settings()
@@ -221,7 +221,7 @@ class TestTheSameApiInMemoryMode:
     def test_a_value_read_in_memory_mode_is_a_fresh_copy(self, newer: bytes) -> None:
         """메모리 모드에서 읽은 값을 고쳐도 메모리 안 설정이 바뀌지 않아야 한다.
 
-        user_version 2 DB -> 읽은 favoritePaths 목록에 항목을 더함 -> 다시 읽으면 []
+        user_version 3 DB -> 읽은 favoritePaths 목록에 항목을 더함 -> 다시 읽으면 []
         """
         settings_module.open_settings()
         settings_module.load_setting("favoritePaths").append({"name": "a", "path": "b"})

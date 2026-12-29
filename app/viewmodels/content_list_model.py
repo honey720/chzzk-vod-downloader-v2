@@ -103,6 +103,13 @@ class ContentListModel(QObject):
         except ValueError:
             return None
 
+    def rowAt(self, position: float) -> int:
+        """추가된 차례가 `position`인 카드를 넣을 행 — 자리가 더 뒤인 카드 바로 앞이다 (#228)."""
+        row = len(self.items)
+        while row and (self.items[row - 1].position or 0.0) > position:
+            row -= 1
+        return row
+
     def isEmpty(self) -> bool:
         return len(self.items) == 0
 

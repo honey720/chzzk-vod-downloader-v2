@@ -185,6 +185,10 @@ class CardOrder(QObject):
 
     # ---- 바꾸기 ----
 
+    def reserveUntil(self, position: float) -> None:
+        """이 자리까지 쓴 것으로 친다 — 아직 넣지 않은 되살릴 카드보다 새 카드가 뒤에 온다 (#228)."""
+        self._nextSeq = max(self._nextSeq, position)
+
     def setSort(self, by: str, descending: bool) -> None:
         """정렬을 바꾸고 기억한다 — 보이는 차례 전체를 다시 정렬한다."""
         if by not in SORT_KEYS:
@@ -250,14 +254,22 @@ class CardOrder(QObject):
         items = self._model.items
         before = items[row - 1] if row is not None and row > 0 else None
         after = items[row + 1] if row is not None and row + 1 < len(items) else None
-        if after is None or after not in self._seq:
+        low = self._seq.get(before, float("-inf"))
+        high = self._seq.get(after, float("inf"))
+        kept = getattr(item, "position", None)
+        if kept is not None and low < kept < high:
+            # DB에서 되살린 카드 · 지웠다가 되살린 카드 — 제 차례를 그대로 쓴다 (#228). 앞뒤의 가운데로 다시
+            # 매기면 나눠 넣는 카드가 많을 때 두 값 사이가 실수로 나눌 수 없게 좁아져 차례가 겹친다
+            seq = kept
+            self._nextSeq = max(self._nextSeq, kept)
+        elif after is None or after not in self._seq:
             self._nextSeq += 1
             seq = self._nextSeq
         elif before is None or before not in self._seq:
             seq = self._seq[after] - 1  # 맨 앞 교체 — 뒤 카드보다 앞
         else:
             seq = (self._seq[before] + self._seq[after]) / 2  # 같은 자리 교체(조회 중 → 카드, #124)
-        self._seq[item] = seq
+        self._seq[item] = item.position = seq
         key = self._key(item)
         self._ordered.insert(bisect_left(self._ordered, key, key=self._key), item)
         chip = filter_key(item)

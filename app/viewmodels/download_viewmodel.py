@@ -49,6 +49,7 @@ from app.system.process_memory import log_process_memory
 from app.system.user_activity import user_interacting
 from app.viewmodels.clock_text import clock_text
 from app.viewmodels.content_item import ContentItem
+from app.viewmodels.failure_text import OUTSIDE_VIDEO, failure_text
 from app.viewmodels.footer_monitor import TransferReading, transfer_reading
 from app.viewmodels.name_template import AS_IS_TEMPLATE, ensure_file_name
 from app.viewmodels.section_edit import take_section_head, watch_section_head
@@ -732,6 +733,7 @@ class DownloadViewModel(QObject):
         download_time = clock_text(self.handle.elapsed_seconds())
         self.removeThreads()
         if excluded:
+            item.failure_key = OUTSIDE_VIDEO
             self.failed.emit(item, self._outsideVideoMessage())
         else:
             self.finished.emit(item, download_time)
@@ -744,6 +746,7 @@ class DownloadViewModel(QObject):
         """
         item = self.item
         if self._takeFinished(counters):
+            item.failure_key = OUTSIDE_VIDEO
             item.stateMessage = self._outsideVideoMessage()
             item.setDownloadState(DownloadState.FAILED)
         else:
@@ -816,15 +819,12 @@ class DownloadViewModel(QObject):
 
     def _onNothingToReceive(self, item: ContentItem) -> None:
         """받을 구간이 하나도 없는 카드를 실패로 끝낸다 (#309). 엔진은 돌지 않았다."""
+        item.failure_key = OUTSIDE_VIDEO
         self.failed.emit(item, self._outsideVideoMessage())
 
     def _outsideVideoMessage(self) -> str:
         """받을 수 없어 뺀 구간이 있는 카드의 실패 사유 — 첫 줄이 카드에 오르고 전문은 툴팁이다."""
-        return self.tr(
-            "Section is outside the video · edit the sections\n"
-            "Sections that start after the end of this resolution were skipped. "
-            "Edit the sections or pick another resolution."
-        )
+        return failure_text(OUTSIDE_VIDEO)
 
     def _onEngineFailed(
         self,
@@ -887,6 +887,7 @@ class DownloadViewModel(QObject):
         self.handle = None
         self.task = None
         self._endWork()
+        item.failure_key = key  # 카드 저장이 까닭을 키로 적는다 (#228)
         self.failed.emit(item, self._failure_message(key))
 
     def _dropLateRecord(self, attempt: int, record: ResumeRecord | None) -> None:
@@ -925,94 +926,14 @@ class DownloadViewModel(QObject):
         실패 통지는 엔진 쪽이 고른 안내 키(str | None)로 온다 (#484). 예외를 받으면 core의
         판정(``failure_message_key``)으로 키를 고른다 — 예외에서 번역까지를 한 번에 재는 입구다.
 
-        lupdate가 `-no-obsolete`로 .ts를 재생성하므로 반드시 리터럴로 tr()을
-        호출해 추출 대상을 유지한다 (content_viewmodel.py의 _translate_key와 동일).
-        번역 컨텍스트는 이 클래스 이름(DownloadViewModel)이다 — B1(#259)에서
-        QtDownloadBridge 컨텍스트의 번역문 7건을 그대로 옮겨 왔다.
+        키에서 문구를 고르는 표는 `failure_text`에 있다 (#228).
         """
-        # 문구 규약(#245): **첫 줄 = 핵심 한 줄(무엇을 해야 하는지 포함) /
-        # 둘째 줄 = 상세.** 카드는 첫 줄만 3행에 올리고 전문을 툴팁으로 준다 —
-        # 실패 사유는 마우스를 올려야 보이면 안 된다. 첫 줄 길이 상한은 언어별
-        # (en ≤ 60자, ko ≤ 40자 — 640px 실측, tests/app/gui/test_card_state_matrix.py).
-        # 왼쪽 키(매핑 키)는 내부 식별자라 그대로 두고 표시 문자열만 바꿨다.
-        translated = {
-            "Engine stopped": self.tr(
-                "Download engine stopped · press retry\n"
-                "The download engine stopped unexpectedly. It starts again when you retry."
-            ),
-            "Postprocessing failed - ffmpeg not found": self.tr(
-                "ffmpeg not found · check the installation\n"
-                "Postprocessing failed: the ffmpeg executable could not be found."
-            ),
-            "Postprocessing failed - invalid segments": self.tr(
-                "Segments are corrupted · download the video again\n"
-                "Postprocessing failed: the downloaded segments look corrupted. "
-                "Please download the video again."
-            ),
-            "Decryption failed": self.tr(
-                "Decryption failed · check your cookies\n"
-                "The video could not be decrypted. Check the cookies in Settings and try again."
-            ),
-            "Content is protected by DRM": self.tr(
-                "DRM-protected video · it can't be downloaded\n"
-                "This video is protected by DRM. The app does not support DRM-protected videos."
-            ),
-            "Viewing permission required": self.tr(
-                "Viewing permission required · add cookies in Settings\n"
-                "This video requires viewing permission. Register the cookies of an account "
-                "that can watch it in Settings."
-            ),
-            "Video not found": self.tr(
-                "Video not found · check the URL\nThe video could not be found. Check the address."
-            ),
-            "Network connection error": self.tr(
-                "Network connection error · check your connection\n"
-                "A network error occurred while downloading. Check your connection and try again."
-            ),
-            "Network connection lost": self.tr(
-                "Network connection lost · check it and try again\n"
-                "Nothing arrived for a while because the network connection was lost. "
-                "Check your connection and try again."
-            ),
-            "Failed to save file": self.tr(
-                "Failed to save file · check the path and disk space\n"
-                "The file could not be saved. Check the download path and free disk space."
-            ),
-            "Stream for the selected resolution not found": self.tr(
-                "Stream not found · pick another resolution\n"
-                "The stream for the selected resolution could not be found. "
-                "Try another resolution."
-            ),
-            "Section cut failed": self.tr(
-                "Could not cut the section · press retry\n"
-                "Cutting the section failed. Retry processes only the failed sections."
-            ),
-            "Not enough disk space": self.tr(
-                "Not enough disk space · free up space or pick another folder\n"
-                "The download folder does not have enough free space for the section files."
-            ),
-            "File too large for a FAT32 drive": self.tr(
-                "FAT32 drive can't hold files over 4 GB · pick another folder\n"
-                "This drive (FAT32) cannot store a file larger than 4 GB. Pick another folder, "
-                "or format the drive as exFAT or NTFS."
-            ),
-            "Not enough disk space for the download": self.tr(
-                "Not enough disk space · free up space or pick another folder\n"
-                "The download folder or the temporary folder does not have enough free space "
-                "for the download."
-            ),
-            "Segment was received truncated": self.tr(
-                "Video data arrived corrupted · try again later\n"
-                "Part of the video kept arriving incomplete from the server. "
-                "Try again later."
-            ),
-        }
         key = (
             failure
             if failure is None or isinstance(failure, str)
             else _failure_message_key(failure)
         )
-        return translated.get(key, "") if key is not None else ""
+        return failure_text(key)
 
 
 def _product_engine() -> EngineClient:
