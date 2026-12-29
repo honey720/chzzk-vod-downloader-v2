@@ -12,7 +12,7 @@ import sqlite3
 
 import app.system.settings as settings_module
 
-#: 이 도구가 만드는 DB의 버전 — 설정 테이블이 생긴 버전.
+#: 이 도구가 새로 만드는 DB의 버전 — 설정 테이블이 생긴 버전.
 SETTINGS_TABLE_VERSION = 1
 
 
@@ -22,9 +22,17 @@ def _connect() -> sqlite3.Connection:
     return sqlite3.connect(settings_module.database_path())
 
 
-def write_rows(rows: dict[str, str], user_version: int = SETTINGS_TABLE_VERSION) -> None:
-    """설정 테이블에 행(키 → 값 문자열 그대로)을 쓰고 `user_version`을 정한다 — 깨진 JSON도 쓸 수 있다."""
+def write_rows(rows: dict[str, str], user_version: int | None = None) -> None:
+    """설정 테이블에 행(키 → 값 문자열 그대로)을 쓴다 — 깨진 JSON도 쓸 수 있다.
+
+    Args:
+        user_version: DB에 적을 버전. None이면 앱이 이미 올린 버전을 그대로 두고, 새 DB에는
+            `SETTINGS_TABLE_VERSION`을 적는다 — 올린 버전을 낮추면 앱이 있는 테이블을 또 만든다(#228)
+    """
     with _connect() as conn:
+        if user_version is None:
+            found = conn.execute("PRAGMA user_version").fetchone()[0]
+            user_version = max(found, SETTINGS_TABLE_VERSION)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
@@ -33,7 +41,7 @@ def write_rows(rows: dict[str, str], user_version: int = SETTINGS_TABLE_VERSION)
     conn.close()
 
 
-def write_settings(values: dict, user_version: int = SETTINGS_TABLE_VERSION) -> None:
+def write_settings(values: dict, user_version: int | None = None) -> None:
     """설정 테이블에 키마다 JSON 값을 쓴다."""
     write_rows({key: json.dumps(value) for key, value in values.items()}, user_version)
 
