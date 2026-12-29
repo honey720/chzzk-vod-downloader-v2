@@ -9,6 +9,7 @@
 "20개를 받았고 받을 것이 남은" 상태를 만든다 — 붙잡지 않으면 검사가 돌기 전에 전부 받아질 수 있다.
 """
 
+import sys
 import threading
 
 import pytest
@@ -418,6 +419,9 @@ def test_volumes_apart_are_checked_one_by_one(tmp_path, monkeypatch) -> None:
     선언 8,000,000 bit/s, 다른 볼륨, 임시 폴더 쪽 여유는 넉넉하고 저장 폴더 쪽 여유 = 필요 − 1
     -> 실패 1건(DiskSpaceError, needed = 52,800,000 + 256MiB, free = 그 값 − 1)
     """
+    # 끊긴 자리가 있으면 임시 폴더에 받는다 — 파일 하나에 받으면 산출물 폴더만 쓴다 (#190)
+    broken = _playlist_text().replace("#EXTINF", "#EXT-X-DISCONTINUITY\n#EXTINF", 1)
+    monkeypatch.setattr(sys.modules[__name__], "_playlist_text", lambda: broken)
     run = _Run(tmp_path, monkeypatch, free=10**12, bandwidth=BANDWIDTH, hold=False)
     temp_dir, output_dir = run.engine._space_folders()
     free = {temp_dir: 10**12, output_dir: START_NEEDED - 1}

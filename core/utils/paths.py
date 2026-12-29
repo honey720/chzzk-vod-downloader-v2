@@ -611,6 +611,17 @@ def temp_dir_for(output_path: str, base_dir: str | None = None) -> str:
     return _fitted_path(directory, "CVDv2_temp_", stem, deepest=_TEMP_DIR_DEEPEST)
 
 
+def segment_file_path_for(output_path: str) -> str:
+    """세그먼트를 모두 받는 파일 하나의 경로를 산출물 파일명에서 파생한다 (#190).
+
+    산출물과 같은 디렉토리에 두어 완성한 뒤 이름만 바꾼다. 확장자가 달라 받는 동안 mp4로 보이지
+    않는다. 같은 산출물 경로면 늘 같은 이름이다 — 비정상 종료로 남은 파일은 다음에 같은 이름으로
+    받을 때 덮어쓴다.
+    """
+    stem = os.path.splitext(os.path.basename(output_path))[0]
+    return _fitted_path(os.path.dirname(output_path), "", stem, ".cvdpart")
+
+
 def cut_temp_dir_for(output_path: str) -> str:
     """구간 컷의 중간 파일을 둘 임시 폴더 경로를 산출물 파일명에서 파생한다 (#309).
 

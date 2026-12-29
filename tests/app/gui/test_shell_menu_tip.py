@@ -16,7 +16,9 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import app.system.settings as settings
 import app.theme as theme
+import app.views.main_window as mw_mod
 import CVDv2 as main_module
+from app.viewmodels.footer_monitor import TransferReading
 from app.views.main_window import VodDownloader
 from app.widgets import tip_bubble
 from app.widgets.header_controls import ChoiceMenu
@@ -935,23 +937,33 @@ def test_the_save_location_folder_is_muted_and_the_caret_is_a_chevron(
 # ---------------------------------------------------------------------------
 
 
+def _receiving(win: VodDownloader, monkeypatch: pytest.MonkeyPatch) -> None:
+    """받는 중 값(2 MB/s · 연결 4 · 메모리 64 MiB · 여유 12 GiB)을 1초 갱신 신호로 넣는다.
+
+    칸에 직접 넣으면 메인 창이 기억하는 마지막 값은 「받는 중 아님」으로 남는다. 창을 만들 때 시작한 여유 공간
+    측정이 그 뒤에 끝나면 메인 창이 기억한 값으로 칸을 다시 고쳐 연결 · 메모리 칸이 숨는다.
+    """
+    reading = TransferReading(speed=2_000_000.0, connections=4, remaining_bytes=None)
+    monkeypatch.setattr(win.downloadViewModel, "transferReadings", lambda: [reading])
+    monkeypatch.setattr(mw_mod, "resident_bytes", lambda: 64 * 1024 * 1024)
+    monkeypatch.setattr(win.freeSpace, "value", lambda path: 12 * 1024**3)
+    win.monitorTimer.timeout.emit()
+    _pump()
+
+
 @pytest.mark.parametrize(
     ("key", "tip"),
     [("conn", "Connections · 4"), ("mem", "Memory · 64 MB"), ("free", "Free space · 12.0 GB")],
 )
 def test_footer_cells_show_an_icon_and_the_value_with_the_name_in_the_tip(
-    window: VodDownloader, key: str, tip: str
+    window: VodDownloader, monkeypatch: pytest.MonkeyPatch, key: str, tip: str
 ) -> None:
     """연결 · 메모리 · 여유 칸은 왼쪽 16px에 흐린 색 아이콘, 글은 값만, 이름은 툴팁이어야 한다.
 
     받는 중 · 연결 4 · 메모리 64 MiB · 여유 12 GiB -> 글 "4" · "64 MB" · "12.0 GB", 툴팁 「이름 · 값」
     """
-    from app.viewmodels.footer_monitor import MonitorSnapshot
-
-    monitor = window.footerMonitor
-    monitor.setSnapshot(MonitorSnapshot(True, 2_000_000.0, None, 4, 64 * 1024 * 1024, 12 * 1024**3))
-    _pump()
-    label = monitor.labels[key]
+    _receiving(window, monkeypatch)
+    label = window.footerMonitor.labels[key]
     assert label.isVisible(), "전제: 칸이 보인다"
     assert label.text() == tip.split(" · ")[1]
     assert label.toolTip() == tip

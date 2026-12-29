@@ -535,6 +535,53 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     </message>
 </context>
 <context>
+    <name>RunningAppNotice</name>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
+    </message>
+    <message>
+        <source>Another version of the app is running.</source>
+        <translation>다른 버전의 앱이 켜져 있습니다.</translation>
+    </message>
+    <message>
+        <source>Running version: {0}</source>
+        <translation>켜져 있는 버전: {0}</translation>
+    </message>
+    <message>
+        <source>Version you opened: {0}</source>
+        <translation>새로 켠 버전: {0}</translation>
+    </message>
+    <message>
+        <source>The running app is downloading. Quitting it stops the download.</source>
+        <translation>켜져 있는 앱이 받는 중입니다. 끝내면 다운로드가 멈춥니다.</translation>
+    </message>
+    <message>
+        <source>Quit It and Open This Version</source>
+        <translation>끝내고 이 버전으로 켜기</translation>
+    </message>
+    <message>
+        <source>The app is already running but does not respond.</source>
+        <translation>이미 켜져 있는 앱이 응답하지 않습니다.</translation>
+    </message>
+    <message>
+        <source>If it is downloading, quitting it stops the download.</source>
+        <translation>받는 중이었다면 끝낼 때 다운로드가 멈춥니다.</translation>
+    </message>
+    <message>
+        <source>Quit It and Open Again</source>
+        <translation>끝내고 새로 켜기</translation>
+    </message>
+    <message>
+        <source>Could not quit the running app.</source>
+        <translation>켜져 있는 앱을 끝내지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Quit it yourself, then open the app again.</source>
+        <translation>직접 끝낸 뒤 다시 켜 주세요.</translation>
+    </message>
+</context>
+<context>
     <name>SaveLocationButton</name>
     <message>
         <source>(missing)</source>

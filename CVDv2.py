@@ -23,14 +23,18 @@ from PySide6.QtCore import QTranslator, QLocale
 from app.download.engine_process import settle_engine_leftovers
 from app.views.crash_notice import show_crash_notice
 from app.views.main_window import VodDownloader
+from app.views.running_instance import RunningAppChoices, answer_other_starts
 from app.system import settings
 import app.theme as theme
 from app.system.crash_diagnostics import crash_if_requested, mark_clean_exit
 from app.system.crash_files import install_crash_diagnostics
+from app.system.instance_channel import meet_running_app
+from app.system.instance_lock import Holder, InstanceLock, adopt
 from app.system.log_setup import apply_verbose, setup_logging
 from app.system.platform_adapter import enable_responsive_timing
 from app.system.ui_language import resolve_language
 from app.system.user_activity import watch_user_input
+from config.config import get_app_version
 
 logger = logging.getLogger(__name__)
 
@@ -174,11 +178,43 @@ def set_language(app_config, translator) -> list[QTranslator]:
     return installed
 
 
+def start_notice_app(running: Holder | None) -> list[QTranslator]:
+    """이미 켜져 있는 앱을 어떻게 할지 묻는 창을 띄우기 전에 Qt 앱을 만들고 테마 · 언어 · 아이콘을 건다 (#917).
+
+    설정은 켜져 있는 앱이 적어 둔 값을 따른다. 설정 DB는 열지 않는다 — 버전이 다르면 여는 것만으로 켜져 있는
+    앱이 쓰는 DB의 버전이 올라갈 수 있다.
+
+    Returns:
+        list: 설치한 번역기 — 이어서 켜질 때 떼어 낸다
+    """
+    global app
+    app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(resource_path("resources/icon.png")))
+    apply_theme(app, running.theme if running is not None else "system")
+    language = running.language if running is not None else "system"
+    return set_language({"language": language}, QTranslator(app))
+
+
+def end_notice_app(translators: list[QTranslator]) -> None:
+    """묻는 창의 번역기를 떼어 낸다 — 이어서 켜는 앱은 자기 설정의 언어로 다시 설치한다."""
+    for translator in translators:
+        app.removeTranslator(translator)
+
+
 if __name__ == "__main__":
     # standalone 폴더에 쓸 수 없으면 로그를 만들기 전에 안내하고 끝낸다 (#721)
     settings.stop_if_data_dir_unwritable()
     # 공통 로깅 설정 (콘솔 + logs/ 회전 파일)
     setup_logging()
+    # 데이터 폴더마다 하나만 켠다 — 이미 켜져 있으면 그 창을 앞으로 가져오고 끝낸다 (#917). 충돌 기록 정리와
+    # 설정 열기보다 먼저 정한다 — 켜져 있는 앱의 파일을 건드리지 않는다
+    instance = InstanceLock(settings.data_dir())
+    if not instance.claim(get_app_version()):
+        choices = RunningAppChoices(start_notice_app, end_notice_app)
+        if not meet_running_app(instance, get_app_version(), choices):
+            sys.exit(0)
+        choices.finish()
+    adopt(instance)
     # 충돌 순간의 스택 · 처리되지 않은 예외를 로그 폴더에 남긴다 (#427) — 앱 로그 설정 뒤에 건다
     crash_record = install_crash_diagnostics(settings.logs_dir())
     # 앞 실행이 정리하지 못한 엔진의 충돌 기록 파일을 정리한다 (#885)
@@ -188,7 +224,8 @@ if __name__ == "__main__":
     # 백그라운드 일이 도는 동안 화면이 굼떠지지 않게 한다 (#309) — Windows에서만 움직인다
     enable_responsive_timing()
 
-    app = QApplication(sys.argv)
+    # 켜져 있던 앱을 끝낼지 묻는 창을 띄웠으면 그때 만든 것을 이어 쓴다 (#917)
+    app = QApplication.instance() or QApplication(sys.argv)
     # 사용자가 조작하는 동안에는 색인 해석이 조각 사이에서 쉰다 (#309) — 그 "조작 중"을 지켜본다
     watch_user_input(app)
 
@@ -216,6 +253,8 @@ if __name__ == "__main__":
     ex = VodDownloader()
     if crash_record is not None:
         show_crash_notice(ex, crash_record)  # 메인 창이 뜬 뒤에 알린다 (#882)
+    # 또 켠 앱의 요청에 답한다 — 창이 뜬 뒤부터 (#917)
+    answer_other_starts(ex, instance, app_config["language"], app_config["theme"])
     ex.updateCheck.checkAtStart()  # 새 버전 확인 — 워커 스레드가 읽어 시작을 막지 않는다 (#919)
     exit_code = app.exec()
     mark_clean_exit()

@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject
@@ -40,11 +41,12 @@ def made_services(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 def launches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """엔진 프로세스 띄우기를 받은 데이터 폴더를 적는 대역으로 바꾼다 — 프로세스는 띄우지 않는다."""
     launched: list[str] = []
-    monkeypatch.setattr(
-        ChildProcessTransport,
-        "launch",
-        classmethod(lambda cls, data_dir: launched.append(data_dir)),
-    )
+
+    def launch(_cls: type, data_dir: str) -> SimpleNamespace:
+        launched.append(data_dir)
+        return SimpleNamespace(process=SimpleNamespace(pid=0))  # 0 — 어느 프로세스도 아니다
+
+    monkeypatch.setattr(ChildProcessTransport, "launch", classmethod(launch))
     return launched
 
 
