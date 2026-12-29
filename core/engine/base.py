@@ -1221,11 +1221,20 @@ class BaseDownloader(ABC):
             )
         return matched
 
-    def _remux_streamed(self, segment_paths: list[str], input_format: str) -> None:
+    def _remux_streamed(
+        self,
+        segments: Sequence,
+        input_format: str,
+        read: Callable[..., Iterator[bytes]] | None = None,
+        drop: Callable[..., None] | None = None,
+        output_path: str | None = None,
+    ) -> None:
         """세그먼트 파일들을 순서대로 ffmpeg stdin에 흘려 산출물을 만든다 (#92).
 
         input_format은 세그먼트의 형식이다(``core.utils.ffmpeg.input_lock``의 인자, #600) —
-        받는 형식은 다운로더 종류로 정해지므로 하위 다운로더가 넘긴다.
+        받는 형식은 다운로더 종류로 정해지므로 하위 다운로더가 넘긴다. segments는 세그먼트 파일의
+        경로들이다. 파일이 아니면 읽는 함수(read)와 넘긴 뒤 부를 함수(drop)를 함께 준다 (#190).
+        output_path를 주면 산출물 대신 그 파일에 쓴다. 정리와 이름 바꾸기는 부른 쪽이 한다.
 
         중간 병합 파일을 만들지 않는 단일 패스다 — fMP4·TS는 바이트 연결이
         곧 유효한 스트림이라 파이프 공급이 병합 의미를 정확히 보존한다.
@@ -1245,13 +1254,14 @@ class BaseDownloader(ABC):
         스레드는 전송 종료 시점에 정지되므로, 파이프 공급 진행(병합된
         세그먼트 수)이 곧 진행 신호다.
         """
-        total_segments = len(segment_paths)
+        total_segments = len(segments)
+        read, drop = read or read_in_chunks, drop or _remove_fed_segment
         last_percent = -1
 
         def feed() -> Iterator[bytes]:
             nonlocal last_percent
-            for path in segment_paths:
-                for chunk in read_in_chunks(path):
+            for segment in segments:
+                for chunk in read(segment):
                     # 다운로드 중지 상태라면 중단 — 공급을 끊고 산출물을 지운다
                     if self.state == DownloadState.WAITING:
                         raise _PostprocessAborted
@@ -1265,7 +1275,7 @@ class BaseDownloader(ABC):
                     yield chunk
                 # 여기 왔으면 이 세그먼트의 마지막 조각까지 ffmpeg에 넘어갔다(공급받는 쪽이
                 # 그것을 쓰고 나서야 다음 조각을 청한다) — 더 읽을 일이 없으니 지운다
-                _remove_fed_segment(path)
+                drop(segment)
                 self.s.merged_segments += 1
                 # 어댑터가 표시하는 정수 %(분모 = 병합 대상 수 = 이 목록 길이)가
                 # 바뀔 때만 통지한다 — 세그먼트 수천 개짜리 VOD에서도 통지가
@@ -1284,11 +1294,11 @@ class BaseDownloader(ABC):
                     )
 
         # 이제부터 output_path는 이번 실행이 쓰는 자리다 — 중단 · 실패하면 정리가 지운다 (#412)
-        self._remux_started = True
+        self._remux_started = output_path is None
         try:
             remux_stream(
                 feed(),
-                self.s.output_path,
+                output_path or self.s.output_path,
                 input_format=input_format,
                 # 세그먼트를 다 넘긴 뒤 ffmpeg가 끝나기를 기다리는 동안에도 중단 · 일시정지를 따른다
                 timeout=_REMUX_END_TIMEOUT,

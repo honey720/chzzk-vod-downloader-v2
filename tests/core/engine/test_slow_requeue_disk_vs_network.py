@@ -33,6 +33,7 @@ import pytest
 import core.engine.base as base_module
 import core.sources.file_downloader as fd_module
 import core.sources.m3u8_downloader as m3u8_module
+import core.sources.segment_target as segment_target
 from core.sources.file_downloader import FileDownloader
 from core.sources.m3u8_downloader import M3U8Downloader
 from core.models.download_data import DownloadData
@@ -80,6 +81,9 @@ class _SlowWriteFile:
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
         self._real_file.close()
         return False
+
+    def close(self) -> None:
+        self._real_file.close()
 
     def seek(self, *args, **kwargs) -> int:
         return self._real_file.seek(*args, **kwargs)
@@ -261,7 +265,8 @@ def test_disk_write_delay_still_triggers_requeue_for_segment(tmp_path, monkeypat
     engine.width = 4
 
     monkeypatch.setattr(m3u8_module, "get_thread_session", lambda: _InstantSession(body))
-    monkeypatch.setattr(m3u8_module, "open", _make_slow_open(SLOW_WRITE_DELAY_S), raising=False)
+    slow_open = _make_slow_open(SLOW_WRITE_DELAY_S)
+    monkeypatch.setattr(segment_target, "open", slow_open, raising=False)
 
     engine._download_segment(index=0, segment="seg_0.m4v", part_num=0, total_ranges=len(body))
 
