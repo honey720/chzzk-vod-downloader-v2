@@ -619,7 +619,7 @@ def test_host_hands_the_whole_record_to_the_content(host) -> None:
     service, _lines, commands = host
     data = DownloadData(
         base_url="",
-        vod_url="https://chzzk.naver.com/video/1",
+        vod_url="https://example.invalid/video/1",
         output_path="unused.mp4",
         resolution=144,
         content_type="m3u8",
