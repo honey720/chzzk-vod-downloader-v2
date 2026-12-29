@@ -83,6 +83,7 @@ from core.engine.thread_control import (
 )
 from core.models.content import Content
 from core.models.download_state import DownloadState
+from core.models.engine_wire import ResumeRecord
 from core.models.events import (
     FailedCallback,
     FinishedCallback,
@@ -725,6 +726,7 @@ class BaseDownloader(ABC):
         self._on_finished: FinishedCallback = on_finished or (lambda: None)
         self._on_failed: FailedCallback = on_failed or (lambda exc: None)
         self._on_merge_start: Callable[[], None] = on_merge_start or (lambda: None)
+        self._on_resume_point: Callable[[ResumeRecord], None] = lambda record: None
         # requires_key_resolution인 다운로더에 서비스가 주입한다 (#57)
         self._key_resolver = None
         # 만든 moov 색인을 넘겨받는 함수 — 서비스가 주입한다 (#818). None이면 알리지 않는다
@@ -763,6 +765,26 @@ class BaseDownloader(ABC):
         강한 참조를 남기지 않아야 한다 — 남기면 다운로드가 끝나도 색인이 풀리지 않는다.
         """
         self._index_watcher = watcher
+
+    def set_on_resume_point(self, callback: Callable[[ResumeRecord], None]) -> None:
+        """이어받기 기록을 받을 콜백을 등록한다 (#190). 기록을 만들지 않는 다운로더는 부르지 않는다."""
+        self._on_resume_point = callback
+
+    def report_resume_point(self) -> None:
+        """지금까지 받은 것의 이어받기 기록을 알린다 (기본: 없음) — 일시정지한 쪽도 부른다 (#190)."""
+
+    def suspend(self) -> bool:
+        """받은 것을 남기고 멈춘다 (기본: 지원하지 않음) (#190).
+
+        Returns:
+            멈추기 시작했는지. 거짓이면 아무것도 바뀌지 않았다
+        """
+        return False
+
+    @property
+    def suspended(self) -> bool:
+        """suspend를 받아들였는지 (#190)."""
+        return False
 
     # ============ 시계 · 저속 판정 도우미 (#347) ============
 

@@ -28,6 +28,7 @@ HlsAesDownloader를 구간과 함께 실제로 돌려 구간 파일이 나오는
 - 전체 다운로드(구간 없음)의 경로는 그대로다
 """
 
+import dataclasses
 import errno
 import logging
 import os
@@ -36,6 +37,7 @@ import subprocess
 import threading
 import types
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 import requests
@@ -77,6 +79,7 @@ from tests.ffmpeg.sections.section_retry import (
     contents,
     hand_over,
     hand_over_record,
+    shift_first_boundary,
     snapshot,
 )
 from tests.support.undeletable import Undeletable
@@ -1125,9 +1128,8 @@ def test_record_of_another_playlist_in_another_folder_has_that_folder_removed(
     head = failed.data.section_resume.ts_head
     elsewhere = str(tmp_path / "elsewhere")
     shutil.copytree(head.segment_dir, elsewhere)
-    other = PlaylistFingerprint(
-        segments=len(head.playlist.segments) + 1, duration=head.playlist.duration
-    )
+    kept = PlaylistFingerprint.of(head.playlist.durations)
+    other = dataclasses.replace(kept, segments=kept.segments + 1)
     cuts.restart()
 
     again = hand_over_record(
@@ -1149,8 +1151,8 @@ def test_record_of_another_playlist_is_not_used(vod, host, tmp_path, monkeypatch
     cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
     cuts.fail_on = (SECOND_SECTION_CALL,)
     failed = _Run(host, folder, THREE).start()
-    playlist = failed.data.section_resume.ts_head.playlist
-    other = PlaylistFingerprint(segments=len(playlist.segments) + 1, duration=playlist.duration)
+    kept = PlaylistFingerprint.of(failed.data.section_resume.ts_head.playlist.durations)
+    other = dataclasses.replace(kept, segments=kept.segments + 1)
     cuts.restart()
 
     again = hand_over_record(failed, _Run(host, folder, THREE), playlist_fingerprint=other).start()
@@ -1158,6 +1160,32 @@ def test_record_of_another_playlist_is_not_used(vod, host, tmp_path, monkeypatch
     assert (again.finished, again.failures) == (1, [])
     assert sorted(cuts.outputs) == THREE_FILES
     assert again.data.sections_resumed == 0
+
+
+def test_record_of_a_playlist_with_another_boundary_is_not_used(
+    vod: _Vod, host: RangeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """세그먼트 수와 길이의 합이 같고 경계만 다른 플레이리스트면 받아 둔 것을 쓰지 않아야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 첫 경계를 0.25초 옮긴 플레이리스트로 이어받음 (#190)
+    -> 컷 호출 3회(구간 셋 모두), 완료 1회, 구간 상태의 이어받음 == 0, 쓰는 세그먼트를 모두 요청
+    """
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, aes_module, "cut_ts_section", source_arg=WORK_ARG)
+    cuts.fail_on = (SECOND_SECTION_CALL,)
+    failed = _Run(host, folder, THREE).start()
+    cuts.restart()
+    host.forget()
+    changed = shift_first_boundary(host.files["vod/media.m3u8"])
+    monkeypatch.setitem(host.files, "vod/media.m3u8", changed)
+
+    again = hand_over_record(failed, _Run(host, folder, THREE)).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert sorted(cuts.outputs) == THREE_FILES
+    assert again.data.sections_resumed == 0
+    assert set(_names(again.wanted())) <= set(_segment_requests(host))
 
 
 def test_retry_cuts_only_the_failed_section_from_the_kept_segments_without_requests(

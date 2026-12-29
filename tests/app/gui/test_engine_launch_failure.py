@@ -41,6 +41,8 @@ def _no_widget_network(monkeypatch: pytest.MonkeyPatch) -> None:
 class _Handle:
     """서비스 핸들 대역 — 상태 명령은 받기만 한다."""
 
+    suspended = False  # 받은 것을 남기고 멈추지 않는다 (#190)
+
     def __init__(self) -> None:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object()

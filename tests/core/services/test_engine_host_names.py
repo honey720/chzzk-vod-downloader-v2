@@ -36,6 +36,8 @@ SELECTION = TimeRange(1.0, 2.0)  # 구간 하나 — 값은 쓰지 않는다
 class _Handle:
     """서비스 핸들 대역 — 엔진을 만들었는지만 테스트가 정한다."""
 
+    suspended = False  # 받은 것을 남기고 멈추지 않는다 (#190)
+
     def __init__(self, engine_started: bool) -> None:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object() if engine_started else None

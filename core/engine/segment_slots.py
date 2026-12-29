@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import BinaryIO, NamedTuple, Self
 
 from core.engine.integrity import TruncatedSegmentError
+from core.utils.stop import check_stop
 
 _FTYP = struct.pack(">I4s4sI", 32, b"ftyp", b"isom", 0x200) + b"isomiso2avc1mp41"
 
@@ -187,6 +188,7 @@ class SegmentFile:
         Raises:
             SegmentFileError: 이 모듈이 만든 파일이 아니거나 초기화 세그먼트가 손상된 경우.
                 처음부터 다시 받아야 한다
+            StopRequested: 읽는 동안 이 스레드에 걸어 둔 값이 그만두라고 답한 경우
             OSError: 파일을 읽지 못한 경우
         """
         with open(path, "rb") as f:
@@ -226,8 +228,22 @@ class SegmentFile:
 
     def received(self) -> frozenset[int]:
         """온전히 받은 세그먼트의 번호."""
+        return frozenset(self.received_sizes())
+
+    def received_sizes(self) -> dict[int, int]:
+        """온전히 받은 세그먼트의 번호 → 본문의 길이(바이트)."""
         with self._changed:
-            return frozenset(index for index, slot in enumerate(self._slots) if slot.done)
+            return {index: slot.size for index, slot in enumerate(self._slots) if slot.done}
+
+    @property
+    def placed(self) -> int:
+        """자리가 정해진 세그먼트의 수 — 0번부터 이 수 앞까지 빈 번호 없이 정해져 있다."""
+        with self._changed:
+            return len(self._slots)
+
+    def has_inits(self, inits: Sequence[bytes]) -> bool:
+        """받은 초기화 세그먼트들이 이 파일에 적힌 것과 같은지. 지운 시각은 비교하지 않는다."""
+        return self.inits == tuple(_without_times(init) for init in inits)
 
     def place(self, index: int, length: int, timeout: float) -> "SlotWriter | None":
         """세그먼트의 자리를 정하고 쓸 준비를 한다. 응답이 본문의 길이를 알린 뒤에 부른다.
@@ -620,6 +636,7 @@ def _body_crc(f: BinaryIO, slot: _Slot) -> int | None:
     f.seek(slot.offset)
     crc, left = 0, slot.size
     while left:
+        check_stop()  # 큰 파일은 다 읽는 데 오래 걸린다
         chunk = f.read(min(_SCAN_BYTES, left))
         if not chunk:
             return None

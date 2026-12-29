@@ -43,6 +43,7 @@
 """
 
 import ctypes
+import dataclasses
 import errno
 import logging
 import os
@@ -103,6 +104,7 @@ from tests.ffmpeg.sections.section_retry import (
     contents,
     hand_over,
     hand_over_record,
+    shift_first_boundary,
     snapshot,
 )
 from tests.support.undeletable import Undeletable
@@ -1424,9 +1426,8 @@ def test_record_of_another_playlist_in_another_folder_has_that_folder_removed(
     head = failed.data.section_resume.fmp4_head
     elsewhere = str(tmp_path / "elsewhere")
     shutil.copytree(head.segment_dir, elsewhere)
-    other = PlaylistFingerprint(
-        segments=len(head.playlist.segments) + 1, duration=head.playlist.duration
-    )
+    kept = PlaylistFingerprint.of(head.playlist.durations)
+    other = dataclasses.replace(kept, segments=kept.segments + 1)
     cuts.restart()
 
     again = hand_over_record(
@@ -1449,10 +1450,8 @@ def test_record_of_another_playlist_is_not_used(host, sources, tmp_path, monkeyp
     cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
     cuts.fail_on = (1,)
     failed = _Run(host, folder, selections).start()
-    fingerprint = failed.data.section_resume.fmp4_head.playlist
-    other = PlaylistFingerprint(
-        segments=len(fingerprint.segments) + 1, duration=fingerprint.duration
-    )
+    kept = PlaylistFingerprint.of(failed.data.section_resume.fmp4_head.playlist.durations)
+    other = dataclasses.replace(kept, segments=kept.segments + 1)
     cuts.restart()
 
     again = hand_over_record(
@@ -1462,6 +1461,35 @@ def test_record_of_another_playlist_is_not_used(host, sources, tmp_path, monkeyp
     assert (again.finished, again.failures) == (1, [])
     assert sorted(cuts.outputs) == THREE_FILES
     assert again.data.sections_resumed == 0
+
+
+def test_record_of_a_playlist_with_another_boundary_is_not_used(
+    host: RangeHost, sources: dict[str, _Source], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """세그먼트 수와 길이의 합이 같고 경계만 다른 플레이리스트면 받아 둔 것을 쓰지 않아야 한다.
+
+    구간 셋, 둘째 컷만 실패 → 첫 경계를 0.25초 옮긴 플레이리스트로 이어받음 (#190)
+    -> 컷 호출 3회(구간 셋 모두), 완료 1회, 구간 상태의 이어받음 == 0, 쓰는 세그먼트를 모두 요청
+    """
+    selections = _three(sources["plain"])
+    folder = tmp_path / "a"
+    folder.mkdir()
+    cuts = CutCalls(monkeypatch, m3u8_module, "cut_fmp4_section", source_arg=0)
+    cuts.fail_on = (1,)
+    failed = _Run(host, folder, selections).start()
+    cuts.restart()
+    host.forget()
+    changed = shift_first_boundary(host.files["plain/media.m3u8"])
+    monkeypatch.setitem(host.files, "plain/media.m3u8", changed)
+
+    again = hand_over_record(failed, _Run(host, folder, selections)).start()
+
+    assert (again.finished, again.failures) == (1, [])
+    assert sorted(cuts.outputs) == THREE_FILES
+    assert again.data.sections_resumed == 0
+    # 구간 셋이 세그먼트 0 ~ 4를 쓴다
+    wanted = {f"plain/{name}" for name in sources["plain"].playlist.segments[:5]}
+    assert wanted <= set(_requests_for(host, ".m4s", ranged=False))
 
 
 @pytest.mark.parametrize("undeletable", [False, True], ids=["지울 수 있음", "지울 수 없음"])
