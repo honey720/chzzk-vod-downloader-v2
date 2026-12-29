@@ -112,12 +112,12 @@ def test_resume_point_cost(tmp_path: Path, record_property, segments: int) -> No
         download_path=str(tmp_path),
     )
     durations = (4.0,) * segments
-    held = 0.0  # 받은 번호를 읽는 시간 — 이동안 다른 작업자가 자리를 정하지 못한다
+    reading = 0.0  # received() 호출 전체의 시간 — 잠금을 놓은 뒤 frozenset을 만드는 시간도 든다
     started = time.perf_counter()
     for _ in range(ROUNDS):
         at = time.perf_counter()
         received = file.received()
-        held += time.perf_counter() - at
+        reading += time.perf_counter() - at
         record = whole_record(content, durations, received, str(tmp_path / "temp"))
         line = encode(ResumePointNotice(job="job", attempt=1, seq=1, record=record))
     total = time.perf_counter() - started
@@ -128,7 +128,7 @@ def test_resume_point_cost(tmp_path: Path, record_property, segments: int) -> No
             {
                 "name": f"resume_point_{segments}",
                 "each_ms": round(total / ROUNDS * 1000, 3),
-                "lock_ms": round(held / ROUNDS * 1000, 3),
+                "received_ms": round(reading / ROUNDS * 1000, 3),
                 "line_bytes": len(line),
             }
         ),
