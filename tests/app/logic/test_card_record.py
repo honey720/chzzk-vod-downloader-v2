@@ -163,6 +163,7 @@ def test_finished_card_keeps_its_file_and_size() -> None:
         {"url": "not a url"},
         {"video_no": "999"},
         {"title": None},
+        {"failure_key": b"\x80"},
         {"added_date": "어제"},
         {"resolution": "높음"},
         {"sections": "{"},

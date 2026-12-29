@@ -115,6 +115,7 @@ def item_of(row: CardRow) -> ContentItem:
     paths = (row.download_path, row.output_path)
     images = (row.channel_image_url, row.thumbnail_url)
     others = (row.name_template, row.added_at, row.resolution_tag, row.size_text, row.download_time)
+    others += (row.added_date, row.failure_key or "")
     if not all(isinstance(text, str) for text in (*texts, *paths, *images, *others)):
         raise TypeError("a text column is not text")
     if not (math.isfinite(row.position) and math.isfinite(row.duration)):
