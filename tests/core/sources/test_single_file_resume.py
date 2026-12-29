@@ -286,6 +286,36 @@ def test_finishing_waits_until_suspend_has_stopped_the_run(tmp_path: Path, monke
     assert run.left() == ["out.cvdpart"]
 
 
+def test_stop_that_beats_a_suspend_removes_the_file(tmp_path: Path, monkeypatch) -> None:
+    """suspend가 상태를 확인한 뒤 정지가 먼저 되면 suspend는 거짓이고 받던 파일이 없어야 한다."""
+    run = Resumable(tmp_path, monkeypatch)
+    stop, begin = run.data.model.stop, run.engine._begin_publish
+    stopped = threading.Event()
+    answers: list[bool] = []
+
+    def late_stop() -> bool:
+        stop()  # 다른 스레드의 정지가 먼저 상태를 바꿨다
+        stopped.set()
+        time.sleep(0.3)  # suspend의 답이 정해지기 전에 정리가 시작될 틈을 넓힌다
+        return stop()
+
+    def begin_publish() -> None:
+        monkeypatch.setattr(run.data.model, "stop", late_stop)
+        suspending = threading.Thread(target=lambda: answers.append(run.engine.suspend()))
+        suspending.start()
+        assert stopped.wait(JOIN_SECONDS)
+        threads.append(suspending)
+        begin()
+
+    threads: list[threading.Thread] = []
+    monkeypatch.setattr(run.engine, "_begin_publish", begin_publish)
+    run.run()
+    threads[0].join(JOIN_SECONDS)
+
+    assert answers == [False]
+    assert run.left() == []
+
+
 def test_suspend_while_remuxing_leaves_the_long_segment_to_the_next_run(
     tmp_path: Path, monkeypatch
 ) -> None:

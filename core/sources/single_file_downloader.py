@@ -315,13 +315,14 @@ class SingleFileDownloader(BaseDownloader):
 
     @property
     def suspended(self) -> bool:
-        """suspend를 받아들였는지."""
-        return self._suspending
+        """suspend를 받아들였는지. 받아들일지 정하는 중이면 정해질 때까지 기다린다."""
+        with self._suspend_lock:
+            return self._suspending
 
     @property
     def _keeps_file(self) -> bool:
         """멈춘 뒤 받던 파일을 남기는지 — suspend를 받아들였고 실패하지 않았다."""
-        return self._suspending and not self._failure_notified
+        return self.suspended and not self._failure_notified
 
     def _space_folders(self) -> tuple[str, str]:
         """파일 하나에 받으면 세그먼트도 산출물 폴더에 놓인다."""
