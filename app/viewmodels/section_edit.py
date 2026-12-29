@@ -26,7 +26,7 @@ from PySide6.QtCore import QCoreApplication, QObject, Qt, QThreadPool, QTimer, S
 import app.section_input.basis as section_basis
 from app.system.platform_adapter import background_work
 from app.system.process_memory import log_process_memory
-from app.system.thread_handoff import start_job
+from app.system.thread_handoff import emit_from_worker, start_job
 from app.section_input.basis import SectionBasis
 from app.system.user_activity import user_interacting
 from app.viewmodels.content_item import (
@@ -168,7 +168,7 @@ class _IndexReleaseReporter(QObject):
         """마지막 참조가 사라졌다 — 그 참조를 놓은 스레드에서 불린다. 알림만 넘긴다."""
         with self._lock:
             self._watching.discard(key)
-        self._released.emit()
+        emit_from_worker(self._released.emit)
 
     def _onReleased(self) -> None:
         QTimer.singleShot(INDEX_RELEASE_LOG_DELAY_MS, _log_index_released)
@@ -434,9 +434,9 @@ class SectionBasisJob(QObject):
         except Exception:
             # 원시 예외 문자열에는 주소가 섞여 있어 화면에 올리지 않는다 — 상세는 로그로만
             logger.exception("구간 기준값 조회 실패: %s", self._item.vod_url)
-            self.failed.emit()
+            emit_from_worker(self.failed.emit)
             return
-        self.finished.emit(basis)
+        emit_from_worker(self.finished.emit, basis)
 
 
 class SectionEditViewModel(QObject):
@@ -1220,7 +1220,7 @@ class SectionSizeJob(QObject):
             logger.exception("받을 구간의 크기를 세지 못했다")
             size = None
         self._moov = None  # 결과를 넘긴 뒤에는 이 객체가 moov를 붙들지 않는다
-        self.done.emit(self._token, counted, size)
+        emit_from_worker(self.done.emit, self._token, counted, size)
 
 
 class SectionSizer(QObject):
@@ -1359,7 +1359,7 @@ class SectionRefitJob(QObject):
         except Exception:
             logger.exception("해상도 변경 뒤 구간 기준값 조회 실패: %s", self._snapshot.vod_url)
             basis = None
-        self.done.emit(self._token, basis)
+        emit_from_worker(self.done.emit, self._token, basis)
 
 
 class SectionRefitter(QObject):

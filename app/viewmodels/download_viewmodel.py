@@ -46,6 +46,7 @@ from app.system import settings
 from app.system.instance_lock import note_engine
 from app.system.platform_adapter import begin_background_work, end_background_work
 from app.system.process_memory import log_process_memory
+from app.system.thread_handoff import emit_from_worker
 from app.system.user_activity import user_interacting
 from app.viewmodels.clock_text import clock_text
 from app.viewmodels.content_item import ContentItem
@@ -210,7 +211,9 @@ class DownloadViewModel(QObject):
         self._engineResponsive.connect(self._onEngineResponsive)
         if isinstance(self._service, EngineClient):
             self._service.watch(
-                self._engineDied.emit, self._engineResponsive.emit, self.engineCrashed.emit
+                partial(emit_from_worker, self._engineDied.emit),
+                partial(emit_from_worker, self._engineResponsive.emit),
+                partial(emit_from_worker, self.engineCrashed.emit),
             )
         # 구 main_window.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
@@ -368,10 +371,10 @@ class DownloadViewModel(QObject):
             data=data,
             **logging_arg,
             on_progress=self._make_progress_relay(data, item, attempt),
-            on_finished_counters=partial(self._engineFinished.emit, attempt),
+            on_finished_counters=partial(emit_from_worker, self._engineFinished.emit, attempt),
             on_failed_key=partial(self._relay_failed, attempt),
             on_failed_record=partial(self._relay_failed_record, attempt),
-            on_merge_start=partial(self._engineMerge.emit, attempt),
+            on_merge_start=partial(emit_from_worker, self._engineMerge.emit, attempt),
             **self._acceptedRelay(attempt),
         )
         self.task.attach(self.handle)  # 엔진 대리면 버튼의 전이를 명령으로 보낸다 (#812)
@@ -384,7 +387,7 @@ class DownloadViewModel(QObject):
         """
         if not isinstance(self._service, EngineClient):
             return {}
-        return {"on_accepted": partial(self._engineAccepted.emit, attempt)}
+        return {"on_accepted": partial(emit_from_worker, self._engineAccepted.emit, attempt)}
 
     def prepareRetry(self, item: ContentItem) -> None:
         """실패 카드의 재시도를 누른 순간에 한 번, 끝낸 구간의 파일이 그대로 있는지 확인한다 (#309).
@@ -593,7 +596,8 @@ class DownloadViewModel(QObject):
             else:
                 args = _file_progress_args(event)
             remaining, _size, speed, progress = args
-            self._engineProgress.emit(
+            emit_from_worker(
+                self._engineProgress.emit,
                 attempt,
                 remaining,
                 shown.update(event.downloaded_size),
@@ -618,7 +622,7 @@ class DownloadViewModel(QObject):
             if threading.get_ident() == self._home_thread:
                 item.setDownloadState(state)
             else:
-                self._engineState.emit(attempt, item, state)
+                emit_from_worker(self._engineState.emit, attempt, item, state)
 
         return relay
 
@@ -629,7 +633,7 @@ class DownloadViewModel(QObject):
 
         카드의 병합 표시는 메인 스레드 슬롯(_onEngineFailed)이 끈다 (#484).
         """
-        self._engineFailed.emit(attempt, key, counters, None)
+        emit_from_worker(self._engineFailed.emit, attempt, key, counters, None)
 
     def _relay_failed_record(
         self,
@@ -642,7 +646,7 @@ class DownloadViewModel(QObject):
 
         기록은 JSON으로 보낼 수 있는 꼴이다 — 엔진이 해석한 객체가 따라오지 않는다.
         """
-        self._engineFailed.emit(attempt, key, counters, record)
+        emit_from_worker(self._engineFailed.emit, attempt, key, counters, record)
 
     # ============ 메인 스레드 후처리 슬롯 ============
 

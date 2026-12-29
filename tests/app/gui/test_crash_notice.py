@@ -662,6 +662,10 @@ _START = textwrap.dedent(
         return real_exec()
 
     QApplication.exec = exec_and_look
+    if "TEST_CRASH_WHILE_EXITING" in os.environ:
+        import atexit
+        import faulthandler
+        atexit.register(faulthandler._sigsegv)  # sys.exit 뒤 — 정상 종료를 적은 다음이다
     script = os.path.join(root, "CVDv2.py")
     sys.argv = [script]
     runpy.run_path(script, run_name="__main__")
@@ -682,7 +686,9 @@ def run_app(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
     data.mkdir()
     places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
 
-    def run(crash: bool = False, handled: bool = False) -> subprocess.CompletedProcess[str]:
+    def run(
+        crash: bool = False, handled: bool = False, exiting: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, **dict.fromkeys(places, str(data)), "PYTHONIOENCODING": "utf-8"}
         # Qt가 이 프로세스를 포그라운드 앱으로 바꾸지 않는다 — 창은 그대로 뜬다. macOS의 Qt만 읽는다
         env["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"
@@ -691,6 +697,8 @@ def run_app(tmp_path: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
             env["CVDV2_DEBUG_CRASH"] = "1"
         if handled:
             env["TEST_HANDLED_RECORD"] = "1"
+        if exiting:
+            env["TEST_CRASH_WHILE_EXITING"] = "1"
         return subprocess.run(
             [sys.executable, str(script), str(ROOT), str(data)],
             capture_output=True,
@@ -741,3 +749,18 @@ def test_app_start_shows_no_notice_after_a_clean_exit_with_a_record(
     [record] = tmp_path.rglob("app_*.log")
     assert record.read_text(encoding="ascii").startswith("handled exception")
     assert list(tmp_path.rglob("app-crash_*")) == []
+
+
+def test_app_start_shows_the_notice_after_a_crash_while_exiting(
+    run_app: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    """이벤트 루프가 끝나 정상 종료를 적은 뒤에 충돌했으면 다음 시작에서 알림이 떠야 한다 (#928).
+
+    진입점 두 번: 파이썬이 끝나는 중에 충돌 → 정상 -> 첫째 종료 코드 0 아님, 둘째 알림 1
+    """
+    first = run_app(exiting=True)
+    second = run_app()
+
+    assert first.returncode != 0, "전제: 충돌로 끝났다"
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.split() == ["main", "1", "notice", "0", "all", "1"]

@@ -19,6 +19,7 @@ from app.system.instance_lock import LOCK_NAME, Holder, InstanceLock
 from app.system.process_identity import ProcessMark, end_process, is_running, mark_of
 from app.views.main_window import VodDownloader
 from app.views.running_instance import MainWindowDoor
+from core.utils.logging_setup import redact_home
 
 ROOT = Path(__file__).resolve().parents[3]
 LAUNCHER = ROOT / "tests" / "support" / "instance_app.py"
@@ -30,6 +31,7 @@ class App:
     """별도 프로세스로 켠 앱 하나 — 출력 줄을 스레드가 모은다."""
 
     def __init__(self, home: Path, number: int, **env: str) -> None:
+        self.home = home
         self.command_file = home / f"command-{number}"
         values = {**os.environ, **dict.fromkeys(HOMES, str(home)), "PYTHONIOENCODING": "utf-8"}
         # 띄운 앱이 pytest의 활성을 가져가지 않게 한다 — macOS의 Qt만 읽는다
@@ -78,6 +80,23 @@ class App:
         while not self._lines.empty():
             self.output.append(self._lines.get())
         return code
+
+    def ends_cleanly(self) -> None:
+        """프로세스가 스스로 끝나기를 기다리고 종료 코드가 0인지 본다 — 아니면 출력과 충돌 기록을 보인다 (#928)."""
+        code = self.finish()
+        if code != 0:
+            pytest.fail(f"종료 코드 {code}\n{self.evidence()}", pytrace=False)
+
+    def evidence(self) -> str:
+        """앱의 출력과 임시 홈에 남은 충돌 기록 — 임시 홈 · 저장소 · 사용자 홈의 경로를 가린다."""
+        parts = ["-- 출력", *self.output]
+        records = [p for kind in ("app_*.tmp", "app-crash_*.log") for p in self.home.rglob(kind)]
+        for path in sorted(records):
+            parts += [f"-- {path.name}", path.read_text(encoding="utf-8", errors="replace")]
+        text = "\n".join(parts)
+        for folder, shown in ((self.home, "<home>"), (ROOT, "<repo>")):
+            text = redact_home(text, str(folder)).replace("~", shown)
+        return redact_home(text)
 
     def said(self, start: str) -> list[str]:
         """꺼낸 줄 가운데 ``start``로 시작하는 것."""
@@ -129,7 +148,7 @@ def test_second_start_brings_the_first_window_forward_and_ends(start, tmp_path: 
 
     second = start()
 
-    assert second.finish() == 0, second.output
+    second.ends_cleanly()
     first.line("front")
     assert second.said("ready") == second.said("notice") == []
     assert _holder(tmp_path / "home").process == before
@@ -145,7 +164,7 @@ def test_second_start_restores_a_minimized_window(start) -> None:
     first.line("ready")
     first.tell("minimize")
 
-    assert start().finish() == 0
+    start().ends_cleanly()
 
     assert first.line("front") == "front True False"
 
@@ -225,7 +244,7 @@ def test_silent_app_is_left_alone_when_the_user_closes_the_notice(start, tmp_pat
 
     second = start(TEST_ANSWER_SECONDS="1", TEST_CHOICE="close")
 
-    assert second.finish() == 0, second.output
+    second.ends_cleanly()
     [notice] = second.said("notice")
     assert "does not respond" in notice or "응답하지 않습니다" in notice
     assert second.said("ready") == []
@@ -270,7 +289,7 @@ def test_other_version_asks_and_leaves_the_running_app_when_closed(start, tmp_pa
 
     second = start(TEST_VERSION="2.14.0", TEST_CHOICE="close")
 
-    assert second.finish() == 0, second.output
+    second.ends_cleanly()
     [notice] = second.said("notice")
     assert "2.13.0" in notice and "2.14.0" in notice
     assert second.said("ready") == first.said("front") == []
@@ -287,7 +306,7 @@ def test_other_version_replaces_the_running_app_after_it_quits(start, tmp_path: 
 
     second = start(TEST_VERSION="2.14.0", TEST_CHOICE="end")
 
-    assert first.finish() == 0, first.output
+    first.ends_cleanly()
     second.line("ready")
     second.tell("minimize")  # 묻는 창이 닫힌 일로 앱이 끝나지 않고 이벤트 루프가 돈다
     assert len(second.said("notice")) == 1
@@ -307,7 +326,27 @@ def test_start_right_after_closing_waits_for_the_first_to_end(start) -> None:
 
     second.line("ready")
     assert second.said("notice") == []
-    assert first.finish() == 0
+    first.ends_cleanly()
+
+
+def test_failure_message_shows_the_crash_record_without_personal_paths(
+    start, tmp_path: Path
+) -> None:
+    """앱이 충돌로 끝나면 실패 메시지에 출력과 충돌 기록이 나오고 개인 폴더 경로는 없어야 한다 (#928).
+
+    CVDV2_DEBUG_CRASH=1로 켠 앱 -> 메시지에 종료 코드 · 충돌한 함수 crash_if_requested,
+    임시 홈 · 저장소 · 사용자 홈의 경로 없음
+    """
+    app = start(CVDV2_DEBUG_CRASH="1")
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        app.ends_cleanly()
+
+    message = str(failure.value)
+    assert "종료 코드" in message
+    assert "crash_if_requested" in message
+    for folder in (tmp_path, ROOT, Path.home()):
+        assert str(folder) not in message
 
 
 def test_app_starts_when_the_folder_cannot_be_locked(
