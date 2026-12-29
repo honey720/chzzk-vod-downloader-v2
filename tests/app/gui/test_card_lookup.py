@@ -26,6 +26,8 @@ from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.card_db import saved_cards, sections_json, seed_cards
 
+pytestmark = pytest.mark.usefixtures("restores_cards")
+
 
 class Site:
     """조회 대역 — 영상 번호마다 해상도 목록이나 예외를 정하고, 조회한 번호를 적는다."""

@@ -15,6 +15,8 @@ from app.system.card_store import CardRow
 from tests.support import settings_db
 from tests.support.card_db import saved_cards, saved_history, seed_card
 
+pytestmark = pytest.mark.usefixtures("restores_cards")
+
 
 def _row(number: int, **changes: object) -> CardRow:
     row = CardRow(

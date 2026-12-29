@@ -52,6 +52,7 @@ start_worker_display(os.environ, sys.platform)
 
 import app.system.settings as settings_module  # noqa: E402 — sys.path 삽입 후에 와야 한다
 import app.system.motion_preference as motion_preference  # noqa: E402
+import app.system.card_store as card_store  # noqa: E402
 import app.system.ui_language as ui_language  # noqa: E402
 import app.viewmodels.card_display as card_display  # noqa: E402
 import core.sources.hls_aes_downloader as hls_aes_module  # noqa: E402
@@ -297,6 +298,22 @@ def _isolate_real_config(tmp_path, monkeypatch) -> None:
     isolated_dir = tmp_path / "_isolated_config"
     monkeypatch.setattr(settings_module, "DATA_DIR", str(isolated_dir))
     monkeypatch.setattr(settings_module, "_memory", None)
+
+
+@pytest.fixture
+def restores_cards() -> None:
+    """이 픽스처를 쓰는 테스트의 메인 창은 저장된 카드를 되살린다 (#228)."""
+
+
+@pytest.fixture(autouse=True)
+def _no_restored_cards(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """메인 창이 저장된 카드를 되살리지 않게 한다 — 되살리기를 재는 테스트는 `restores_cards`를 쓴다 (#228).
+
+    한 테스트가 메인 창을 여러 번 만들면 뒤에 만든 창이 앞 창의 카드를 되살려, 테스트가 정한 카드 수와
+    모양이 달라진다. 저장은 막지 않는다.
+    """
+    if "restores_cards" not in request.fixturenames:
+        monkeypatch.setattr(card_store, "load_cards", list)
 
 
 @pytest.fixture(autouse=True)

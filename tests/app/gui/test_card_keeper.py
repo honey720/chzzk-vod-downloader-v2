@@ -25,6 +25,8 @@ from core.models.download_state import DownloadState
 from tests.app.gui.card_helpers import drop_new_top_levels, snapshot_top_levels
 from tests.support.card_db import saved_cards, saved_history, sections_json, seed_card, seed_cards
 
+pytestmark = pytest.mark.usefixtures("restores_cards")
+
 
 @pytest.fixture(autouse=True)
 def _drop_windows(qapp: QApplication) -> Iterator[None]:

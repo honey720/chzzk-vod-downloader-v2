@@ -32,9 +32,10 @@ from tests.bench.ui.test_card_list_stall_bench import (  # noqa: F401 — 픽스
 )
 from tests.support.card_db import seed_cards
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:record_property is incompatible:pytest.PytestWarning"
-)
+pytestmark = [
+    pytest.mark.usefixtures("restores_cards"),
+    pytest.mark.filterwarnings("ignore:record_property is incompatible:pytest.PytestWarning"),
+]
 
 REPS = int(os.environ.get("CVDV2_BENCH_REPS", "3"))
 RUN_LIMIT_S = 200.0  # 카드를 다 넣기를 기다리는 한도(초)
