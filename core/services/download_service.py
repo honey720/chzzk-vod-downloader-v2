@@ -146,7 +146,7 @@ class DownloadHandle:
     def pause(self) -> bool:
         """다운로드 일시정지 (RUNNING→PAUSED). 멈춘 때까지의 이어받기 기록도 알린다 (#190)."""
         changed = self.data.model.pause()
-        if changed and self.on_resume_point is not None and self.engine is not None:
+        if changed and self.engine is not None:
             self.engine.report_resume_point()
         return changed
 
@@ -165,6 +165,11 @@ class DownloadHandle:
         시작 전(큐 대기)이거나 엔진이 지원하지 않는 받기면 남길 수 없다.
         """
         return self.engine is not None and self.engine.suspend()
+
+    @property
+    def suspended(self) -> bool:
+        """받은 것을 남기고 멈추기로 했는지 (#190)."""
+        return self.engine is not None and self.engine.suspended
 
     def wait(self, timeout: float | None = None) -> bool:
         """다운로드 처리(완료·실패·중단·스킵)가 끝날 때까지 대기한다.
@@ -550,8 +555,7 @@ class DownloadService:
             on_failed=relay("_relay_failed"),
             on_merge_start=relay("_relay_merge_start"),
         )
-        if handle.on_resume_point is not None:
-            engine.set_on_resume_point(relay("_relay_resume_point"))
+        engine.set_on_resume_point(relay("_relay_resume_point"))
         return engine
 
     def _resolve_base_url(self, content: Content) -> str:

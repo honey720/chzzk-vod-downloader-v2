@@ -51,13 +51,19 @@ class _Handle:
         self.engine: object | None = object()  # 엔진을 만든 뒤라는 표시
         self.refuse = False  # True면 상태 명령이 허용되지 않는 전이다
         self.stopped = threading.Event()  # stop을 불렀다
+        self.suspended = False  # suspend를 받아들였다
 
     def _move(self) -> bool:
         if self.refuse:
             raise InvalidStateTransitionError("허용되지 않는 전이")
         return True
 
-    pause = resume = suspend = _move
+    pause = resume = _move
+
+    def suspend(self) -> bool:
+        accepted = not self.refuse and not self.suspended
+        self.suspended = self.suspended or accepted
+        return accepted
 
     def stop(self) -> bool:
         self.stopped.set()
@@ -565,11 +571,11 @@ def test_host_ends_a_suspended_job_after_its_last_resume_point(host) -> None:
     service, lines, commands = host
     data = _submit(service, commands)
     record = whole_record(data.content, (1.0, 1.0), [0], "temp")
-    called = threading.Event()
-    service.handle.suspend = lambda: called.set() or True
 
     commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
-    assert called.wait(WAIT)
+    deadline = time.monotonic() + WAIT
+    while not service.handle.suspended and time.monotonic() < deadline:
+        time.sleep(0.001)
     service.calls["on_resume_point"](record)
     service.calls["on_done"]()
     notices = lines.wait_for(_ended)
@@ -602,8 +608,6 @@ def test_host_keeps_suspended_when_a_later_command_is_refused(host) -> None:
     """suspend를 받아들인 뒤 둘째 suspend가 거절돼도 ended는 how="suspended"여야 한다."""
     service, lines, commands = host
     _submit(service, commands)
-    answers = iter([True, False])
-    service.handle.suspend = lambda: next(answers)
 
     for _ in range(2):
         commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
@@ -612,6 +616,25 @@ def test_host_keeps_suspended_when_a_later_command_is_refused(host) -> None:
     notices = lines.wait_for(_ended)
 
     assert notices[-1].how == "suspended"
+
+
+def test_host_ends_as_stopped_when_the_job_ends_while_suspend_is_refused(host) -> None:
+    """먼저 정지한 시도가 suspend를 거절하는 도중에 끝나면 ended는 how="stopped"여야 한다.
+
+    제출 → suspend 명령을 처리하는 동안 워커 끝, 핸들은 거짓을 돌려줌 -> ended(how="stopped")
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+
+    def refused() -> bool:
+        service.calls["on_done"]()
+        return False
+
+    service.handle.suspend = refused
+    commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
+    notices = lines.wait_for(_ended)
+
+    assert next(n for n in notices if isinstance(n, EndedNotice)).how == "stopped"
 
 
 def test_host_hands_the_whole_record_to_the_content(host) -> None:

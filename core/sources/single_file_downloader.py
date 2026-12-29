@@ -126,7 +126,9 @@ class SingleFileDownloader(BaseDownloader):
         self._durations: tuple[float, ...] = ()  # 세그먼트마다의 길이(초)
         self._kept: frozenset[int] = frozenset()  # 앞 실행이 받아 다시 받지 않는 번호
         self._reported_at = 0.0  # 이어받기 기록을 마지막으로 알린 시각(_now 기준)
-        # 아래 둘을 바꾸고 보는 잠금 — suspend는 명령 스레드에서, 나머지는 실행 스레드에서 온다
+        # 아래 둘을 바꾸고 보는 잠금 — suspend는 명령 스레드에서, 나머지는 실행 스레드에서 온다.
+        # suspend는 상태까지 바꾼 뒤 놓는다. 표시만 보고 멈춘 실행 스레드가 아직 바뀌지 않은 상태를
+        # 읽으면 완성하지 못한 실패로 끝난다
         self._suspend_lock = threading.Lock()
         self._suspending = False  # suspend를 받아들였는가
         self._publishing = False  # 산출물의 이름으로 바꾸기 시작했는가 — 그 뒤에는 멈추지 않는다
@@ -139,8 +141,9 @@ class SingleFileDownloader(BaseDownloader):
         Raises:
             StopRequested: 준비하기 전에 suspend를 받아들인 경우 — 요청할 것이 없다
         """
-        if self._suspending:
-            raise StopRequested
+        with self._suspend_lock:
+            if self._suspending:
+                raise StopRequested
         self._refusal = "not planned"
         self._board = self._part_path = None
         self._used = False
@@ -303,7 +306,17 @@ class SingleFileDownloader(BaseDownloader):
             if self.state not in (DownloadState.RUNNING, DownloadState.PAUSED):
                 return False
             self._suspending = True
-        return self.model.stop()
+            try:
+                self._suspending = self.model.stop()
+            except BaseException:
+                self._suspending = False
+                raise
+            return self._suspending
+
+    @property
+    def suspended(self) -> bool:
+        """suspend를 받아들였는지."""
+        return self._suspending
 
     @property
     def _keeps_file(self) -> bool:

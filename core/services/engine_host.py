@@ -217,7 +217,6 @@ class _Job:
     lock: threading.Lock = field(default_factory=threading.Lock)  # seq 매기기 · 큐 넣기 잠금
     seq: int = 0  # 마지막으로 매긴 seq
     ended_by: str | None = None  # 보낸 끝 통지 — "finished" · "failed". 보내기 전에는 None
-    suspended: bool = False  # suspend를 받아들였다 — 받은 것을 남기고 끝난다 (#190)
     closed: bool = False  # ended를 보냈다 — 그 뒤의 통지는 무엇이든 버린다
     # 제출 명령 처리가 끝났다(핸들을 받았거나 제출이 실패했다). 워커가 핸들을 받기 전에 끝나도
     # ended는 이것을 기다린 뒤 보낸다 — 잠금이 아니라 신호라 제출하는 스레드를 막지 않는다
@@ -568,14 +567,7 @@ class EngineHost:
             logger.debug("끝난 시도의 명령은 버린다: %s %s", command.T, key)
             return
         handle = job.handle
-        # 멈춘 워커가 전이하자마자 끝날 수 있다 — 걸기 전에 적고, 못 걸었으면 되돌린다. 받아들인
-        # 뒤에 온 명령은 이 표시를 바꾸지 않는다
-        suspending = command.T == "suspend" and not job.suspended
-        if suspending:
-            job.suspended = True
         changed = self._try(getattr(handle, command.T))  # 명령의 이름이 핸들의 메서드 이름이다
-        if suspending and not changed:
-            job.suspended = False
         if changed:
             # 전이 콜백이 state 통지를 보냈다. 일시정지 · 재개는 다운로드 로그에 한 줄 남긴다 (#78 ·
             # #825) — UI에서 엔진까지 닿았는지 로그로 본다
@@ -609,7 +601,7 @@ class EngineHost:
             how = job.ended_by
         elif handle is None or handle.engine is None:
             how = "skipped"  # 시작하기 전에 중지했다
-        elif job.suspended:
+        elif handle.suspended:
             how = "suspended"
         else:
             how = "stopped"

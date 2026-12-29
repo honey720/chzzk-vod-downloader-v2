@@ -781,6 +781,11 @@ class BaseDownloader(ABC):
         """
         return False
 
+    @property
+    def suspended(self) -> bool:
+        """suspend를 받아들였는지 (#190)."""
+        return False
+
     # ============ 시계 · 저속 판정 도우미 (#347) ============
 
     def _now(self) -> float:

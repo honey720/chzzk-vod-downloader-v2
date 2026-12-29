@@ -61,6 +61,9 @@ class FakeEngine:
     def emit_progress(self) -> None:
         self.final_progress_calls += 1
 
+    def report_resume_point(self) -> None:
+        """기록을 만들지 않는 다운로더의 기본 동작 — 알리지 않는다 (#190)."""
+
     def set_on_resume_point(self, callback) -> None:
         """BaseDownloader의 이어받기 기록 콜백 등록을 흉내 낸다 (#190)."""
         self.on_resume_point = callback

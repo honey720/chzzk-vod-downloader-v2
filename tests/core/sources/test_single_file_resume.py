@@ -7,6 +7,7 @@
 import dataclasses
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -259,6 +260,30 @@ def test_suspend_is_refused_once_the_file_gets_its_name(tmp_path: Path, monkeypa
 
     assert answers == [False]
     assert_complete(run)
+
+
+def test_finishing_waits_until_suspend_has_stopped_the_run(tmp_path: Path, monkeypatch) -> None:
+    """suspend가 상태를 바꾸는 사이에 완성이 끝까지 와도 실패하지 않고 받던 파일을 남겨야 한다."""
+    run = Resumable(tmp_path, monkeypatch)
+    stop, begin = run.data.model.stop, run.engine._begin_publish
+    entered = threading.Event()
+
+    def slow_stop() -> bool:
+        entered.set()
+        time.sleep(0.3)  # 표시를 세운 뒤 상태를 바꾸기 전의 틈을 넓힌다
+        return stop()
+
+    def begin_publish() -> None:
+        monkeypatch.setattr(run.data.model, "stop", slow_stop)
+        threading.Thread(target=run.engine.suspend, daemon=True).start()
+        assert entered.wait(JOIN_SECONDS)
+        begin()
+
+    monkeypatch.setattr(run.engine, "_begin_publish", begin_publish)
+    run.run()
+
+    assert run.failures == []
+    assert run.left() == ["out.cvdpart"]
 
 
 def test_suspend_while_remuxing_leaves_the_long_segment_to_the_next_run(
