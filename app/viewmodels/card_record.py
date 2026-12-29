@@ -145,7 +145,8 @@ def item_of(row: CardRow) -> ContentItem:
     item.resolution_tag = row.resolution_tag
     item.total_size = row.size_text
     item.name_template = row.name_template
-    item.name_fields = name_fields(item, date.fromisoformat(row.added_date))
+    if row.added_date:  # 파일 이름을 아직 채우지 않은 카드는 빈 글이다
+        item.name_fields = name_fields(item, date.fromisoformat(row.added_date))
     item.file_name = row.file_name
     _put_sections(item, row.sections)
     item.output_path = row.output_path

@@ -584,8 +584,7 @@ class ContentViewModel(QObject):
                     return
                 self.onDownload(item)
             except ValueError as e:
-                # 위에서 직접 던진 번역된 안내 — 그대로 카드에 표시한다.
-                # 이 거부는 지금까지 로그가 전혀 없어 제보 진단이 불가능했다 (#148)
+                # 위에서 직접 던진 번역된 안내 — 그대로 카드에 표시하고 로그도 남긴다 (#148)
                 logger.warning(
                     "다운로드 시작 거부 — 존재하지 않는 저장 경로: %r", item.download_path
                 )
@@ -736,6 +735,7 @@ class ContentViewModel(QObject):
         self.itemStarted.emit(item)
 
     def stop(self, item) -> None:
+        self._heldForLookup = False  # 배치를 멈췄다 — 재조회가 끝나도 이어 가지 않는다 (#228)
         self.itemStopped.emit(item)
 
     def pause(self, item) -> None:
