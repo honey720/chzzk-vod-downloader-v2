@@ -439,16 +439,18 @@ def test_sizes_are_observed_only_after_the_stop_succeeds(tmp_path: Path) -> None
 
     프로세스 대역(끝나지 않음) · 출력 파일은 띄운 지 0.8초 뒤 생김 · 멈추기는 일시정지 요청 1초 뒤 성공
     · 첫 관측은 1.2초 걸림
-    -> 일시정지 요청은 파일이 생긴 뒤 · 두 번 잰 시각은 멈추기가 성공한 0.4초 뒤부터 · 두 관측의 간격은
-    1초 이상 · 끝나면 요청이 풀림
+    -> 일시정지 요청은 파일이 생긴 뒤 · 두 번 잰 시각은 멈추기가 성공한 0.4초 뒤부터 · 첫 관측이
+    끝나고 둘째 관측까지 1초 이상 · 끝나면 요청이 풀림
     """
     output = tmp_path / "out.mp4"
     record, pause = _PollRecord(), _Pause()
     process = types.SimpleNamespace(poll=lambda: None)
     hooks: list = []
-    observed: dict[str, float] = {}
+    observed: dict[str, float] = {}  # 관측이 끝난 시각
+    began: dict[str, float] = {}  # 관측을 시작한 시각
 
     def observe(name: str) -> None:
+        began[name] = time.monotonic()
         if name == "early":
             time.sleep(1.2)  # 첫 관측이 늦어도 간격이 줄지 않는지 본다
         observed[name] = time.monotonic()
@@ -462,7 +464,7 @@ def test_sizes_are_observed_only_after_the_stop_succeeds(tmp_path: Path) -> None
     output.write_bytes(b"x")
     assert pause._event.wait(10.0)
     time.sleep(1.0)
-    observed_before_stop = dict(observed)
+    observed_before_stop = dict(began)
     record.saw_switch(True, True)
     end = time.monotonic() + 10.0
     while pause() and time.monotonic() < end:
@@ -471,8 +473,8 @@ def test_sizes_are_observed_only_after_the_stop_succeeds(tmp_path: Path) -> None
     assert requested_before_file is False
     assert observed_before_stop == {}
     assert list(observed) == ["early", "late"]
-    assert observed["early"] - record.stopped_at() >= SETTLE
-    assert observed["late"] - observed["early"] >= OBSERVE_GAP - 0.01  # 0.01: 시계 눈금 여유
+    assert began["early"] - record.stopped_at() >= SETTLE
+    assert began["late"] - observed["early"] >= OBSERVE_GAP - 0.01  # 0.01: 시계 눈금 여유
     assert not pause()
 
 
