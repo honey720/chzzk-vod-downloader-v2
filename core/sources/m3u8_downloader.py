@@ -77,6 +77,7 @@ from core.sources.corrupt_response import (
 )
 from core.sources.single_file_downloader import SingleFileDownloader
 from core.utils.paths import choose_temp_dir, release_output_paths
+from core.utils.stop import StopRequested
 
 
 # 초기화 세그먼트를 다시 받게 하는 예외 — 본문이 잘려 왔다는 뜻인 것만 (#321).
@@ -182,12 +183,15 @@ class M3U8Downloader(SingleFileDownloader):
         Raises:
             DrmProtectedError: 지원하지 않는 키 방식이 있는 경우 (#912)
             DiskSpaceError: 어림한 크기가 임시 폴더 · 저장 폴더의 여유 공간에 들어가지 않는 경우
+            StopRequested: 준비하기 전에 받은 것을 남기고 멈추기로 한 경우 (#190)
         """
         self._space = None  # 실행마다 다시 만든다
         self._remux_started = False  # 같은 엔진을 다시 돌려도 앞 실행의 것이 남지 않게 (#412)
         self._reset_single_file()
         if content.selections:
             return self._prepare_sections(content)
+        if self._suspending:
+            raise StopRequested  # 준비하기 전에 suspend를 받아들였다 — 요청할 것이 없다 (#190)
         response = get_thread_session().get(self.s.base_url, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         check_playlist_keys(response.text)
@@ -199,7 +203,8 @@ class M3U8Downloader(SingleFileDownloader):
         # 세그먼트 임시 파일명 0채움 자릿수 — sorted() 병합 순서의 전제
         self.width = len(str(len(segments)))
         self._space = self._whole_space(self._plan_single_file(response.text), len(segments))
-        self._require_space("start")
+        if self._record is None:
+            self._require_space("start")  # 이어받으면 남은 양을 안 뒤에 본다 (_start_single_file)
         # 총 바이트 크기는 미리 알 수 없고(total_size=None), 병합 후처리가 필요하다
         return DownloadPlan(
             items=tuple(enumerate(segments)),

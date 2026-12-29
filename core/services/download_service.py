@@ -114,6 +114,7 @@ class DownloadHandle:
         on_finished_counters: FinishedCountersCallback | None = None,
         on_failed_record: FailedRecordCallback | None = None,
         on_done: Callable[[], None] | None = None,
+        on_resume_point: Callable[[ResumeRecord], None] | None = None,
     ) -> None:
         self.content = content
         self.data = data
@@ -131,6 +132,7 @@ class DownloadHandle:
         # 이 건의 처리가 끝났을 때(완료 · 실패 · 중단 · 건너뜀) 워커 스레드가 마지막으로 부른다
         # (#812). 슬롯을 돌려준 뒤 잠금 밖에서 부른다
         self.on_done = on_done
+        self.on_resume_point = on_resume_point  # 이어받기 기록을 받을 콜백 (#190)
         # 병합 시작 통지를 받았는지 — 진행 통지의 값 묶음에 싣는다 (#484)
         self._merging = False
         self._cancelled = False
@@ -142,8 +144,11 @@ class DownloadHandle:
         return self.data.model.state
 
     def pause(self) -> bool:
-        """다운로드 일시정지 (RUNNING→PAUSED)."""
-        return self.data.model.pause()
+        """다운로드 일시정지 (RUNNING→PAUSED). 멈춘 때까지의 이어받기 기록도 알린다 (#190)."""
+        changed = self.data.model.pause()
+        if changed and self.on_resume_point is not None and self.engine is not None:
+            self.engine.report_resume_point()
+        return changed
 
     def resume(self) -> bool:
         """다운로드 재개 (PAUSED→RUNNING)."""
@@ -153,6 +158,13 @@ class DownloadHandle:
         """다운로드 취소. 아직 시작 전(큐 대기)이면 실행 자체를 건너뛰게 한다."""
         self._cancelled = True
         return self.data.model.stop()
+
+    def suspend(self) -> bool:
+        """받은 것을 남기고 멈춘다 (#190). 남길 수 없으면 아무것도 바꾸지 않고 False다.
+
+        시작 전(큐 대기)이거나 엔진이 지원하지 않는 받기면 남길 수 없다.
+        """
+        return self.engine is not None and self.engine.suspend()
 
     def wait(self, timeout: float | None = None) -> bool:
         """다운로드 처리(완료·실패·중단·스킵)가 끝날 때까지 대기한다.
@@ -235,6 +247,12 @@ class DownloadHandle:
             written_at=datetime.now(UTC).isoformat(),
         )
 
+    def _relay_resume_point(self, record: ResumeRecord) -> None:
+        """엔진의 이어받기 기록 → 핸들에 등록된 콜백 (미등록 시 무시) (#190)."""
+        cb = self.on_resume_point
+        if cb is not None:
+            cb(record)
+
     def _relay_merge_start(self) -> None:
         """엔진 병합 시작 콜백 → 핸들에 등록된 병합 시작 콜백 (m3u8 전용)."""
         self._merging = True  # 다음 진행 통지부터 값 묶음에 싣는다 (#484)
@@ -298,6 +316,7 @@ class DownloadService:
         on_finished_counters: FinishedCountersCallback | None = None,
         on_failed_record: FailedRecordCallback | None = None,
         on_done: Callable[[], None] | None = None,
+        on_resume_point: Callable[[ResumeRecord], None] | None = None,
     ) -> DownloadHandle:
         """다운로드를 제출한다. 빈 슬롯이 있으면 즉시, 없으면 큐 대기 후 시작된다.
 
@@ -317,6 +336,9 @@ class DownloadService:
                 키 콜백 대신 불린다
             on_done: 이 건의 처리가 끝나면(완료 · 실패 · 중단 · 건너뜀) 워커 스레드가 마지막으로
                 부를 콜백 (#812). 대기 큐에서 회수(abandon)한 건은 부르지 않는다
+            on_resume_point: 이어받기 기록을 받을 콜백 (#190). 받기를 시작할 때 · 받는 중 일정한
+                간격으로 · 일시정지할 때 · 받은 것을 남기고 멈출 때 불린다. 기록을 남길 수 있는
+                받기에서만 불린다
 
         Raises:
             ValueError: 지원하는 다운로더가 없는 컨텐츠이거나 data가 content와 불일치
@@ -343,6 +365,7 @@ class DownloadService:
             on_finished_counters=on_finished_counters,
             on_failed_record=on_failed_record,
             on_done=on_done,
+            on_resume_point=on_resume_point,
         )
         handle.engine_cls = engine_cls
         with self._lock:
@@ -519,7 +542,7 @@ class DownloadService:
             if alive is not None:
                 self._handle_finished(alive)
 
-        return handle.engine_cls(
+        engine = handle.engine_cls(
             data=handle.data,
             logger=handle.logger,
             on_progress=relay("_relay_progress"),
@@ -527,6 +550,9 @@ class DownloadService:
             on_failed=relay("_relay_failed"),
             on_merge_start=relay("_relay_merge_start"),
         )
+        if handle.on_resume_point is not None:
+            engine.set_on_resume_point(relay("_relay_resume_point"))
+        return engine
 
     def _resolve_base_url(self, content: Content) -> str:
         """주입된 resolver로 m3u8 플레이리스트 URL을 해석한다."""

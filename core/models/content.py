@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from core.media.fmp4_index import Fmp4Head
 from core.media.mp4_index import Mp4Head, PendingMp4Head
-from core.models.engine_wire import FileRef
+from core.models.engine_wire import FileRef, ResumeRecord
 from core.models.plan import TimeRange
 from core.models.section_resume import SectionResume
 from core.media.ts_index import TsHead
@@ -99,6 +99,9 @@ class Content:
     # 처리하고, 받아 둔 데이터가 온전하면 다시 받지 않는다. 구간 목록이 다르거나 끝낸 구간의
     # 경로가 다르면 쓰지 않는다. None이면 모든 구간을 처음부터 처리한다
     section_resume: SectionResume | None = None
+    # 구간 없는 다운로드를 멈추며 남긴 기록 (#190). 넘기면 엔진이 기록이 가리키는 받던 파일을 다시
+    # 열어 나머지 세그먼트만 받는다. 쓸 수 없는 기록이면 처음부터 받는다. None이면 처음부터 받는다
+    whole_resume: ResumeRecord | None = None
     # 인코딩 전 다시보기에서 고른 변형의 정체 (#318). 없으면 해상도로 찾는다
     stream: StreamKey | None = None
 

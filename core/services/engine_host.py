@@ -18,6 +18,10 @@
 - 상태 명령(``pause`` · ``resume`` · ``stop``)은 답이 늘 하나 온다: 전이했으면 그 ``state`` 통지,
   못 했으면(허용되지 않거나 이미 그 상태) ``rejected``와 지금 상태의 ``state`` 통지. 앱 쪽 거울은
   그 ``state``로 바로잡는다
+- ``suspend``는 받은 것을 남기고 멈춘다 (#190). 받아들이면 ``state``(WAITING) → 마지막 ``resume_point`` →
+  ``ended(how="suspended")``이다. 남길 수 없는 받기 · 시작 전 · 완성을 마치는 중이면 ``rejected``다.
+  받아들인 뒤에 실패하면 ``failed`` · ``ended(how="failed")``로 끝난다
+- ``resume_point``는 받기를 시작할 때 · 받는 중 일정한 간격으로 · 일시정지할 때도 보낸다
 - 실패해도 엔진의 상태 기계를 실패 상태로 옮기지 않는다. 실행 루프는 대기(WAITING)만 끝내라는
   신호로 본다 — 앱이 ``stop``을 보내 대기로 돌린다(지금 뷰모델과 같은 길)
 
@@ -79,6 +83,7 @@ from core.models.engine_wire import (
     ReadyNotice,
     RejectedNotice,
     ResumeCommand,
+    ResumePointNotice,
     ResumeRecord,
     ShutdownCommand,
     StateNotice,
@@ -91,6 +96,7 @@ from core.models.engine_wire import (
 )
 from core.models.events import DownloadCounters, ProgressEvent
 from core.models.section_resume import SectionResume
+from core.models.whole_resume import WHOLE_SEGMENTS
 from core.services.download_service import DownloadHandle, DownloadService
 from core.services.failure_keys import failure_message_key
 from core.utils.paths import (
@@ -211,6 +217,7 @@ class _Job:
     lock: threading.Lock = field(default_factory=threading.Lock)  # seq 매기기 · 큐 넣기 잠금
     seq: int = 0  # 마지막으로 매긴 seq
     ended_by: str | None = None  # 보낸 끝 통지 — "finished" · "failed". 보내기 전에는 None
+    suspended: bool = False  # suspend를 받아들였다 — 받은 것을 남기고 끝난다 (#190)
     closed: bool = False  # ended를 보냈다 — 그 뒤의 통지는 무엇이든 버린다
     # 제출 명령 처리가 끝났다(핸들을 받았거나 제출이 실패했다). 워커가 핸들을 받기 전에 끝나도
     # ended는 이것을 기다린 뒤 보낸다 — 잠금이 아니라 신호라 제출하는 스레드를 막지 않는다
@@ -438,7 +445,9 @@ class EngineHost:
         if self._handover is not None:
             self._handover.take(key)
         content.moov_file = command.moov
-        if command.resume is not None:
+        if command.resume is not None and command.resume.kind == WHOLE_SEGMENTS:
+            content.whole_resume = command.resume
+        elif command.resume is not None:
             content.section_resume = SectionResume.from_record(command.resume)
         candidates = tuple(content.selection_paths)
         content.selection_paths = _reserve(content.selection_paths, command.resume)
@@ -476,6 +485,12 @@ class EngineHost:
                     job, failure, counters, record
                 ),
                 on_done=lambda: self._end(job),
+                on_resume_point=lambda record: self._emit(
+                    job,
+                    lambda seq: ResumePointNotice(
+                        job=key[0], attempt=key[1], seq=seq, record=record
+                    ),
+                ),
             )
         except Exception as e:
             # 지원하지 않는 컨텐츠 등 — 서비스가 받지 않았다. 실패로 알리고 끝낸다. 서비스가 닫을
@@ -553,9 +568,14 @@ class EngineHost:
             logger.debug("끝난 시도의 명령은 버린다: %s %s", command.T, key)
             return
         handle = job.handle
-        moves = {"pause": handle.pause, "resume": handle.resume, "stop": handle.stop}
-        move = moves.get(command.T)
-        changed = move is not None and self._try(move)
+        # 멈춘 워커가 전이하자마자 끝날 수 있다 — 걸기 전에 적고, 못 걸었으면 되돌린다. 받아들인
+        # 뒤에 온 명령은 이 표시를 바꾸지 않는다
+        suspending = command.T == "suspend" and not job.suspended
+        if suspending:
+            job.suspended = True
+        changed = self._try(getattr(handle, command.T))  # 명령의 이름이 핸들의 메서드 이름이다
+        if suspending and not changed:
+            job.suspended = False
         if changed:
             # 전이 콜백이 state 통지를 보냈다. 일시정지 · 재개는 다운로드 로그에 한 줄 남긴다 (#78 ·
             # #825) — UI에서 엔진까지 닿았는지 로그로 본다
@@ -589,6 +609,8 @@ class EngineHost:
             how = job.ended_by
         elif handle is None or handle.engine is None:
             how = "skipped"  # 시작하기 전에 중지했다
+        elif job.suspended:
+            how = "suspended"
         else:
             how = "stopped"
         key = job.key
@@ -611,6 +633,7 @@ class EngineHost:
             content = job.data.content
             content.mp4_head = content.mp4_pending = None
             content.fmp4_head = content.ts_head = content.section_resume = None
+            content.whole_resume = None
         # 콜백이 이 객체를 든다 — 이 객체가 핸들 · 공유 데이터를 놓아야 순환 없이 풀린다. 로거는
         # 서비스가 이미 닫았다
         job.handle = None
