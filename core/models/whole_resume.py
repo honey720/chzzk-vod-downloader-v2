@@ -36,10 +36,6 @@ def _identity(content: Content) -> ResumeIdentity:
     )
 
 
-def _fingerprint(durations: Sequence[float]) -> PlaylistFingerprint:
-    return PlaylistFingerprint(segments=len(durations), duration=sum(durations))
-
-
 def whole_record(
     content: Content, durations: Sequence[float], stored: Iterable[int], temp_dir: str
 ) -> ResumeRecord:
@@ -63,7 +59,7 @@ def whole_record(
         parts=(),
         source=None,
         moov_file=None,
-        playlist_fingerprint=_fingerprint(durations),
+        playlist_fingerprint=PlaylistFingerprint.of(durations),
         playlist_ref=None,
         frame_rate=None,
         written_at=datetime.now(UTC).isoformat(),
@@ -88,6 +84,6 @@ def record_refusal(
         return "resolution changed"
     if kept != wanted:
         return "record of another download"
-    if record.playlist_fingerprint != _fingerprint(durations):
+    if record.playlist_fingerprint != PlaylistFingerprint.of(durations):
         return "playlist changed"
     return None

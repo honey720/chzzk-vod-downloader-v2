@@ -63,6 +63,7 @@ from core.engine.base import REQUEST_TIMEOUT, PostprocessError
 from core.models.content import Content, ContentType
 from core.sections.cut_model import CutFrames, CutResult
 from core.models.download_state import DownloadState
+from core.models.engine_wire import PlaylistFingerprint
 from core.models.events import ProgressEvent
 from core.media.fmp4_index import Fmp4Head
 from core.models.plan import DownloadPlan
@@ -313,8 +314,8 @@ class M3U8Downloader(SingleFileDownloader):
         """이어받기 기록으로 ``Fmp4Head``를 다시 만든다. 쓸 수 없는 기록이면 None (#812).
 
         기록에는 플레이리스트 객체 · 초기화 세그먼트 · 프레임 정보가 없다. 플레이리스트와 초기화
-        세그먼트를 다시 받고, 플레이리스트가 기록을 남긴 실행의 것과 같은지(세그먼트 수 · 총 길이,
-        ``playlist_fingerprint``) 비교한다. 다르면 기록의 임시 폴더를 지우고 None. 같으면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록
+        세그먼트를 다시 받고, 플레이리스트가 기록을 남긴 실행의 것과 같은지
+        (``playlist_fingerprint``) 비교한다. 다르면 기록의 임시 폴더를 지우고 None. 같으면 받아 둔 세그먼트의 폴더(``temp_dir``) · 목록
         (``stored``) · 프레임률을 기록의 것으로 둔다 — 프레임 정보는 계획할 때
         ``segment_frames``가 받아 둔 파일에서 읽는다. 받아 둔 세그먼트도 쓰기 전에 다시 확인한다
         (``_whole_stored_segments``).
@@ -327,11 +328,7 @@ class M3U8Downloader(SingleFileDownloader):
         if record is None or record.temp_dir is None or record.playlist_fingerprint is None:
             return None
         head = fetch_fmp4_head(self.s.base_url, record.temp_dir)
-        fingerprint = record.playlist_fingerprint
-        if (len(head.playlist.segments), head.playlist.duration) != (
-            fingerprint.segments,
-            fingerprint.duration,
-        ):
+        if record.playlist_fingerprint != PlaylistFingerprint.of(head.playlist.durations):
             # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다. 그 폴더는 이 기록만
             # 가리키므로 지운다(이번 실행의 임시 폴더가 다른 곳일 수 있다)
             if os.path.exists(record.temp_dir):

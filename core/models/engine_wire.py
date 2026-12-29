@@ -25,10 +25,12 @@
 변환은 ``core.models.section_resume``에 둔다.
 """
 
+import hashlib
 import json
 import math
 import re
-from collections.abc import Callable, Mapping
+import struct
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -453,16 +455,30 @@ def _source_ref(value: object, where: str) -> SourceRef:
 
 @dataclass(frozen=True)
 class PlaylistFingerprint:
-    """다시 받은 HLS 플레이리스트가 같은 것인지 보는 값 — 세그먼트 주소는 서명이 만료되어 싣지 않는다."""
+    """다시 받은 HLS 플레이리스트가 같은 것인지 보는 값 — 세그먼트 주소는 서명이 만료되어 싣지 않는다.
+
+    ``of``로만 만들고 객체째 비교한다. 칸을 골라 비교하면 경계만 바뀐 플레이리스트를 놓친다 (#190).
+    """
 
     segments: int  # 세그먼트 수
     duration: float  # #EXTINF의 합(초)
+    durations_sha256: str  # 세그먼트마다의 #EXTINF를 차례대로 넣은 SHA-256(16진수 64자)
 
-    _KEYS: ClassVar = frozenset({"segments", "duration"})
+    _KEYS: ClassVar = frozenset({"segments", "duration", "durations_sha256"})
+
+    @classmethod
+    def of(cls, durations: Sequence[float]) -> Self:
+        """세그먼트마다의 길이(초, 플레이리스트의 차례)로 만든다. OS · 실행마다 값이 같다."""
+        packed = struct.pack(f"<{len(durations)}d", *durations)  # 리틀 엔디언 배정밀도로 고정한다
+        return cls(len(durations), math.fsum(durations), hashlib.sha256(packed).hexdigest())
 
     def to_wire(self) -> dict[str, Any]:
         """JSON 객체로 바꾼다."""
-        return {"segments": self.segments, "duration": self.duration}
+        return {
+            "segments": self.segments,
+            "duration": self.duration,
+            "durations_sha256": self.durations_sha256,
+        }
 
     @classmethod
     def from_wire(cls, data: object, where: str = "playlist_fingerprint") -> Self:
@@ -471,6 +487,7 @@ class PlaylistFingerprint:
         return cls(
             segments=_int(data["segments"], f"{where}.segments"),
             duration=_float(data["duration"], f"{where}.duration"),
+            durations_sha256=_str(data["durations_sha256"], f"{where}.durations_sha256"),
         )
 
 

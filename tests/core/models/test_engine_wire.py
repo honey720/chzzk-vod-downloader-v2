@@ -6,6 +6,7 @@
 """
 
 import dataclasses
+import hashlib
 import json
 import math
 
@@ -105,7 +106,7 @@ RECORD = ResumeRecord(
     parts=((0, 99),),
     source=SourceRef(path="out/source.mp4", size=2048, sections=(0, 1)),
     moov_file=FileRef(path="out/CVDv2_temp/moov.bin", size=512),
-    playlist_fingerprint=PlaylistFingerprint(segments=6, duration=12.5),
+    playlist_fingerprint=PlaylistFingerprint(6, 12.5, "ab" * 32),
     playlist_ref="https://cdn.test/v/1080p/playlist.m3u8",
     frame_rate="30000/1001",
     written_at="2026-12-13T09:00:00+00:00",
@@ -232,6 +233,30 @@ def test_record_with_null_fields_round_trips() -> None:
 
     assert [wire[key] for key in ("temp_dir", "source", "moov_file", "frame_rate")] == [None] * 4
     assert ResumeRecord.from_wire(wire) == record
+
+
+def test_playlist_fingerprint_is_the_same_on_every_run_and_os() -> None:
+    """재생 목록 확인 값은 세그먼트 수 · 길이의 합 · 길이를 차례대로 넣은 고정된 해시여야 한다.
+
+    길이 (2.0, 4.0) -> 2 · 6.0 · 리틀 엔디언 배정밀도 두 개(16바이트)의 SHA-256
+    """
+    packed = bytes(7) + b"\x40" + bytes(6) + b"\x10\x40"
+
+    fingerprint = PlaylistFingerprint.of((2.0, 4.0))
+
+    assert (fingerprint.segments, fingerprint.duration) == (2, 6.0)
+    assert fingerprint.durations_sha256 == hashlib.sha256(packed).hexdigest()
+
+
+@pytest.mark.parametrize("other", [(3.0, 3.0), (4.0, 2.0)], ids=["boundary", "order"])
+def test_playlist_fingerprint_tells_apart_boundaries_with_the_same_sum(
+    other: tuple[float, ...],
+) -> None:
+    """세그먼트 수와 길이의 합이 같아도 경계나 차례가 다르면 확인 값이 달라야 한다."""
+    kept, changed = PlaylistFingerprint.of((2.0, 4.0)), PlaylistFingerprint.of(other)
+
+    assert (kept.segments, kept.duration) == (changed.segments, changed.duration)
+    assert kept != changed
 
 
 def test_every_command_and_notice_of_the_design_has_a_message_type() -> None:
