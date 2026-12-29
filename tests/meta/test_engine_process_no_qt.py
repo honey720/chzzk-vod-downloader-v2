@@ -1,17 +1,20 @@
-"""엔진 프로세스(``CVDv2.py --engine``)가 Qt를 불러오지 않는지 잰다 (#825).
+"""엔진 프로세스(``CVDv2.py --engine``)와 점검(``--engine-check``)이 Qt를 불러오지 않는지 잰다 (#825 · #923).
 
 엔진 프로세스는 화면이 없다 — Qt를 불러오면 시작이 느려지고 메모리를 더 쓴다. 두 갈래로 잰다.
 
-- 실행: ``CVDv2.py``를 ``--engine``으로 실제로 띄우되 PySide6 · shiboken6 import를 막는다. 엔진
+- 실행: ``CVDv2.py``를 ``--engine`` · ``--engine-check``로 실제로 띄우되 PySide6 · shiboken6 import를 막는다. 엔진
   갈래가 PySide6 import 뒤로 가면 막힌 import에서 실패한다
-- 정적: ``app/download/engine_process.py``에서 닿는 저장소 모듈 전부(함수 안 지연 import 포함)를
+- 정적: ``app/download/engine_process.py``와 점검 모듈에서 닿는 저장소 모듈 전부(함수 안 지연 import 포함)를
   AST로 따라가 Qt import가 없는지 본다 — 실행 갈래가 타지 않은 지연 import까지 본다
 """
 
 import ast
+import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from tests.support.layers import ROOT_DIR, owned_top_level_names
 
@@ -20,9 +23,10 @@ FORBIDDEN_PACKAGES = frozenset(
 )  # 엔진 프로세스가 불러오면 안 되는 Qt 바인딩
 ENTRY = ROOT_DIR / "CVDv2.py"
 ENGINE_MODULE = "app.download.engine_process"  # 엔진 프로세스 본체 모듈 — 정적 따라가기의 시작
+CHECK_MODULE = "app.download.engine_check"  # 실행 파일 점검(run_engine_check)이 든 모듈
 RUN_TIMEOUT_SECONDS = 60  # 엔진이 명령 EOF를 받고 끝나기까지의 한도
 
-# Qt import를 막고 CVDv2.py를 __main__으로 돌린다. 인자: 진입 파일 · 데이터 폴더
+# Qt import를 막고 CVDv2.py를 __main__으로 돌린다. 인자: 진입 파일 · 실행 인자
 _BLOCKED_RUN = r"""
 import importlib.abc, runpy, sys
 
@@ -33,8 +37,8 @@ class _BlockQt(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, _BlockQt())
-entry, data_dir = sys.argv[1], sys.argv[2]
-sys.argv = [entry, "--engine", "--data-dir", data_dir]
+entry = sys.argv[1]
+sys.argv = sys.argv[1:]
 runpy.run_path(entry, run_name="__main__")
 """
 
@@ -46,7 +50,7 @@ def test_engine_entry_runs_without_importing_qt(tmp_path: Path) -> None:
     -> 종료 코드 0 · 막힌 import 없음 · engine.log에 시작 · 끝 줄
     """
     result = subprocess.run(
-        [sys.executable, "-c", _BLOCKED_RUN, str(ENTRY), str(tmp_path)],
+        [sys.executable, "-c", _BLOCKED_RUN, str(ENTRY), "--engine", "--data-dir", str(tmp_path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=RUN_TIMEOUT_SECONDS,
@@ -59,6 +63,27 @@ def test_engine_entry_runs_without_importing_qt(tmp_path: Path) -> None:
     engine_log = (tmp_path / "logs" / "engine.log").read_text(encoding="utf-8")
     assert "엔진 프로세스 시작" in engine_log  # 대조군: 엔진 본체가 실제로 돌았다
     assert "엔진 프로세스 끝" in engine_log
+
+
+def test_engine_check_entry_runs_without_importing_qt() -> None:
+    """CVDv2.py가 --engine-check로 뜨면 Qt import 없이 점검을 끝까지 돌아야 한다 (#923).
+
+    PySide6 · shiboken6 import를 막고 CVDv2.py --engine-check 실행, 표준 입력은 비움
+    -> 종료 코드 0 · 막힌 import 없음 · 표준 출력 JSON 한 줄의 ok 참
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _BLOCKED_RUN, str(ENTRY), "--engine-check"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=RUN_TIMEOUT_SECONDS,
+        cwd=ROOT_DIR,
+    )
+
+    stderr = result.stderr.decode("utf-8", errors="replace")
+    assert "Qt import in engine process" not in stderr, stderr
+    assert result.returncode == 0, stderr
+    [line] = result.stdout.decode("utf-8").splitlines()
+    assert json.loads(line)["ok"] is True
 
 
 def _module_file(name: str) -> Path | None:
@@ -100,15 +125,16 @@ def _with_parents(name: str) -> list[str]:
     return [".".join(parts[: index + 1]) for index in range(len(parts))]
 
 
-def test_engine_module_reaches_no_qt_import() -> None:
-    """엔진 본체 모듈에서 닿는 저장소 모듈 어디에도 Qt import가 없어야 한다.
+@pytest.mark.parametrize("start", [ENGINE_MODULE, CHECK_MODULE])
+def test_engine_module_reaches_no_qt_import(start: str) -> None:
+    """엔진 본체 · 점검 모듈에서 닿는 저장소 모듈 어디에도 Qt import가 없어야 한다.
 
-    app.download.engine_process에서 시작해 저장소 소유 이름의 import를 따라감(지연 import 포함)
+    시작 모듈(엔진 본체 · 점검)에서 시작해 저장소 소유 이름의 import를 따라감(지연 import 포함)
     -> 닿은 모듈 수 > 1 · PySide6 · shiboken6 import 0곳
     """
     owned = owned_top_level_names()
     seen: dict[str, Path] = {}
-    pending = _with_parents(ENGINE_MODULE)
+    pending = _with_parents(start)
     violations: list[str] = []
     while pending:
         name = pending.pop()
@@ -125,5 +151,5 @@ def test_engine_module_reaches_no_qt_import() -> None:
             elif top in owned:
                 pending.extend(_with_parents(imported))
 
-    assert ENGINE_MODULE in seen and len(seen) > 1, sorted(seen)  # 대조군: 따라가기가 돌았다
+    assert start in seen and len(seen) > 1, sorted(seen)  # 대조군: 따라가기가 돌았다
     assert not violations, "엔진 프로세스가 닿는 모듈의 Qt import:\n" + "\n".join(violations)
