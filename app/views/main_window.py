@@ -1541,7 +1541,7 @@ class VodDownloader(QMainWindow):
         """중지 버튼 콜백."""
         # 받을 카드를 조회하는 중 — 멈출 엔진이 없다 (#228)
         if self.contentManager.lookups.batchWaiting:
-            self.contentManager.lookups.batchWaiting = False
+            self.contentManager.lookups.stopBatch()
             return self.setStopButtonEnable(False)
         if self.downloadViewModel.task:
             reply = QMessageBox.warning(

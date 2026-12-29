@@ -169,6 +169,7 @@ def test_finished_card_keeps_its_file_and_size() -> None:
         {"sections": '{"ranges": [[2, 1]]}'},
         {"section_paths": "x"},
         {"stream": '{"width": 1}'},
+        {"stream": '{"width": 1, "height": 1, "frame_rate": null, "bandwidth": "x"}'},
         {"position": float("inf")},
         {"frame_rate": float("inf")},
         {"frame_rate": 0},

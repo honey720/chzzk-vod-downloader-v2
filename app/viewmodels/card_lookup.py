@@ -104,8 +104,8 @@ class CardLookup(QObject):
         self._refit = refit
         # 도는 조회 — 카드 → (작업, 중계, 끝난 뒤 할 일). 결과가 올 때까지 참조를 든다(#124)
         self._running: dict[ContentItem, tuple] = {}
-        # 배치가 조회의 끝을 기다린다 — `ContentViewModel`이 켜고 끈다. 메인 창의 ■가 끄면 조회가 끝나도 배치를
-        # 이어 가지 않는다
+        # 배치가 조회의 끝을 기다린다 — `ContentViewModel`이 켜고 끈다. 메인 창의 ■는
+        # `stopBatch`로 끈다
         self.batchWaiting = False
         self._dropped: dict[QObject, QObject] = {}  # 그만둔 조회 — 중계 → 작업. 결과가 오면 놓는다
 
@@ -132,13 +132,20 @@ class CardLookup(QObject):
         start_job(self._pool, job)
 
     def cancel(self, item: ContentItem) -> None:
-        """그 카드의 조회를 그만둔다 — 카드가 지워진다. 카드는 대기로 돌아가고 결과는 버린다."""
+        """그 카드의 조회를 그만둔다 — 카드가 지워졌거나 배치를 멈췄다. 카드는 대기로 돌아가고 결과는 버린다."""
         entry = self._running.pop(item, None)
         if entry is None:
             return
         job, relay, _then = entry
         self._dropped[relay] = job
         item.downloadState = DownloadState.WAITING
+
+    def stopBatch(self) -> None:
+        """배치를 멈췄다 — 받으려던 카드의 조회를 그만두고 대기로 돌린다. 편집하려는 조회는 그대로 둔다."""
+        self.batchWaiting = False
+        for item in [item for item, (_, _, then) in self._running.items() if then is None]:
+            self.cancel(item)
+            self._model.notifyChanged(item)
 
     def _take(self, item: ContentItem, relay: QObject) -> tuple | None:
         """끝난 조회를 목록에서 뺀다. 그만둔 조회면 None."""

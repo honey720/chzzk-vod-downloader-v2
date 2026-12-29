@@ -181,7 +181,15 @@ def _stream_text(stream: StreamKey | None) -> str | None:
 
 
 def _stream_of(text: str | None) -> StreamKey | None:
-    return None if text is None else StreamKey(**json.loads(text))
+    """저장한 스트림. 숫자가 아닌 값은 여기서 거른다 — 두면 재조회한 목록과 비교할 때 예외가 난다."""
+    if text is None:
+        return None
+    stream = StreamKey(**json.loads(text))
+    optional = (stream.frame_rate, stream.bandwidth, stream.average_bandwidth)
+    numbers = (stream.width, stream.height, *(value for value in optional if value is not None))
+    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in numbers):
+        raise ValueError("a stream value is not a number")
+    return stream
 
 
 def _rate_text(rate: Fraction | None) -> str | None:

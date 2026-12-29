@@ -93,12 +93,26 @@ def available() -> bool:
 def load_cards() -> list[CardRow]:
     """저장된 카드를 추가된 차례대로 모두 읽는다. 값은 검증하지 않는다.
 
+    UTF-8이 아닌 글은 바이트 그대로 둔다 — 예외로 두면 깨진 카드 하나 때문에 한 장도 읽지 못한다.
+
     Raises:
         sqlite3.Error: DB를 읽지 못했다
         OSError: 데이터 폴더를 만들지 못했다
     """
-    rows = settings.use_database(lambda conn: conn.execute(_SELECT).fetchall())
+
+    def read(conn: sqlite3.Connection) -> list[tuple]:
+        conn.text_factory = _text_or_bytes
+        return conn.execute(_SELECT).fetchall()
+
+    rows = settings.use_database(read)
     return [] if rows is settings.IN_MEMORY else [CardRow(*row) for row in rows]
+
+
+def _text_or_bytes(value: bytes) -> str | bytes:
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        return value
 
 
 def write_cards(changes: Mapping[int, CardRow | None]) -> int | None:

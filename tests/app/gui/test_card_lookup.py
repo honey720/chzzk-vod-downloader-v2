@@ -250,6 +250,50 @@ def test_stop_during_a_lookup_does_not_start_the_card(qtbot, restored, site, sta
     assert started == []
 
 
+def test_stopped_lookup_does_not_fail_the_card(qtbot, restored, site, started) -> None:
+    """중지한 뒤 조회가 실패로 끝나도 카드는 대기로 남아야 한다.
+
+    조회 중에 중지 -> 바로 대기, 조회 실패가 도착한 뒤에도 대기 · 저장된 상태 waiting
+    """
+    site.gate.clear()
+    site.errors["100"] = "Failed to get DASH manifest"
+    win = restored({})
+    [item] = _items(win)
+    win.downloadButton.click()
+    qtbot.waitUntil(lambda: site.asked == ["100"])
+    win.stopButton.click()
+    assert item.downloadState is DownloadState.WAITING
+    site.gate.set()
+    qtbot.waitUntil(lambda: not win.contentManager.lookups._dropped)
+
+    assert item.downloadState is DownloadState.WAITING
+    assert [card["state"] for card in saved_cards()] == ["waiting"]
+
+
+def test_card_keeps_its_place_when_its_first_lookup_ends(qtbot, restored, site, tmp_path) -> None:
+    """새 카드의 조회가 끝나는 사이에 지운 카드를 되돌리면 제자리로 돌아와야 한다.
+
+    조회 중인 A · 카드 B -> B 지움 -> A 조회 끝남 -> 되돌리기 -> A · B 차례
+    """
+    site.gate.clear()
+    win = restored()
+    manager = win.contentManager
+    manager.fetchContent("https://chzzk.naver.com/video/100", {}, str(tmp_path))
+    qtbot.waitUntil(lambda: site.asked == ["100"])
+    url = "https://chzzk.naver.com/video/200"
+    metadata = {"title": "B", "channelName": "", "createdDate": "", "duration": 60}
+    second = ContentItem(url, metadata, [["720", "u"]], None, "", str(tmp_path), "video", None)
+    manager.model.addItem(second)
+    [first, _] = _items(win)
+    manager.removeItems([second])
+    site.gate.set()
+    qtbot.waitUntil(lambda: _items(win) != [first])
+    [done] = _items(win)
+
+    manager.undoRemove()
+    assert _items(win) == [done, second]
+
+
 def test_unverified_sections_are_checked_again(qtbot, restored, site, monkeypatch) -> None:
     """길이를 확인하지 못한 구간 카드는 재조회 뒤 구간을 다시 맞춰야 한다. -> 맞추기 요청 1번"""
     win = restored({"sections": sections_json((1.0, 2.0), check="unverified")})

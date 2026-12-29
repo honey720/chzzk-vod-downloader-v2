@@ -277,6 +277,27 @@ def test_broken_card_is_skipped_alone(qtbot, seed, caplog: pytest.LogCaptureFixt
     assert len(saved_cards()) == 3
 
 
+def test_text_that_is_not_utf8_breaks_only_its_card(qtbot, seed) -> None:
+    """제목이 UTF-8이 아닌 카드는 그 카드만 빠지고 저장은 계속되어야 한다.
+
+    A · 제목이 0x80인 카드 -> 목록 A, 새 카드를 더하면 DB에 세 장
+    """
+    seed([{"id": 1, "title": "A"}, {"id": 2}])
+    conn = sqlite3.connect(settings_module.database_path())
+    conn.execute("UPDATE cards SET title = CAST(X'80' AS TEXT) WHERE id = 2")
+    conn.commit()
+    conn.close()
+
+    win = _open(qtbot)
+    assert _titles(win) == ["A"]
+    _add(win, "새 카드")
+
+    conn = sqlite3.connect(settings_module.database_path())
+    saved = conn.execute("SELECT id, CAST(title AS BLOB) FROM cards ORDER BY id").fetchall()
+    conn.close()
+    assert saved == [(1, b"A"), (2, b"\x80"), (3, "새 카드".encode())]
+
+
 def test_section_check_in_progress_comes_back_as_unverified(qtbot, seed) -> None:
     """길이를 확인하던 구간 카드는 확인하지 못한 것으로 되살아나야 한다. pending -> unverified"""
     seed([{"id": 1, "sections": sections_json((1.0, 2.0), check="pending")}])

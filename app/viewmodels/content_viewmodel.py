@@ -396,6 +396,7 @@ class ContentViewModel(QObject):
         item.preferred_resolution = preferred
         # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
         fill_file_name(item, template or "", added_day)
+        item.position = placeholder.position  # 되돌리기가 이 값으로 자리를 찾는다
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -734,7 +735,7 @@ class ContentViewModel(QObject):
         self.itemStarted.emit(item)
 
     def stop(self, item) -> None:
-        self.lookups.batchWaiting = False  # 배치를 멈췄다 — 재조회가 끝나도 이어 가지 않는다 (#228)
+        self.lookups.stopBatch()
         self.itemStopped.emit(item)
 
     def pause(self, item) -> None:
