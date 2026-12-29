@@ -157,7 +157,6 @@ def _changed_settings(tmp_path: Path) -> dict:
         "theme": "light",
         "verboseLog": True,
         "checkUpdates": False,
-        "dismissedUpdate": "2.13.0",
     }
 
 

@@ -1208,8 +1208,8 @@ The language changes the next time you open the app.</source>
         <translation>릴리즈 페이지 열기</translation>
     </message>
     <message>
-        <source>Dismiss this version</source>
-        <translation>이 버전 알림 닫기</translation>
+        <source>Close</source>
+        <translation>닫기</translation>
     </message>
     <message>
         <source>New version {0}</source>

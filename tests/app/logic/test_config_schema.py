@@ -48,7 +48,6 @@ VALID = {
     "finishNotice": False,
     "verboseLog": True,
     "checkUpdates": False,
-    "dismissedUpdate": "2.13.0",
 }
 
 
@@ -201,11 +200,9 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
             ("finishNotice", None),
             ("verboseLog", "true"),
             ("verboseLog", None),
-            # 켤 때 새 버전 확인 · 닫은 버전(#919)
+            # 켤 때 새 버전 확인(#919)
             ("checkUpdates", 1),
             ("checkUpdates", None),
-            ("dismissedUpdate", 213),
-            ("dismissedUpdate", None),
         ),
     )
     def test_the_key_falls_back_and_the_rest_is_preserved(self, key, broken, caplog) -> None:

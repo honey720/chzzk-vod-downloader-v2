@@ -82,7 +82,7 @@ class _TwoTextButton(QPushButton):
 class UpdateNotice(QWidget):
     """메뉴바의 새 버전 알림 — 「새 버전 2.13.0」 버튼과 닫기 버튼 (#919).
 
-    새 버전이 있고 그 버전의 알림을 닫지 않았을 때만 보인다. 초점을 가져가지 않는다. 메뉴바가 좁으면 버전만 보인다.
+    새 버전이 있고 이번 실행에서 알림을 닫지 않았을 때만 보인다. 초점을 가져가지 않는다. 메뉴바가 좁으면 버전만 보인다.
     """
 
     closing = Signal()  # 닫기 버튼을 눌렀다 — 숨기 전에 낸다(숨으면 초점이 옆 버튼으로 넘어간다)
@@ -112,8 +112,8 @@ class UpdateNotice(QWidget):
     def retranslateUi(self) -> None:
         """바뀌지 않는 글 — 툴팁 · 접근성 이름."""
         self.openButton.setToolTip(self.tr("Open the release page"))
-        self.closeButton.setToolTip(self.tr("Dismiss this version"))
-        self.closeButton.setAccessibleName(self.tr("Dismiss this version"))
+        self.closeButton.setToolTip(self.tr("Close"))
+        self.closeButton.setAccessibleName(self.tr("Close"))
 
     def _refresh(self) -> None:
         """알릴 릴리즈가 있으면 글을 넣고 보인다. 없으면 숨고 글을 비운다."""

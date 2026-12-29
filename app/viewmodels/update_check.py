@@ -17,7 +17,6 @@ from app.system.thread_handoff import MainCall
 logger = logging.getLogger(__name__)
 
 CHECK_KEY = "checkUpdates"  # 설정 키 — 켤 때 확인하기
-DISMISSED_KEY = "dismissedUpdate"  # 설정 키 — 사용자가 알림을 닫은 버전
 
 
 class CheckState(StrEnum):
@@ -50,7 +49,7 @@ class UpdateCheck(QObject):
     되고 `failure`에 까닭이 남는다. 도는 동안 다시 부르면 요청을 더 보내지 않는다.
     """
 
-    changed = Signal()  # 상태 · 최신 릴리즈 · 닫은 버전 가운데 하나가 바뀌었다
+    changed = Signal()  # 상태 · 최신 릴리즈 · 알림 닫힘 가운데 하나가 바뀌었다
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -60,6 +59,7 @@ class UpdateCheck(QObject):
             None  # 마지막으로 읽은 최신 릴리즈 — 뒤의 실패로 지워지지 않는다
         )
         self._asked = False  # 도는 확인을 사용자가 눌렀는지 — 참이면 실패를 보인다
+        self._closed = False  # 사용자가 알림을 닫았는지 — 저장하지 않아 다시 켜면 알림이 보인다
 
     def checkAtStart(self) -> None:
         """앱을 켤 때 한 번 부른다 — 「켤 때 확인하기」를 껐으면 요청을 보내지 않는다."""
@@ -67,7 +67,10 @@ class UpdateCheck(QObject):
             self._check()
 
     def checkNow(self) -> None:
-        """사용자가 「지금 확인」을 눌렀다 — 켤 때의 확인이 아직 돌면 그 결과를 기다린다."""
+        """사용자가 「지금 확인」을 눌렀다 — 켤 때의 확인이 아직 돌면 그 결과를 기다린다.
+
+        릴리즈를 읽으면 닫은 알림도 다시 보인다. 실패하면 닫힌 그대로다.
+        """
         self._asked = True
         self._check()
 
@@ -78,19 +81,12 @@ class UpdateCheck(QObject):
         )
 
     def notice(self) -> Release | None:
-        """메인 창에 알릴 릴리즈 — 새것이 없거나 사용자가 그 버전의 알림을 닫았으면 None."""
-        if not self.hasNewer() or self.release.version == settings.load_setting(DISMISSED_KEY):
-            return None
-        return self.release
+        """메인 창에 알릴 릴리즈 — 새것이 없거나 사용자가 알림을 닫았으면 None."""
+        return self.release if self.hasNewer() and not self._closed else None
 
     def dismiss(self) -> None:
-        """지금 알림을 닫는다 — 같은 버전은 다음 실행에서도 다시 알리지 않는다."""
-        if self.release is not None:
-            settings.update_settings({DISMISSED_KEY: self.release.version})
-            self.changed.emit()
-
-    def onSettingsReset(self) -> None:
-        """설정을 초기화한 뒤 부른다 — 닫은 버전이 지워져 알림이 다시 보일 수 있다."""
+        """이번 실행에서만 알림을 닫는다 — 앱을 다시 켜거나 「지금 확인」을 누르면 다시 보인다."""
+        self._closed = True
         self.changed.emit()
 
     def _check(self) -> None:
@@ -110,7 +106,9 @@ class UpdateCheck(QObject):
         self.changed.emit()
 
     def _onRelease(self, release: Release) -> None:
-        """메인 스레드 — 최신 릴리즈가 왔다."""
+        """메인 스레드 — 최신 릴리즈가 왔다. 사용자가 누른 확인이면 닫은 알림을 다시 보인다."""
+        if self._asked:
+            self._closed = False
         self._asked = False
         self.release = release
         self.state = CheckState.DONE

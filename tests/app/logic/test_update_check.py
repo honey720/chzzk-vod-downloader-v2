@@ -197,26 +197,49 @@ def test_no_notice_without_a_newer_release(
     assert (updates.state, updates.notice()) == (CheckState.DONE, None)
 
 
-def test_a_dismissed_version_stays_dismissed_until_the_next_one(
+def test_a_closed_notice_comes_back_in_the_next_run(
     source: Source, settle: Callable[[UpdateCheck], None]
 ) -> None:
-    """닫은 알림은 다음 실행에서도 같은 버전으로 뜨지 않고, 더 새 버전이면 떠야 한다.
+    """알림을 닫으면 이번 실행에서만 숨고, 설정에 남지 않으며, 다음 실행에서 다시 떠야 한다.
 
-    9.1.0 닫음 -> 새 UpdateCheck의 알림 None(hasNewer는 참), 최신이 9.1.1이면 알림 9.1.1
+    9.1.0 닫음 -> 알림 None · hasNewer 참 · changed 1번 · 설정 행 0, 새 UpdateCheck의 확인 -> 알림 9.1.0
+    """
+    write_settings({})
+    updates = UpdateCheck()
+    updates.checkAtStart()
+    settle(updates)
+    heard: list[Release | None] = []
+    updates.changed.connect(lambda: heard.append(updates.notice()))
+    updates.dismiss()
+    assert heard == [None]
+    assert updates.hasNewer()
+    assert read_settings() == {}
+
+    again = UpdateCheck()
+    again.checkAtStart()
+    settle(again)
+    assert again.notice() == NEW
+
+
+def test_check_now_brings_a_closed_notice_back(
+    source: Source, settle: Callable[[UpdateCheck], None]
+) -> None:
+    """알림을 닫은 뒤 「지금 확인」이 새 버전을 읽으면 다시 뜨고, 실패하면 닫힌 그대로여야 한다.
+
+    닫음 → 답을 막은 확인 · 연결 실패 -> 도는 동안과 실패 뒤 알림 None, 다시 눌러 성공 -> 알림 9.1.0
     """
     updates = UpdateCheck()
     updates.checkAtStart()
     settle(updates)
     updates.dismiss()
-    assert updates.notice() is None
-    assert read_settings() == {"dismissedUpdate": "9.1.0"}
-
-    again = UpdateCheck()
-    again.checkAtStart()
-    settle(again)
-    assert again.hasNewer() and again.notice() is None
-
-    source.outcome = Release("9.1.1", NEW.page)
-    again.checkNow()
-    settle(again)
-    assert again.notice() == source.outcome
+    source.outcome = OFFLINE
+    source.gate.clear()
+    updates.checkNow()
+    assert (updates.state, updates.notice()) == (CheckState.CHECKING, None)
+    source.gate.set()
+    settle(updates)
+    assert (updates.state, updates.notice()) == (CheckState.FAILED, None)
+    source.outcome = NEW
+    updates.checkNow()
+    settle(updates)
+    assert updates.notice() == NEW

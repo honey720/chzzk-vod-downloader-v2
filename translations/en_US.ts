@@ -1213,8 +1213,8 @@ The language changes the next time you open the app.</translation>
         <translation>Open the release page</translation>
     </message>
     <message>
-        <source>Dismiss this version</source>
-        <translation>Dismiss this version</translation>
+        <source>Close</source>
+        <translation>Close</translation>
     </message>
     <message>
         <source>New version {0}</source>

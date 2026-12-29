@@ -25,14 +25,12 @@ from app.viewmodels.update_check import CheckState, UpdateCheck
 from app.views.main_window import VodDownloader
 from app.views.settings_dialog import SettingDialog
 from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
-    _answer_reset,
-    _press,
     make_window,
     sandbox,
 )
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.window_resize import resize_synced
-from tests.support.settings_db import read_settings, write_settings
+from tests.support.settings_db import write_settings
 
 ROOT = Path(__file__).resolve().parents[3]
 WAIT_MS = 5000  # 워커 스레드의 답을 기다리는 한도(ms)
@@ -136,41 +134,49 @@ def test_a_newer_release_shows_in_the_menu_bar_and_opens_its_page(
     assert button.isVisible()
 
 
-def test_dismissing_hides_the_notice_for_good(
+def test_closing_hides_the_notice_until_the_next_run(
     make_window: Callable[[], VodDownloader],  # noqa: F811
     qtbot: QtBot,
     answers: list,
     opened_urls: list[str],
 ) -> None:
-    """닫기 버튼을 누르면 알림이 사라지고 다음 실행에서도 뜨지 않아야 한다.
+    """닫기 버튼을 누르면 알림이 사라지고, 다음 실행에서는 다시 떠야 한다.
 
-    ✕ 누름 -> 숨음 · 연 주소 없음 · 초점은 목록 쪽, 새 본 창에서 다시 확인 -> 숨음
+    닫기 버튼 툴팁 · 접근성 이름 「Close」, ✕ 누름 -> 숨음 · 연 주소 없음 · 초점은 목록 쪽,
+    새 본 창에서 다시 확인 -> 보임
     """
     window = _started(qtbot, make_window())
-    _click(window.updateNotice.closeButton)
+    close = window.updateNotice.closeButton
+    assert (close.toolTip(), close.accessibleName()) == ("Close", "Close")
+    _click(close)
     assert not window.updateNotice.isVisible()
     assert opened_urls == []
     assert QApplication.focusWidget() not in window.updateNotice.findChildren(QWidget)
     assert not window.settingsButton.hasFocus()
-    assert read_settings()["dismissedUpdate"] == "9.1.0"
     again = _started(qtbot, make_window())
-    assert again.updateCheck.hasNewer(), "전제 — 새 버전은 그대로 있다"
-    assert not again.updateNotice.isVisible()
+    assert again.updateNotice.isVisible()
 
 
-def test_a_settings_reset_brings_the_dismissed_notice_back(
+def test_check_now_in_settings_brings_the_closed_notice_back(
     make_window: Callable[[], VodDownloader],  # noqa: F811
     qtbot: QtBot,
     answers: list,
 ) -> None:
-    """알림을 닫은 뒤 설정을 초기화하면 다시 확인하지 않아도 알림이 보여야 한다.
+    """알림을 닫은 뒤 설정 창에서 「지금 확인」을 누르면 메뉴바에 알림이 다시 보여야 한다.
 
-    9.1.0 알림 닫음 -> 숨음, 설정 창에서 초기화 -> 알림 보임 · 글에 9.1.0
+    9.1.0 알림 닫음 -> 숨음, 설정 창에서 지금 확인 → 9.1.0 -> 알림 보임 · 글에 9.1.0
     """
     window = _started(qtbot, make_window())
     _click(window.updateNotice.closeButton)
     assert not window.updateNotice.isVisible()
-    _in_settings(window, lambda dialog: _answer_reset(dialog, _press("resetConfirm")))
+
+    def check(dialog: SettingDialog) -> None:
+        dialog.showTab(4)
+        _click(dialog.latestVersion.checkButton)
+        _settle(qtbot, window.updateCheck)
+        dialog.cancelButton.click()
+
+    _in_settings(window, check)
     assert window.updateNotice.isVisible()
     assert "9.1.0" in window.updateNotice.openButton.text()
 
