@@ -302,18 +302,18 @@ def _isolate_real_config(tmp_path, monkeypatch) -> None:
 
 @pytest.fixture
 def restores_cards() -> None:
-    """이 픽스처를 쓰는 테스트의 메인 창은 저장된 카드를 되살린다 (#228)."""
+    """이 픽스처를 쓰는 테스트의 메인 창은 카드를 저장하고 되살린다 (#228)."""
 
 
 @pytest.fixture(autouse=True)
-def _no_restored_cards(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """메인 창이 저장된 카드를 되살리지 않게 한다 — 되살리기를 재는 테스트는 `restores_cards`를 쓴다 (#228).
+def _no_saved_cards(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """메인 창이 카드를 저장하지도 되살리지도 않게 한다 — 저장을 재는 테스트는 `restores_cards`를 쓴다 (#228).
 
-    한 테스트가 메인 창을 여러 번 만들면 뒤에 만든 창이 앞 창의 카드를 되살려, 테스트가 정한 카드 수와
-    모양이 달라진다. 저장은 막지 않는다.
+    한 테스트가 메인 창을 여러 번 만들면 뒤에 만든 창이 앞 창의 카드를 되살려 카드 수가 달라진다. 카드를
+    수백 장 넣는 테스트는 한 장마다 디스크에 쓰느라 느린 디스크에서 시간 제한을 넘는다.
     """
     if "restores_cards" not in request.fixturenames:
-        monkeypatch.setattr(card_store, "load_cards", list)
+        monkeypatch.setattr(card_store, "available", lambda: False)
 
 
 @pytest.fixture(autouse=True)
