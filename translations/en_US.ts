@@ -493,6 +493,53 @@ Part of the video kept arriving incomplete from the server. Try again later.</tr
     </message>
 </context>
 <context>
+    <name>RunningAppNotice</name>
+    <message>
+        <source>Close</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>Another version of the app is running.</source>
+        <translation>Another version of the app is running.</translation>
+    </message>
+    <message>
+        <source>Running version: {0}</source>
+        <translation>Running version: {0}</translation>
+    </message>
+    <message>
+        <source>Version you opened: {0}</source>
+        <translation>Version you opened: {0}</translation>
+    </message>
+    <message>
+        <source>The running app is downloading. Quitting it stops the download.</source>
+        <translation>The running app is downloading. Quitting it stops the download.</translation>
+    </message>
+    <message>
+        <source>Quit It and Open This Version</source>
+        <translation>Quit It and Open This Version</translation>
+    </message>
+    <message>
+        <source>The app is already running but does not respond.</source>
+        <translation>The app is already running but does not respond.</translation>
+    </message>
+    <message>
+        <source>If it is downloading, quitting it stops the download.</source>
+        <translation>If it is downloading, quitting it stops the download.</translation>
+    </message>
+    <message>
+        <source>Quit It and Open Again</source>
+        <translation>Quit It and Open Again</translation>
+    </message>
+    <message>
+        <source>Could not quit the running app.</source>
+        <translation>Could not quit the running app.</translation>
+    </message>
+    <message>
+        <source>Quit it yourself, then open the app again.</source>
+        <translation>Quit it yourself, then open the app again.</translation>
+    </message>
+</context>
+<context>
     <name>SaveLocationButton</name>
     <message>
         <source>(missing)</source>

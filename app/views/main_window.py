@@ -203,6 +203,9 @@ class VodDownloader(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.quitAgreed = (
+            False  # 새로 켠 앱에서 이 앱을 끝내기로 했다 — 닫을 때 다시 묻지 않는다 (#917)
+        )
         # 좁은 폭 모양 단계(#529) — 헤더바 1줄(0 저장 위치 글 · 1 아이콘), 하단바(뺀 칸 수). 헤더바 2줄은 단계가
         # 없다 — 창 최소폭에서도 정렬이 글 모양으로 들어간다(#710)
         self._urlRowLevel = 0
@@ -1817,24 +1820,27 @@ class VodDownloader(QMainWindow):
         self.setStopButtonEnable(True)
         self._syncDownloadButton()
 
+    def _confirmQuit(self) -> bool:
+        """받는 중에 닫으려 한다 — 끝낼지 묻는다. 묻는 사이 새로 켠 앱에서 끝내기로 했으면 그대로 끝낸다 (#917)."""
+        self._bringToFront()  # 확인 창 전에 본 창을 앞으로 — 최소화 · 가려진 창이 묻는 것을 보이게(#523)
+        reply = QMessageBox.warning(
+            self,
+            self.tr("Downloading"),
+            self.tr("Download is in progress. Do you want to quit?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return reply != QMessageBox.No or self.quitAgreed
+
     def closeEvent(self, event) -> None:
         """
         창을 닫을 때 실행되는 이벤트
         """
         if self.downloadViewModel.isDownloading():
-            self._bringToFront()  # 확인 창 전에 본 창을 앞으로 — 최소화 · 가려진 창이 묻는 것을 보이게(#523)
-            reply = QMessageBox.warning(
-                self,
-                self.tr("Downloading"),
-                self.tr("Download is in progress. Do you want to quit?"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if reply == QMessageBox.No:
+            if not self.quitAgreed and not self._confirmQuit():
                 event.ignore()  # 창 닫기 취소
                 return
-            else:
-                self.stopDownload()
+            self.stopDownload()
         # 자식 엔진 프로세스를 끝낸다 (#825) — 같은 프로세스 엔진(기본)이면 할 일이 없다
         self.downloadViewModel.shutdownEngine()
         # 카드 기록의 moov 파일은 엔진이 멈춘 뒤에 지운다 — stopDownload가 엔진의 끝을 상한까지

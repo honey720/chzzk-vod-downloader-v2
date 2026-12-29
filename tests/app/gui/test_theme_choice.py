@@ -517,6 +517,7 @@ _START = textwrap.dedent(
     sys.path.insert(0, {root!r})
     import app.theme as theme
     import app.views.main_window as main_window
+    from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QApplication
     from tests.support.settings_db import write_settings
 
@@ -527,8 +528,9 @@ _START = textwrap.dedent(
         print("apply", scheme)
         apply(app, scheme, path)
 
-    class Window:
+    class Window(QObject):
         def __init__(self):
+            super().__init__()
             print("window", theme._current_scheme, theme.theme_choice())
 
     theme.apply_color_scheme = noted

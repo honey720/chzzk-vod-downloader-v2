@@ -43,6 +43,7 @@ from typing import Protocol
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 
 from app.system import settings
+from app.system.instance_lock import note_engine
 from app.system.platform_adapter import begin_background_work, end_background_work
 from app.system.process_memory import log_process_memory
 from app.system.user_activity import user_interacting
@@ -1037,7 +1038,10 @@ def _child_or_in_process(data_dir: str) -> ChildProcessTransport | InProcessTran
         logger.warning("엔진: 설정이 메모리 모드라 자식 프로세스 대신 같은 프로세스로 받는다")
         return _in_process_engine(_engine_service())()
     logger.info("엔진: 자식 프로세스 전송")
-    return ChildProcessTransport.launch(data_dir)
+    transport = ChildProcessTransport.launch(data_dir)
+    # 이 앱이 응답하지 않아 새로 켠 앱이 끝낼 때 엔진도 함께 끝내게 적어 둔다 (#917)
+    note_engine(transport.process.pid)
+    return transport
 
 
 def _in_process_engine(service: DownloadService) -> Callable[[], InProcessTransport]:
