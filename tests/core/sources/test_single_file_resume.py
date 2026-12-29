@@ -7,7 +7,6 @@
 import dataclasses
 import json
 import threading
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -78,7 +77,25 @@ class Resumable(Run):
         return [line.split(", reopened")[0] for line in lines]
 
 
-def suspended(folder: Path, monkeypatch, vod: Vod | None = None) -> Resumable:
+class WatchedLock:
+    """다른 스레드가 쥐고 있어 기다리기 시작한 스레드가 생기면 waited로 알리는 잠금."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.waited = threading.Event()
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self.waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_error: object) -> None:
+        self._lock.release()
+
+
+def suspended(
+    folder: Path, monkeypatch, vod: Vod | None = None, playlist: str | None = None
+) -> Resumable:
     """HELD개를 받은 뒤 suspend로 멈춘 실행."""
     release, held = threading.Event(), threading.Semaphore(0)
     received = threading.Event()
@@ -93,7 +110,7 @@ def suspended(folder: Path, monkeypatch, vod: Vod | None = None) -> Resumable:
 
         return Response(request.body, before=hold)
 
-    run = Resumable(folder, monkeypatch, reply, vod=vod)
+    run = Resumable(folder, monkeypatch, reply, vod=vod, playlist=playlist)
     note = run.engine._note_received
 
     def noted(index: int, size: int) -> None:
@@ -263,25 +280,34 @@ def test_suspend_is_refused_once_the_file_gets_its_name(tmp_path: Path, monkeypa
 
 
 def test_finishing_waits_until_suspend_has_stopped_the_run(tmp_path: Path, monkeypatch) -> None:
-    """suspend가 상태를 바꾸는 사이에 완성이 끝까지 와도 실패하지 않고 받던 파일을 남겨야 한다."""
+    """suspend가 상태를 바꾸는 사이에 완성이 끝까지 와도 실패하지 않고 받던 파일을 남겨야 한다.
+
+    suspend는 완성 쪽이 잠금을 기다리기 시작하거나 실행이 끝난 뒤에 상태를 바꾼다
+    """
     run = Resumable(tmp_path, monkeypatch)
+    lock = run.engine._suspend_lock = WatchedLock()
     stop, begin = run.data.model.stop, run.engine._begin_publish
     entered = threading.Event()
+    suspending = threading.Thread(target=run.engine.suspend, daemon=True)
 
-    def slow_stop() -> bool:
+    def late_stop() -> bool:
         entered.set()
-        time.sleep(0.3)  # 표시를 세운 뒤 상태를 바꾸기 전의 틈을 넓힌다
+        assert lock.waited.wait(JOIN_SECONDS)
         return stop()
 
     def begin_publish() -> None:
-        monkeypatch.setattr(run.data.model, "stop", slow_stop)
-        threading.Thread(target=run.engine.suspend, daemon=True).start()
+        monkeypatch.setattr(run.data.model, "stop", late_stop)
+        suspending.start()
         assert entered.wait(JOIN_SECONDS)
         begin()
 
     monkeypatch.setattr(run.engine, "_begin_publish", begin_publish)
     run.run()
+    in_time = lock.waited.is_set()
+    lock.waited.set()  # 완성 쪽이 기다리지 않고 끝났으면 suspend를 여기서 푼다
+    suspending.join(JOIN_SECONDS)
 
+    assert in_time, "완성이 suspend를 기다리지 않았다"
     assert run.failures == []
     assert run.left() == ["out.cvdpart"]
 
@@ -290,28 +316,30 @@ def test_stop_that_beats_a_suspend_removes_the_file(tmp_path: Path, monkeypatch)
     """suspend가 상태를 확인한 뒤 정지가 먼저 되면 suspend는 거짓이고 받던 파일이 없어야 한다."""
     run = Resumable(tmp_path, monkeypatch)
     stop, begin = run.data.model.stop, run.engine._begin_publish
+    lock = run.engine._suspend_lock = WatchedLock()
     stopped = threading.Event()
     answers: list[bool] = []
+    suspending = threading.Thread(target=lambda: answers.append(run.engine.suspend()), daemon=True)
 
     def late_stop() -> bool:
         stop()  # 다른 스레드의 정지가 먼저 상태를 바꿨다
         stopped.set()
-        time.sleep(0.3)  # suspend의 답이 정해지기 전에 정리가 시작될 틈을 넓힌다
+        assert lock.waited.wait(JOIN_SECONDS)  # 정리가 suspend의 답을 기다리기 시작했다
         return stop()
 
     def begin_publish() -> None:
         monkeypatch.setattr(run.data.model, "stop", late_stop)
-        suspending = threading.Thread(target=lambda: answers.append(run.engine.suspend()))
         suspending.start()
         assert stopped.wait(JOIN_SECONDS)
-        threads.append(suspending)
         begin()
 
-    threads: list[threading.Thread] = []
     monkeypatch.setattr(run.engine, "_begin_publish", begin_publish)
     run.run()
-    threads[0].join(JOIN_SECONDS)
+    in_time = lock.waited.is_set()
+    lock.waited.set()  # 정리가 기다리지 않고 끝났으면 suspend를 여기서 푼다
+    suspending.join(JOIN_SECONDS)
 
+    assert in_time, "정리가 suspend의 답을 기다리지 않았다"
     assert answers == [False]
     assert run.left() == []
 
@@ -452,6 +480,31 @@ def test_changed_playlist_is_received_from_the_start(tmp_path: Path, monkeypatch
     """세그먼트 수가 같아도 재생 목록의 길이가 다르면 처음부터 받아야 한다."""
     first = suspended(tmp_path, monkeypatch)
     playlist = playlist_of().replace("#EXTINF:1.000,", "#EXTINF:1.001,", 1)
+    second = Resumable(tmp_path, monkeypatch, record=first.points[-1], playlist=playlist).run()
+
+    assert_complete(second)
+    assert sorted(second.session.requests) == list(range(COUNT))
+    assert second.resume_lines == ["Resume: starting over - playlist changed"]
+
+
+def _with_first_durations(first: str, second: str) -> str:
+    """앞의 두 세그먼트의 길이(초)만 바꾼 재생 목록."""
+    text = playlist_of()
+    for seconds in (first, second):
+        text = text.replace("#EXTINF:1.000,", f"#EXTINF:{seconds},", 1)
+    return text
+
+
+@pytest.mark.parametrize("changed", [("3.0", "3.0"), ("4.0", "2.0")], ids=["boundary", "order"])
+def test_playlist_with_other_boundaries_is_received_from_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: tuple[str, str]
+) -> None:
+    """세그먼트 수와 길이의 합이 같아도 경계나 차례가 다르면 처음부터 받아야 한다.
+
+    첫 두 세그먼트 2초 · 4초 -> 3초 · 3초, 4초 · 2초
+    """
+    first = suspended(tmp_path, monkeypatch, playlist=_with_first_durations("2.0", "4.0"))
+    playlist = _with_first_durations(*changed)
     second = Resumable(tmp_path, monkeypatch, record=first.points[-1], playlist=playlist).run()
 
     assert_complete(second)
