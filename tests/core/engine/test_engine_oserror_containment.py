@@ -191,6 +191,9 @@ class _ExplodingEngine:
     def __init__(self, **kwargs) -> None:
         pass
 
+    def set_on_resume_point(self, callback) -> None:
+        """이어받기 기록을 만들지 않는다 (#190)."""
+
     def run(self) -> Never:
         raise RuntimeError("엔진이 처리하지 못한 예외 (테스트 주입)")
 
