@@ -77,7 +77,6 @@ from core.sources.corrupt_response import (
 )
 from core.sources.single_file_downloader import SingleFileDownloader
 from core.utils.paths import choose_temp_dir, release_output_paths
-from core.utils.stop import StopRequested
 
 
 # 초기화 세그먼트를 다시 받게 하는 예외 — 본문이 잘려 왔다는 뜻인 것만 (#321).
@@ -190,8 +189,6 @@ class M3U8Downloader(SingleFileDownloader):
         self._reset_single_file()
         if content.selections:
             return self._prepare_sections(content)
-        if self._suspending:
-            raise StopRequested  # 준비하기 전에 suspend를 받아들였다 — 요청할 것이 없다 (#190)
         response = get_thread_session().get(self.s.base_url, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         check_playlist_keys(response.text)

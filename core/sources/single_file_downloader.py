@@ -134,7 +134,13 @@ class SingleFileDownloader(BaseDownloader):
     # ============ 준비 ============
 
     def _reset_single_file(self) -> None:
-        """앞 실행의 상태를 지운다 — 준비를 시작할 때 부른다."""
+        """앞 실행의 상태를 지운다 — 준비를 시작할 때 부른다.
+
+        Raises:
+            StopRequested: 준비하기 전에 suspend를 받아들인 경우 — 요청할 것이 없다
+        """
+        if self._suspending:
+            raise StopRequested
         self._refusal = "not planned"
         self._board = self._part_path = None
         self._used = False
@@ -271,7 +277,10 @@ class SingleFileDownloader(BaseDownloader):
         if board is None:
             return
         self._reported_at = self._now()
-        self._on_resume_point(whole_record(self.s.content, self._durations, board.file.received()))
+        received = board.file.received()
+        self._on_resume_point(
+            whole_record(self.s.content, self._durations, received, self.temp_dir)
+        )
 
     def emit_progress(self) -> None:
         """진행을 알리고, 때가 됐으면 이어받기 기록도 알린다."""

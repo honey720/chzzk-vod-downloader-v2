@@ -61,6 +61,10 @@ class FakeEngine:
     def emit_progress(self) -> None:
         self.final_progress_calls += 1
 
+    def set_on_resume_point(self, callback) -> None:
+        """BaseDownloader의 이어받기 기록 콜백 등록을 흉내 낸다 (#190)."""
+        self.on_resume_point = callback
+
     def set_key_resolver(self, resolver) -> None:
         """BaseDownloader의 키 리졸버 주입 계약을 흉내 낸다 (#57)."""
         self.key_resolver = resolver
@@ -445,6 +449,23 @@ class TestLifecycleAndCallbacks:
         assert notified == []
         assert engine.final_progress_calls == 0
         assert handle.state is DownloadState.WAITING
+
+    def test_pause_reports_a_resume_point(self, file_factory: FakeEngineFactory) -> None:
+        """받는 중에 일시정지하면 그때까지의 이어받기 기록을 한 번 알려야 한다 (#190)."""
+        records: list[object] = []
+        service = DownloadService()
+        handle = service.submit(_make_content(), on_resume_point=records.append)
+        engine = _first(file_factory)
+        assert engine.started.wait(WAIT)
+        record = object()
+        engine.report_resume_point = lambda: engine.on_resume_point(record)
+
+        handle.pause()
+        reported = list(records)
+        _finish(engine)
+
+        assert handle.wait(WAIT)
+        assert reported == [record]
 
     def test_pause_before_the_finish_transition_still_notifies_finished(
         self, file_factory: FakeEngineFactory

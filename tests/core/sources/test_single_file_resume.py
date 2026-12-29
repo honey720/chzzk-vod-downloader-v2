@@ -7,7 +7,7 @@
 import dataclasses
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -28,10 +28,13 @@ from tests.core.sources.test_single_file_downloader import (
     Response,
     Run,
     assert_complete,
+    erased,
+    longer,
     make_vod,
     passthrough,
     playlist_of,
     plain,
+    quick_retries,
 )
 from tests.support.placed_vod import Vod
 
@@ -256,6 +259,30 @@ def test_suspend_is_refused_once_the_file_gets_its_name(tmp_path: Path, monkeypa
 
     assert answers == [False]
     assert_complete(run)
+
+
+def test_suspend_while_remuxing_leaves_the_long_segment_to_the_next_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """ffmpeg로 옮겨 담는 중에 suspend하면 받던 파일만 남고, 다음 실행이 따로 둔 번호만 다시 받아야 한다."""
+    quick_retries(monkeypatch)
+    first = Resumable(tmp_path, monkeypatch, longer)
+
+    def remux(chunks: Iterator[bytes], dst_path: str, **wait: object) -> None:
+        passthrough(chunks, dst_path, **wait)
+        assert first.engine.suspend()
+
+    monkeypatch.setattr(base_module, "remux_stream", remux)
+    first.run()
+
+    assert first.left() == ["out.cvdpart"]
+    assert first.points[-1].stored == tuple(n for n in range(COUNT) if n != 3)
+    monkeypatch.setattr(base_module, "remux_stream", passthrough)
+    second = Resumable(tmp_path, monkeypatch, record=first.points[-1]).run()
+    assert second.failures == []
+    assert second.session.requests == [3]
+    assert second.left() == ["out.mp4"]
+    assert second.output.stat().st_size == len(first.vod.inits[0]) + len(erased(first.vod))
 
 
 # ================================================================ 기록 보내기

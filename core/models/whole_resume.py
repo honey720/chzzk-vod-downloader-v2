@@ -22,7 +22,6 @@ from core.models.engine_wire import (
     ResumeIdentity,
     ResumeRecord,
 )
-from core.utils.paths import temp_dir_for
 
 WHOLE_SEGMENTS = "whole_segments"  # 이 모듈이 만들고 읽는 기록의 종류
 
@@ -42,7 +41,7 @@ def _fingerprint(durations: Sequence[float]) -> PlaylistFingerprint:
 
 
 def whole_record(
-    content: Content, durations: Sequence[float], stored: Iterable[int]
+    content: Content, durations: Sequence[float], stored: Iterable[int], temp_dir: str
 ) -> ResumeRecord:
     """지금까지 받은 것의 기록을 만든다.
 
@@ -50,12 +49,13 @@ def whole_record(
         content: 받고 있는 컨텐츠
         durations: 플레이리스트의 세그먼트마다의 길이(초)
         stored: 온전히 받은 세그먼트의 번호
+        temp_dir: 파일에 담지 못한 세그먼트를 두는 폴더
     """
     return ResumeRecord(
         version=RECORD_VERSION,
         kind=WHOLE_SEGMENTS,
         identity=_identity(content),
-        temp_dir=temp_dir_for(content.output_path),
+        temp_dir=temp_dir,
         paths=(),
         done=(),
         done_sizes=(),
