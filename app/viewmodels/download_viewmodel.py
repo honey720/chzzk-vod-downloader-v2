@@ -210,11 +210,8 @@ class DownloadViewModel(QObject):
         self._engineDied.connect(self._onEngineDied)
         self._engineResponsive.connect(self._onEngineResponsive)
         if isinstance(self._service, EngineClient):
-            self._service.watch(
-                partial(emit_from_worker, self._engineDied.emit),
-                partial(emit_from_worker, self._engineResponsive.emit),
-                partial(emit_from_worker, self.engineCrashed.emit),
-            )
+            signals = (self._engineDied, self._engineResponsive, self.engineCrashed)
+            self._service.watch(*(partial(emit_from_worker, signal.emit) for signal in signals))
         # 구 main_window.setupThreadSignals의 다운로드 릴레이 6개 — 위임 없이 직결.
         # 워커 스레드에서 emit되는 progress도 이 연결이 큐로 메인 스레드에 배달한다
         self.progress.connect(content.update_progress)
@@ -580,6 +577,7 @@ class DownloadViewModel(QObject):
             _cut_seconds(data.content), lambda: getattr(snapshot, "paused", 0.0)
         )
         shown = _ShownSize()
+        tell = partial(emit_from_worker, self._engineProgress.emit, attempt)
 
         def relay(event: ProgressEvent) -> None:
             counters = event.counters or DownloadCounters()
@@ -596,9 +594,7 @@ class DownloadViewModel(QObject):
             else:
                 args = _file_progress_args(event)
             remaining, _size, speed, progress = args
-            emit_from_worker(
-                self._engineProgress.emit,
-                attempt,
+            tell(
                 remaining,
                 shown.update(event.downloaded_size),
                 speed,
