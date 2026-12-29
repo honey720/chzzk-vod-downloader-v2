@@ -752,15 +752,20 @@ def test_app_start_shows_no_notice_after_a_clean_exit_with_a_record(
 
 
 def test_app_start_shows_the_notice_after_a_crash_while_exiting(
-    run_app: Callable[..., subprocess.CompletedProcess[str]],
+    run_app: Callable[..., subprocess.CompletedProcess[str]], tmp_path: Path
 ) -> None:
     """이벤트 루프가 끝나 정상 종료를 적은 뒤에 충돌했으면 다음 시작에서 알림이 떠야 한다 (#928).
 
-    진입점 두 번: 파이썬이 끝나는 중에 충돌 → 정상 -> 첫째 종료 코드 0 아님, 둘째 알림 1
+    진입점 두 번: 실행 중 기록이 적힘 · 정상 종료 표식 뒤에 충돌 → 정상
+    -> 첫째 종료 코드 0 아님, 기록 가운데에 표식, 둘째 알림 1
     """
-    first = run_app(exiting=True)
+    first = run_app(handled=True, exiting=True)
     second = run_app()
 
     assert first.returncode != 0, "전제: 충돌로 끝났다"
     assert second.returncode == 0, second.stderr
     assert second.stdout.split() == ["main", "1", "notice", "0", "all", "1"]
+    [record] = tmp_path.rglob("app-crash_*.log")
+    before, _mark, after = record.read_text(encoding="ascii").partition(CLEAN_EXIT)
+    assert before.startswith("handled exception")
+    assert after.strip(), "전제: 표식 뒤에 충돌 기록이 있다"

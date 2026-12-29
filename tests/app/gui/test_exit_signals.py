@@ -61,11 +61,21 @@ def gate(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _on_worker(run: Callable[[], object]) -> None:
-    """워커 스레드에서 `run`을 부르고 끝나기를 기다린다."""
-    worker = threading.Thread(target=run, daemon=True)
+    """워커 스레드에서 `run`을 부르고 끝나기를 기다린다. 워커의 예외는 부른 쪽에서 다시 낸다."""
+    errors: list[BaseException] = []
+
+    def guarded() -> None:
+        try:
+            run()
+        except BaseException as error:  # pytest의 실패(BaseException)도 넘긴다
+            errors.append(error)
+
+    worker = threading.Thread(target=guarded, daemon=True)
     worker.start()
     worker.join(WAIT)
     assert not worker.is_alive(), "워커 스레드가 끝나지 않았다"
+    if errors:
+        raise errors[0]
 
 
 def test_main_call_after_closing_is_dropped() -> None:
