@@ -25,6 +25,8 @@ from app.viewmodels.update_check import CheckState, UpdateCheck
 from app.views.main_window import VodDownloader
 from app.views.settings_dialog import SettingDialog
 from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    _answer_reset,
+    _press,
     make_window,
     sandbox,
 )
@@ -154,6 +156,23 @@ def test_dismissing_hides_the_notice_for_good(
     again = _started(qtbot, make_window())
     assert again.updateCheck.hasNewer(), "전제 — 새 버전은 그대로 있다"
     assert not again.updateNotice.isVisible()
+
+
+def test_a_settings_reset_brings_the_dismissed_notice_back(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """알림을 닫은 뒤 설정을 초기화하면 다시 확인하지 않아도 알림이 보여야 한다.
+
+    9.1.0 알림 닫음 -> 숨음, 설정 창에서 초기화 -> 알림 보임 · 글에 9.1.0
+    """
+    window = _started(qtbot, make_window())
+    _click(window.updateNotice.closeButton)
+    assert not window.updateNotice.isVisible()
+    _in_settings(window, lambda dialog: _answer_reset(dialog, _press("resetConfirm")))
+    assert window.updateNotice.isVisible()
+    assert "9.1.0" in window.updateNotice.openButton.text()
 
 
 @pytest.mark.parametrize("failure", list(CheckFailure))

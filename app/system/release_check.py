@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
 REPOSITORY = "honey720/chzzk-vod-downloader-v2"
 # 초안 · 프리릴리즈(rc)를 뺀 최신 릴리즈 하나를 돌려주는 주소
@@ -85,7 +86,10 @@ def fetch_latest_release() -> Release:
     except requests.Timeout as error:  # ConnectTimeout은 ConnectionError이기도 하다 — 먼저 본다
         raise ReleaseCheckError(CheckFailure.TIMEOUT, type(error).__name__) from error
     except requests.ConnectionError as error:
-        raise ReleaseCheckError(CheckFailure.OFFLINE, type(error).__name__) from error
+        # 본문을 읽다가 시간이 넘으면 requests가 ReadTimeoutError를 ConnectionError로 감싼다
+        body_timeout = bool(error.args) and isinstance(error.args[0], ReadTimeoutError)
+        failure = CheckFailure.TIMEOUT if body_timeout else CheckFailure.OFFLINE
+        raise ReleaseCheckError(failure, type(error).__name__) from error
     except requests.RequestException as error:
         raise ReleaseCheckError(CheckFailure.BAD_ANSWER, type(error).__name__) from error
     if _is_rate_limited(response):

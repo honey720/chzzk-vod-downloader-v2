@@ -1,11 +1,12 @@
 """최신 정식 릴리즈 읽기 · 버전 비교 (#919) — 요청은 requests 어댑터에서 대역이 받는다."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
 from app.system import release_check
 from app.system.release_check import CheckFailure, Release, ReleaseCheckError, is_newer
@@ -149,6 +150,31 @@ def test_a_failed_request_reports_why(
     with pytest.raises(ReleaseCheckError) as caught:
         release_check.fetch_latest_release()
     assert caught.value.failure is failure
+
+
+def test_a_timeout_while_reading_the_body_is_a_timeout(github: Callable[..., list]) -> None:
+    """헤더를 받은 뒤 본문을 읽다가 시간이 넘으면 연결 실패가 아니라 시간 초과여야 한다.
+
+    200 헤더 뒤 본문 읽기에서 urllib3 ReadTimeoutError -> TIMEOUT
+    """
+
+    class SlowBody:
+        """본문을 읽으면 시간 초과가 나는 응답 원본."""
+
+        def stream(self, *_: object, **__: object) -> Iterator[bytes]:
+            raise ReadTimeoutError(None, API, "Read timed out.")
+
+        def release_conn(self) -> None: ...
+
+        def close(self) -> None: ...
+
+    response = requests.Response()
+    response.status_code = 200
+    response.raw = SlowBody()
+    github(response)
+    with pytest.raises(ReleaseCheckError) as caught:
+        release_check.fetch_latest_release()
+    assert caught.value.failure is CheckFailure.TIMEOUT
 
 
 def test_a_redirect_is_not_followed(github: Callable[..., list]) -> None:

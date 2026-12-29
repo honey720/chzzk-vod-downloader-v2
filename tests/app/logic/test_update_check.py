@@ -154,6 +154,31 @@ def test_checking_while_the_start_check_runs_shares_the_request(
     assert updates.state is CheckState.FAILED
 
 
+def test_a_worker_that_cannot_start_ends_the_check(
+    source: Source, settle: Callable[[UpdateCheck], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """워커 스레드를 시작하지 못하면 예외 없이 확인이 끝나고 다시 확인할 수 있어야 한다.
+
+    Thread.start가 RuntimeError -> checkAtStart 뒤 UNKNOWN, checkNow 뒤 FAILED, changed 1번씩,
+    start가 돌아오면 checkNow -> DONE
+    """
+
+    def refuse(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    updates = UpdateCheck()
+    heard: list[CheckState] = []
+    updates.changed.connect(lambda: heard.append(updates.state))
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", refuse)
+        updates.checkAtStart()
+        updates.checkNow()
+    assert heard == [CheckState.UNKNOWN, CheckState.FAILED]
+    updates.checkNow()
+    settle(updates)
+    assert (updates.state, updates.failure) == (CheckState.DONE, None)
+
+
 @pytest.mark.parametrize("current", ["9.1.0", "9.2.0", "9.2.0-rc1", "10.0.0+dev.gabc"])
 def test_no_notice_without_a_newer_release(
     source: Source,

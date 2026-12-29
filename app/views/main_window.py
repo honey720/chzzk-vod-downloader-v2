@@ -1494,6 +1494,7 @@ class VodDownloader(QMainWindow):
         self.applyCardDisplay()
         self.applySaveLocations(to_default=True)
         self.applyLogLevel()
+        self.updateCheck.onSettingsReset()
         by, _, direction = settings.load_setting("sortOrder").partition(":")
         self.contentManager.order.setSort(by, direction == "desc")
         self._windowAtReset = self._windowState()

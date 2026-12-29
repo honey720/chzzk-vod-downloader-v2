@@ -89,14 +89,24 @@ class UpdateCheck(QObject):
             settings.update_settings({DISMISSED_KEY: self.release.version})
             self.changed.emit()
 
+    def onSettingsReset(self) -> None:
+        """설정을 초기화한 뒤 부른다 — 닫은 버전이 지워져 알림이 다시 보일 수 있다."""
+        self.changed.emit()
+
     def _check(self) -> None:
         if self.state is CheckState.CHECKING:
             return
         self.state = CheckState.CHECKING
         self.failure = None
-        threading.Thread(
+        worker = threading.Thread(
             target=_read_release, args=(MainCall(self),), name="ReleaseCheck", daemon=True
-        ).start()
+        )
+        try:
+            worker.start()
+        except RuntimeError:  # 스레드를 더 만들 수 없다 — 답할 워커가 없으니 여기서 끝낸다
+            logger.exception("새 버전을 확인할 스레드를 시작하지 못했다")
+            self._onFailed(CheckFailure.BAD_ANSWER)
+            return
         self.changed.emit()
 
     def _onRelease(self, release: Release) -> None:
