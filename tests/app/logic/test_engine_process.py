@@ -572,18 +572,15 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
     assert "left_after_wait" not in result
 
 
-@pytest.mark.parametrize(
-    ("left", "passed"),
-    [([], True), ([{"pid": 102}], False)],
-    ids=["none-left", "engine-left"],
-)
-def test_engine_check_kill_passes_only_when_no_engine_process_is_left(
-    monkeypatch: pytest.MonkeyPatch, left: list[dict[str, object]], passed: bool
-) -> None:
-    """kill 점검은 기다린 뒤에도 엔진 쪽 프로세스가 남으면 실패여야 한다 (#923).
+def _run_check_kill(
+    monkeypatch: pytest.MonkeyPatch, listings: list[list[dict[str, object]] | OSError]
+) -> tuple[bool, dict[str, object], list[int], float]:
+    """남은 프로세스 조회가 ``listings``를 차례로 내는 kill 점검을 시계 대역으로 돌린다 (#923).
 
-    ready · kill의 끝 확인 · 그룹이 모두 맞는 전송 대역에서 남은 프로세스 목록만 바꿔 _check_kill
-    -> 목록이 비면 True, pid 102가 남으면 False · left_after_wait에 그 목록 · 102를 끝냄
+    ready · kill의 끝 확인 · 그룹은 모두 맞는 대역이다. 마지막 항목은 그 뒤 조회에서도 되풀이한다.
+
+    Returns:
+        ``_check_kill``의 반환값 · 결과 사전 · 끝낸 pid · 시계 대역에서 지난 시간(초)
     """
 
     class Transport:
@@ -593,18 +590,84 @@ def test_engine_check_kill_passes_only_when_no_engine_process_is_left(
         def kill(self) -> bool:
             return True
 
+    now = 0.0
+    remaining = list(listings)
     ended: list[int] = []
-    monkeypatch.setattr(engine_check, "ENGINE_CHECK_LEFT_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr(engine_check, "_process_groups", lambda pids: {"101": 101, "102": 101})
-    monkeypatch.setattr(engine_check, "_engine_processes", lambda pids, data_dir: left)
-    monkeypatch.setattr(engine_check, "_end_left", ended.append)
     result: dict[str, object] = {}
 
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def processes(pids: list[int], data_dir: str) -> list[dict[str, object]]:
+        listing = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        if isinstance(listing, OSError):
+            raise listing
+        return listing
+
+    clock = types.SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+    monkeypatch.setattr(engine_check, "time", clock)
+    monkeypatch.setattr(engine_check, "ENGINE_CHECK_LEFT_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(engine_check, "_process_groups", lambda pids: {"101": 101, "102": 101})
+    monkeypatch.setattr(engine_check, "_engine_processes", processes)
+    monkeypatch.setattr(engine_check, "_end_left", ended.append)
+
     ok = engine_check._check_kill(Transport(), "/no-such-engine-check-dir", result)
+    return ok, result, ended, now
+
+
+@pytest.mark.parametrize(
+    ("listings", "passed", "left"),
+    [
+        ([[]], True, []),
+        ([[{"pid": 102}], []], True, []),
+        ([[{"pid": 102}]], False, [{"pid": 102}]),
+    ],
+    ids=["none-left", "gone-while-waiting", "engine-left"],
+)
+def test_engine_check_kill_passes_only_when_no_engine_process_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+    listings: list[list[dict[str, object]] | OSError],
+    passed: bool,
+    left: list[dict[str, object]],
+) -> None:
+    """kill 점검은 대기 한도까지 다시 조회해도 엔진 쪽 프로세스가 남으면 실패여야 한다 (#923).
+
+    대기 한도 1초 · 조회 결과: 처음부터 빔 / 처음에만 pid 102 / 계속 pid 102
+    -> True / True / False · left_after_kill은 첫 조회, left_after_wait는 마지막 조회 · 남은 pid를 끝냄
+    """
+    ok, result, ended, _ = _run_check_kill(monkeypatch, listings)
 
     assert ok is passed
+    assert result["left_after_kill"] == listings[0]
     assert result["left_after_wait"] == left
     assert ended == [row["pid"] for row in left]
+
+
+def test_engine_check_kill_waits_up_to_the_limit_for_left_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """kill 점검은 엔진 쪽 프로세스가 계속 남으면 대기 한도까지만 기다려야 한다 (#923).
+
+    대기 한도 1초 · 조회할 때마다 pid 102
+    -> 시계 대역에서 지난 시간 1초 이상 1.2초 미만(조회 간격 0.1초)
+    """
+    _, _, _, waited = _run_check_kill(monkeypatch, [[{"pid": 102}]])
+
+    assert 1.0 <= waited < 1.2
+
+
+def test_engine_check_kill_fails_when_listing_again_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """kill 점검은 기다리는 동안 다시 조회하다 실패하면 실패여야 한다 (#923).
+
+    첫 조회 pid 102 · 두 번째 조회 OSError("ps")
+    -> False · error "processes: ps" · left_after_wait 없음
+    """
+    ok, result, _, _ = _run_check_kill(monkeypatch, [[{"pid": 102}], OSError("ps")])
+
+    assert ok is False
+    assert result["error"] == "processes: ps"
+    assert "left_after_wait" not in result
 
 
 def test_engine_check_exits_with_one_when_the_check_fails() -> None:
