@@ -34,9 +34,8 @@ class ContentItem:
         self.vod_url = vod_url
 
         # ---- 카드 저장 (#228) ----
-        self.card_id: int | None = (
-            None  # DB의 카드 번호. 저장하지 않는 카드(조회 중 자리표시)는 None
-        )
+        # DB의 카드 번호. 저장하지 않는 카드(조회 중 자리표시)는 None
+        self.card_id: int | None = None
         # 추가된 차례 — 앞뒤 카드 사이의 값이다. 목록에 들어올 때 `CardOrder`가 정한다
         self.position: float | None = None
         self.added_at = ""  # 추가한 시각(ISO 8601)

@@ -104,6 +104,9 @@ class CardLookup(QObject):
         self._refit = refit
         # 도는 조회 — 카드 → (작업, 중계, 끝난 뒤 할 일). 결과가 올 때까지 참조를 든다(#124)
         self._running: dict[ContentItem, tuple] = {}
+        # 배치가 조회의 끝을 기다린다 — `ContentViewModel`이 켜고 끈다. 메인 창의 ■가 끄면 조회가 끝나도 배치를
+        # 이어 가지 않는다
+        self.batchWaiting = False
         self._dropped: dict[QObject, QObject] = {}  # 그만둔 조회 — 중계 → 작업. 결과가 오면 놓는다
 
     def isRunning(self) -> bool:

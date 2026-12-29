@@ -170,6 +170,8 @@ def test_finished_card_keeps_its_file_and_size() -> None:
         {"section_paths": "x"},
         {"stream": '{"width": 1}'},
         {"position": float("inf")},
+        {"frame_rate": float("inf")},
+        {"frame_rate": 0},
         {"duration": "길다"},
     ],
     ids=lambda broken: "-".join(f"{key}={value}" for key, value in broken.items()),

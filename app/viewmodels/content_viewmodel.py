@@ -320,7 +320,6 @@ class ContentViewModel(QObject):
         )
         self.lookups.failed.connect(lambda it, key: self._markFailed(it, failure_text(key), key))
         self.lookups.settled.connect(self._resumeHeldBatch)
-        self._heldForLookup = False  # 배치가 재조회를 기다린다
         # 지우기 되돌리기(#561, 설계 §6 C4) — Ctrl/⌘+Z가 마지막 지우기부터 되살린다. 오래된 것부터 차례로, 한도
         # UNDO_LIMIT. 설계 · 프로토는 QUndoStack이지만 QUndoStack은 QtGui에 있어 뷰모델이 쓸 수 없다
         # (tests/meta/test_app_layer_imports.py) — 다시 하기 없이 되돌리기만 쓰므로 같은 규칙의 목록으로 둔다
@@ -556,11 +555,11 @@ class ContentViewModel(QObject):
         item.post_process = False
 
     def downloadItem(self) -> None:
-        if self._heldForLookup:
+        if self.lookups.batchWaiting:
             return
         found, item, index = self.findItem()
         if found and item.needs_lookup:
-            self._heldForLookup = True
+            self.lookups.batchWaiting = True
             self.lookups.request(item)
         elif found:
             try:
@@ -609,7 +608,7 @@ class ContentViewModel(QObject):
             # 구간을 다시 맞출 때까지 기다린다. 조회는 성공하든 실패하든 끝난다
             self._heldForCheck = True
         elif self.lookups.isRunning():
-            self._heldForLookup = True  # 편집 창을 열려고 조회 중인 카드가 남았다
+            self.lookups.batchWaiting = True  # 편집 창을 열려고 조회 중인 카드가 남았다
         else:
             self.finishedAllRequested.emit()
 
@@ -656,11 +655,11 @@ class ContentViewModel(QObject):
         표시를 먼저 내리고 다음 카드를 다시 고른다 — 여전히 기다려야 하면 ``downloadItem``이
         다시 멈춰 둔다. 표시를 든 채 시작하면 받는 중에 한 번 더 시작하게 된다.
         """
-        if not (self._heldForEdit or self._heldForCheck or self._heldForLookup):
+        if not (self._heldForEdit or self._heldForCheck or self.lookups.batchWaiting):
             return
         if self._heldForEdit:
             self.editWaitChanged.emit(False)
-        self._heldForEdit = self._heldForCheck = self._heldForLookup = False
+        self._heldForEdit = self._heldForCheck = self.lookups.batchWaiting = False
         self.downloadItem()
 
     def isWaitingOnEdit(self) -> bool:
@@ -735,7 +734,7 @@ class ContentViewModel(QObject):
         self.itemStarted.emit(item)
 
     def stop(self, item) -> None:
-        self._heldForLookup = False  # 배치를 멈췄다 — 재조회가 끝나도 이어 가지 않는다 (#228)
+        self.lookups.batchWaiting = False  # 배치를 멈췄다 — 재조회가 끝나도 이어 가지 않는다 (#228)
         self.itemStopped.emit(item)
 
     def pause(self, item) -> None:

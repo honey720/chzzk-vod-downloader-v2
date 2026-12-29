@@ -81,7 +81,6 @@ def create(conn: sqlite3.Connection) -> list[str]:
     """
     for statement in (_CARDS, _TARGETS, _HISTORY):
         conn.execute(statement)
-    conn.execute(
-        "CREATE INDEX targets_card ON targets (card_id)"
-    )  # 카드 한 장을 지우고 쓸 때 찾는다
+    # 카드 한 장을 지우고 쓸 때 이 색인으로 찾는다
+    conn.execute("CREATE INDEX targets_card ON targets (card_id)")
     return []

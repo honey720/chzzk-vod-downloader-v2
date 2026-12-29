@@ -229,13 +229,18 @@ def test_removing_a_card_during_its_lookup_lets_the_next_one_start(
 
 
 def test_stop_during_a_lookup_does_not_start_the_card(qtbot, restored, site, started) -> None:
-    """조회하는 동안 배치를 멈추면 조회가 끝나도 받지 않아야 한다. -> 시작 0번 · 카드 대기"""
+    """조회하는 동안 중지 버튼을 누르면 조회가 끝나도 받지 않아야 한다.
+
+    시작하자마자 조회 중에 중지 -> 버튼이 켜져 있었고 누른 뒤 꺼짐 · 시작 0번 · 카드 대기
+    """
     site.gate.clear()
     win = restored({})
     [item] = _items(win)
     win.downloadButton.click()
     qtbot.waitUntil(lambda: site.asked == ["100"])
-    win.contentManager.stop(item)
+    assert win.stopButton.isEnabled()
+    win.stopButton.click()
+    assert not win.stopButton.isEnabled()
     site.gate.set()
     qtbot.waitUntil(lambda: item.downloadState is DownloadState.WAITING)
     QApplication.processEvents()

@@ -549,9 +549,7 @@ class VodDownloader(QMainWindow):
         self.stopButton.setToolTip(self.tr("Stop"))
 
     def setupDynamicUi(self) -> None:
-        """
-        UI 동적 설정을 수행한다.
-        """
+        """UI 동적 설정을 수행한다."""
 
         # 저장 위치 — 늘 기본 저장 위치로 시작한다(#495, 오너 2026-11-05). 고른 위치는 최근에 남는다
         self.saveLocations = SaveLocations(_default_download_path(), self)
@@ -1282,9 +1280,8 @@ class VodDownloader(QMainWindow):
             return
         if item.content_type not in SECTION_CONTENT_TYPES:
             return  # 구간 기능이 없는 종류(클립) — 카드가 하던 검사(#309)를 여기서 한다(#550)
-        if (
-            item.needs_lookup
-        ):  # 되살린 카드 (#228) — 조회했는데 고른 해상도가 없으면 해상도부터 고른다
+        # 되살린 카드(#228) — 조회했는데 고른 해상도가 없으면 해상도부터 고른다
+        if item.needs_lookup:
             if item.unique_reps:
                 self.onCardEdit(item)
             else:
@@ -1379,9 +1376,7 @@ class VodDownloader(QMainWindow):
             QTimer.singleShot(100, self.scheduleNextFetch)
 
     def onFetch(self, url=None) -> None:
-        """
-        VOD URL을 입력받아 메타데이터를 가져오고, 메타데이터 카드를 생성합니다.
-        """
+        """VOD URL을 입력받아 메타데이터를 가져오고, 메타데이터 카드를 생성합니다."""
         if url:
             vod_url = url
         else:
@@ -1421,9 +1416,7 @@ class VodDownloader(QMainWindow):
         self._showRegisterError(f"{reason} · {url}" if reason else url)
 
     def onDownloadPause(self) -> None:
-        """
-        추가한 동영상에 대한 다운로드 버튼.
-        """
+        """추가한 동영상에 대한 다운로드 버튼."""
         if self.downloadViewModel.isDownloading():
             # 일시정지 · 재개는 버튼의 글자가 아니라 엔진의 상태로 정한다 (#309). 클릭이 쌓였다가
             # 한꺼번에 처리돼도(앱이 잠깐 멈춘 사이의 연타) 누를 때마다 엔진이 실제로 바뀐
@@ -1450,6 +1443,8 @@ class VodDownloader(QMainWindow):
                     )
                 return
             self.contentManager.downloadItem()
+            if self.contentManager.lookups.batchWaiting:
+                self.setStopButtonEnable(True)  # 조회하는 동안에도 멈출 수 있다 (#228)
             self._syncDownloadButton()
 
     def onSetting(self) -> None:
@@ -1543,9 +1538,11 @@ class VodDownloader(QMainWindow):
         self._showFreeSpace()
 
     def onStop(self) -> None:
-        """
-        중지 버튼 콜백.
-        """
+        """중지 버튼 콜백."""
+        # 받을 카드를 조회하는 중 — 멈출 엔진이 없다 (#228)
+        if self.contentManager.lookups.batchWaiting:
+            self.contentManager.lookups.batchWaiting = False
+            return self.setStopButtonEnable(False)
         if self.downloadViewModel.task:
             reply = QMessageBox.warning(
                 self,
@@ -1833,9 +1830,7 @@ class VodDownloader(QMainWindow):
         return reply != QMessageBox.No or self.quitAgreed
 
     def closeEvent(self, event) -> None:
-        """
-        창을 닫을 때 실행되는 이벤트
-        """
+        """창을 닫을 때 실행되는 이벤트"""
         if self.downloadViewModel.isDownloading():
             if not self.quitAgreed and not self._confirmQuit():
                 event.ignore()  # 창 닫기 취소

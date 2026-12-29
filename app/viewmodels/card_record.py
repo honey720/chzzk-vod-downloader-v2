@@ -141,7 +141,10 @@ def item_of(row: CardRow) -> ContentItem:
     item.added_at = row.added_at
     item.needs_lookup = True
     item.stream = _stream_of(row.stream)
-    item.selected_frame_rate = None if row.frame_rate is None else float(row.frame_rate)
+    if row.frame_rate is not None:
+        if not 0 < row.frame_rate < math.inf:
+            raise ValueError("frame rate is not a positive number")
+        item.selected_frame_rate = float(row.frame_rate)
     item.resolution_tag = row.resolution_tag
     item.total_size = row.size_text
     item.name_template = row.name_template
