@@ -277,7 +277,7 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
     # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
     # 경로에도 적용한다. 워커는 카드를 잡지 않고 `MainCall`로 이 시그널을 메인 스레드에서 낸다(#564)
-    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트)
+    _repSizeFetched = Signal(int, str, str)  # (해상도 index, 크기 텍스트, 조회한 주소)
     _imageFetched = Signal(str, object, str, int)  # (종류, bytes, url, maxHeight)
 
     def __init__(self, item: ContentItem, index: int = 0, parent: QWidget | None = None) -> None:
@@ -828,13 +828,13 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             daemon=True,
         ).start()
 
-    def _onRepSizeFetched(self, index: int, size_text: str) -> None:
+    def _onRepSizeFetched(self, index: int, size_text: str, base_url: str) -> None:
         """해상도 크기 조회 결과를 아이템에 반영한다 — 메인 스레드 (#168).
 
         고른 번호의 결과만 정보 글에 반영한다 — 편집 창에서 고른 것을 되돌리지 않는다(#244 P-4).
         """
-        if index >= len(self.item.unique_reps):
-            return  # setData로 아이템이 교체된 뒤의 늦은 완료
+        if index >= len(self.item.unique_reps) or self.item.unique_reps[index][1] != base_url:
+            return  # 아이템이나 해상도 목록이 바뀐 뒤의 늦은 완료
         if size_text:
             self.item.unique_reps[index][-1] = size_text
         if index == self._pickedIndex:

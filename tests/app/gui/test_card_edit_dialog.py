@@ -430,7 +430,7 @@ class TestResolution:
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         card = win.listView.widgetFor(item)
-        card._repSizeFetched.emit(0, "1.00 GB")
+        card._repSizeFetched.emit(0, "1.00 GB", card.item.unique_reps[0][1])
         _pump()
         dialog = _open(win, item)
         texts = [
@@ -446,7 +446,7 @@ class TestResolution:
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
         dialog = _open(win, item)
-        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB")
+        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB", item.unique_reps[1][1])
         _pump()
         assert dialog.resolutionCombo.itemText(1) == "480p · 300.00 MB"
 
@@ -458,7 +458,7 @@ class TestResolution:
         """
         item = _make_item(str(tmp_path))
         win = _window(tmp_path, item)
-        win.listView.widgetFor(item)._repSizeFetched.emit(0, "1.00 GB")
+        win.listView.widgetFor(item)._repSizeFetched.emit(0, "1.00 GB", item.unique_reps[0][1])
         _pump()
         dialog = _open(win, item)
         menu = _open_resolution_menu(qtbot, dialog)
@@ -477,7 +477,7 @@ class TestResolution:
         menu = _open_resolution_menu(qtbot, dialog)
         second = menu.choices()[1]
         assert ChoiceMenu.detailOf(second) == "Checking...", "전제: 조회 중"
-        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB")
+        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB", item.unique_reps[1][1])
         _pump()
         assert menu.isVisible()
         assert (ChoiceMenu.nameOf(second), ChoiceMenu.detailOf(second)) == ("480p", "300.00 MB")
@@ -508,7 +508,7 @@ class TestResolution:
         dialog.reject()
         _pump()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB")
+        win.listView.widgetFor(item)._repSizeFetched.emit(1, "300.00 MB", item.unique_reps[1][1])
         _pump()
         assert item.unique_reps[1][-1] == "300.00 MB"
 

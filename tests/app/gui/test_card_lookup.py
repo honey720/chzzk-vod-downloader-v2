@@ -203,10 +203,34 @@ def test_editing_a_card_without_its_resolution_lets_the_user_pick(
     [item] = _items(win)
     win.listView.editRequested.emit(item)
     qtbot.waitUntil(lambda: win._editDialog is not None)
-    win.listView.widgetFor(item)._onRepSizeFetched(0, "1 GB")
+    win.listView.widgetFor(item)._onRepSizeFetched(0, "1 GB", item.unique_reps[0][1])
 
     assert item.downloadState is DownloadState.WAITING
     assert int(item.resolution) == 720 and item.needs_lookup
+
+
+def test_late_size_of_an_older_list_is_dropped(qtbot, restored, site) -> None:
+    """다시 조회해 목록이 바뀐 뒤에 온 앞 목록의 크기는 버려야 한다.
+
+    720 카드, 목록 1080 -> 다시 조회해 720 · 1080. 0번에 다른 주소의 크기 -> 그대로, 같은 주소의 크기 -> 반영
+    """
+    site.reps["100"] = [1080]
+    win = restored({})
+    [item] = _items(win)
+    lookups = win.contentManager.lookups
+    seen = []
+    lookups.request(item, seen.append)
+    qtbot.waitUntil(lambda: len(seen) == 1)
+    site.reps["100"] = [720, 1080]
+    lookups.request(item, seen.append)
+    qtbot.waitUntil(lambda: len(seen) == 2)
+    widget = win.listView.widgetFor(item)
+    before = item.unique_reps[0][-1]
+
+    widget._onRepSizeFetched(0, "1 GB", "https://cdn.invalid/older")
+    assert item.unique_reps[0][-1] == before
+    widget._onRepSizeFetched(0, "3 GB", item.unique_reps[0][1])
+    assert item.unique_reps[0][-1] == "3 GB"
 
 
 def test_removing_a_card_during_its_lookup_lets_the_next_one_start(

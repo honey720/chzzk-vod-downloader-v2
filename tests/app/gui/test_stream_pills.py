@@ -277,8 +277,8 @@ def test_late_size_of_another_button_does_not_move_the_default(qapp) -> None:
     """
     widget = _card(parse_dash_manifest(_TWO_720)[0], content_type="video")
 
-    widget._repSizeFetched.emit(1, "1.00 GB")
-    widget._repSizeFetched.emit(0, "2.00 GB")
+    widget._repSizeFetched.emit(1, "1.00 GB", widget.item.unique_reps[1][1])
+    widget._repSizeFetched.emit(0, "2.00 GB", widget.item.unique_reps[0][1])
     QApplication.processEvents()
 
     assert widget.pickedIndex() == 0
