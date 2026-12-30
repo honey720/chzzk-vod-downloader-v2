@@ -36,6 +36,7 @@ from tests.app.gui.test_setting_row_rules import (  # noqa: F401 — 픽스처�
     opened,
     styled,
 )
+from tests.app.gui.test_shell_menu_tip import _activate
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.window_resize import resize_synced
 from tests.support.settings_db import write_settings
@@ -365,7 +366,7 @@ def test_tab_runs_from_the_text_to_the_close_button_to_settings(
     글 버튼에 Tab 초점 → Tab → Tab -> 초점 글 · ✕ · 톱니, 글 · ✕의 위 테두리 가운데 pixel = accent
     """
     window = _started(qtbot, make_window())
-    window.activateWindow()
+    _activate(window)  # 활성 전에 준 초점은 키보드 초점으로 남지 않는다
     notice = window.updateNotice
     accent = QColor(theme.current_tokens()["accent"])
     notice.openButton.setFocus(Qt.FocusReason.TabFocusReason)
