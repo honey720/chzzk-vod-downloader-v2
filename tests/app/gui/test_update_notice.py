@@ -1,0 +1,497 @@
+"""새 버전 알림(메뉴바)과 설정 창 고급 탭의 「최신 버전」 칸 (#919).
+
+요청 자리(`fetch_latest_release`)만 대역이다 — 워커 스레드 · 큐 연결 · 버튼은 실제 배선을 탄다.
+"""
+
+import os
+import subprocess
+import sys
+import textwrap
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QPoint, Qt, QTranslator, QUrl
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
+from pytestqt.qtbot import QtBot
+
+import app.widgets.update_notice as notice_module
+import config.config as config
+import CVDv2 as main_module
+from app.system import release_check
+from app.system.release_check import CheckFailure, Release, ReleaseCheckError
+from app.viewmodels.update_check import CheckState, UpdateCheck
+from app.views.main_window import VodDownloader
+from app.views.settings_dialog import SettingDialog
+from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    make_window,
+    sandbox,
+)
+from tests.app.gui.test_theme_choice import _in_settings
+from tests.app.gui.window_resize import resize_synced
+from tests.support.settings_db import write_settings
+
+ROOT = Path(__file__).resolve().parents[3]
+WAIT_MS = 5000  # 워커 스레드의 답을 기다리는 한도(ms)
+PAGE = "https://github.com/honey720/chzzk-vod-downloader-v2/releases/tag/v9.1.0"
+WIDE = 400  # 메뉴바에 알림의 긴 글이 다 들어가게 창 최소폭에 더하는 폭(px)
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> list[Release | Exception]:
+    """요청 대역의 답 — 마지막 값으로 답한다. 지금 버전 9.0.0, 처음 답은 정식 9.1.0."""
+    given: list[Release | Exception] = [Release("9.1.0", PAGE)]
+
+    def fetch() -> Release:
+        if isinstance(given[-1], Exception):
+            raise given[-1]
+        return given[-1]
+
+    monkeypatch.setattr(release_check, "fetch_latest_release", fetch)
+    monkeypatch.setattr(config, "get_app_version", lambda: "9.0.0")
+    return given
+
+
+@pytest.fixture
+def opened_urls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """브라우저로 연 주소 — 실제로 열지 않는다."""
+    urls: list[str] = []
+
+    def open_url(url: QUrl) -> bool:
+        urls.append(url.toString())
+        return True
+
+    monkeypatch.setattr(notice_module.QDesktopServices, "openUrl", staticmethod(open_url))
+    return urls
+
+
+@pytest.fixture
+def translated(qapp: QApplication) -> Iterator[Callable[[str], None]]:
+    """그 언어의 번역을 설치하는 함수 — 끝에 뗀다."""
+    installed: list[QTranslator] = []
+
+    def install(code: str) -> None:
+        translator = QTranslator()
+        assert translator.load(main_module.resource_path(f"translations/{code}.qm"))
+        qapp.installTranslator(translator)
+        installed.append(translator)
+
+    yield install
+    for translator in installed:
+        qapp.removeTranslator(translator)
+
+
+def _settle(qtbot: QtBot, updates: UpdateCheck) -> None:
+    """도는 확인이 끝나고 화면이 다시 놓일 때까지 기다린다."""
+    qtbot.waitUntil(lambda: updates.state is not CheckState.CHECKING, timeout=WAIT_MS)
+    QApplication.processEvents()
+
+
+def _started(qtbot: QtBot, window: VodDownloader) -> VodDownloader:
+    """켤 때의 확인을 마친 본 창."""
+    window.updateCheck.checkAtStart()
+    _settle(qtbot, window.updateCheck)
+    return window
+
+
+def _click(widget: QWidget) -> None:
+    assert widget.isVisible(), "전제 — 버튼이 보인다"
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+
+
+def _popups(window: VodDownloader) -> list[QWidget]:
+    """본 창 위에 뜬 대화상자."""
+    return [w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()]
+
+
+# ============ 메뉴바 알림 ============
+
+
+def test_a_newer_release_shows_in_the_menu_bar_and_opens_its_page(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    opened_urls: list[str],
+) -> None:
+    """새 버전이 있으면 메뉴바에 알림이 보이고, 누르면 릴리즈 페이지를 열고 그대로 남아야 한다.
+
+    지금 9.0.0 · 최신 9.1.0 -> 켜기 전 숨음, 확인 뒤 「New version 9.1.0」 · 대화상자 0 · 초점 그대로,
+    누름 -> 연 주소 [v9.1.0 페이지]
+    """
+    window = make_window()
+    resize_synced(window, window.minimumWidth() + WIDE, window.height())
+    assert not window.updateNotice.isVisible()
+    focused = QApplication.focusWidget()
+    _started(qtbot, window)
+    button = window.updateNotice.openButton
+    assert button.isVisible()
+    assert button.text() == "New version 9.1.0"
+    assert _popups(window) == []
+    assert QApplication.focusWidget() is focused
+    _click(button)
+    assert opened_urls == [PAGE]
+    assert button.isVisible()
+
+
+def test_closing_hides_the_notice_until_the_next_run(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    opened_urls: list[str],
+) -> None:
+    """닫기 버튼을 누르면 알림이 사라지고, 다음 실행에서는 다시 떠야 한다.
+
+    닫기 버튼 툴팁 · 접근성 이름 「Close」, ✕ 누름 -> 숨음 · 연 주소 없음 · 초점은 목록 쪽,
+    새 본 창에서 다시 확인 -> 보임
+    """
+    window = _started(qtbot, make_window())
+    close = window.updateNotice.closeButton
+    assert (close.toolTip(), close.accessibleName()) == ("Close", "Close")
+    _click(close)
+    assert not window.updateNotice.isVisible()
+    assert opened_urls == []
+    assert QApplication.focusWidget() not in window.updateNotice.findChildren(QWidget)
+    assert not window.settingsButton.hasFocus()
+    again = _started(qtbot, make_window())
+    assert again.updateNotice.isVisible()
+
+
+def test_check_now_in_settings_brings_the_closed_notice_back(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """알림을 닫은 뒤 설정 창에서 「지금 확인」을 누르면 메뉴바에 알림이 다시 보여야 한다.
+
+    9.1.0 알림 닫음 -> 숨음, 설정 창에서 지금 확인 → 9.1.0 -> 알림 보임 · 글에 9.1.0
+    """
+    window = _started(qtbot, make_window())
+    _click(window.updateNotice.closeButton)
+    assert not window.updateNotice.isVisible()
+
+    def check(dialog: SettingDialog) -> None:
+        dialog.showTab(4)
+        _click(dialog.latestVersion.checkButton)
+        _settle(qtbot, window.updateCheck)
+        dialog.cancelButton.click()
+
+    _in_settings(window, check)
+    assert window.updateNotice.isVisible()
+    assert "9.1.0" in window.updateNotice.openButton.text()
+
+
+@pytest.mark.parametrize("failure", list(CheckFailure))
+def test_a_failed_start_check_shows_nothing(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    failure: CheckFailure,
+) -> None:
+    """켤 때의 확인이 실패하면 본 창에 아무것도 뜨지 않아야 한다.
+
+    네 가지 실패 -> 알림 숨음 · 대화상자 0
+    """
+    answers.append(ReleaseCheckError(failure, "x"))
+    window = _started(qtbot, make_window())
+    assert not window.updateNotice.isVisible()
+    assert _popups(window) == []
+
+
+@pytest.mark.parametrize("language", ["ko_KR", "en_US"])
+def test_the_notice_fits_the_narrowest_window(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    translated: Callable[[str], None],
+    language: str,
+) -> None:
+    """창 최소폭에서도 알림이 메뉴바 안에 겹치지 않고 들어가고 가로 스크롤바가 없어야 한다.
+
+    최신 99.99.99, 창 최소폭 -> VOD 다운 · 알림 · 닫기 · 설정이 왼쪽부터 겹침 없이 바 안, 글이 버튼에 들어감
+    """
+    translated(language)
+    answers.append(Release("99.99.99", PAGE))
+    window = _started(qtbot, make_window())
+    resize_synced(window, window.minimumWidth(), window.height())
+    QApplication.processEvents()
+    notice = window.updateNotice
+    row = [
+        window.menuDownloadButton,
+        notice.openButton,
+        notice.closeButton,
+        window.settingsButton,
+    ]
+    assert all(widget.isVisible() for widget in row)
+    edges = [0]
+    for widget in row:
+        left = widget.mapTo(window.appMenuBar, QPoint(0, 0)).x()
+        edges += [left, left + widget.width()]
+    assert edges == sorted(edges)
+    assert edges[-1] <= window.appMenuBar.width()
+    assert "99.99.99" in notice.openButton.text()
+    text_width = notice.openButton.fontMetrics().horizontalAdvance(notice.openButton.text())
+    assert text_width <= notice.openButton.width()
+    assert not window.windowScrollArea.horizontalScrollBar().isVisible()
+
+
+def test_the_notice_text_follows_the_room(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """알림 버튼의 폭이 긴 글보다 좁으면 버전만, 넉넉하면 긴 글을 보여야 한다.
+
+    넓은 창 -> 「New version 9.1.0」, 버튼을 최소 크기 힌트 폭으로 -> 「9.1.0」, 힌트 두 값은 그대로
+    """
+    window = make_window()
+    resize_synced(window, window.minimumWidth() + WIDE, window.height())
+    _started(qtbot, window)
+    button = window.updateNotice.openButton
+    hints = (button.sizeHint(), button.minimumSizeHint())
+    assert button.isVisible() and button.text() == "New version 9.1.0"
+    button.resize(hints[1].width(), button.height())
+    assert button.text() == "9.1.0"
+    assert (button.sizeHint(), button.minimumSizeHint()) == hints
+
+
+def test_dismissing_gives_the_minimum_width_back(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """알림 때문에 넓어진 창 최소폭은 알림을 닫으면 원래 값으로 돌아와야 한다.
+
+    메뉴바가 창 최소폭보다 넓어지는 긴 버전 -> 최소폭 = 메뉴바 최소폭 > 처음 값, ✕ 누름 -> 처음 값
+    """
+    window = make_window()
+    before = window.minimumWidth()
+    long = "9" * (before // window.updateNotice.fontMetrics().horizontalAdvance("9") + 1)
+    answers.append(Release(f"{long}.0.0", PAGE))
+    # 버전 자릿수 한도를 넘는 글이라 비교는 거치지 않는다
+    monkeypatch.setattr(UpdateCheck, "hasNewer", lambda self: self.release is not None)
+    _started(qtbot, window)
+    assert window.minimumWidth() == window.menuRow.minimumSize().width() > before
+    _click(window.updateNotice.closeButton)
+    assert window.minimumWidth() == before
+
+
+def test_a_browser_that_does_not_open_is_reported(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """브라우저를 열지 못하면 주소를 적은 경고가 떠야 한다.
+
+    openUrl False -> 경고 1번, 글에 릴리즈 페이지 주소
+    """
+    warned: list[str] = []
+    monkeypatch.setattr(notice_module.QDesktopServices, "openUrl", staticmethod(lambda url: False))
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda parent, title, text: warned.append(text))
+    )
+    window = _started(qtbot, make_window())
+    _click(window.updateNotice.openButton)
+    assert warned == [f"Could not open '{PAGE}'."]
+
+
+# ============ 설정 창 고급 탭 ============
+
+
+@pytest.fixture
+def dialog(qtbot: QtBot, answers: list) -> SettingDialog:
+    """고급 탭을 연 설정 창."""
+    made = SettingDialog()
+    qtbot.addWidget(made, before_close_func=lambda widget: widget.hide())
+    made.show()
+    made.showTab(4)
+    resize_synced(made, made.maximumWidth(), made.height())
+    QApplication.processEvents()
+    return made
+
+
+def test_check_now_shows_the_latest_version(
+    dialog: SettingDialog, qtbot: QtBot, answers: list, opened_urls: list[str]
+) -> None:
+    """「지금 확인」을 누르면 최신 버전과 새것인지가 보이고 열기 버튼이 켜져야 한다.
+
+    누르기 전 「Not checked yet」 · 열기 꺼짐 → 9.1.0 -> 「9.1.0 · New version」 · 열기 켜짐 · 누르면 페이지,
+    최신이 9.0.0 -> 「9.0.0 · No new version」. 저장 버튼은 꺼진 그대로
+    """
+    box = dialog.latestVersion
+    assert box.result.isVisible()
+    assert (box.result.text(), box.openButton.isEnabled()) == ("Not checked yet", False)
+    _click(box.checkButton)
+    _settle(qtbot, dialog.updates)
+    assert box.result.text() == "9.1.0 · New version"
+    assert box.checkButton.isEnabled()
+    _click(box.openButton)
+    assert opened_urls == [PAGE]
+    answers.append(Release("9.0.0", PAGE))
+    _click(box.checkButton)
+    _settle(qtbot, dialog.updates)
+    assert box.result.text() == "9.0.0 · No new version"
+    assert not dialog.saveButton.isEnabled()
+
+
+@pytest.mark.parametrize(
+    ("failure", "text"),
+    [
+        (CheckFailure.OFFLINE, "Could not connect"),
+        (CheckFailure.TIMEOUT, "The server did not respond in time"),
+        (CheckFailure.RATE_LIMIT, "Too many requests. Try again later"),
+        (CheckFailure.BAD_ANSWER, "Could not read the response"),
+    ],
+)
+def test_a_failed_check_now_is_shown_in_place(
+    dialog: SettingDialog, qtbot: QtBot, answers: list, failure: CheckFailure, text: str
+) -> None:
+    """「지금 확인」이 실패하면 대화상자 없이 최신 버전 자리에 까닭이 보여야 한다.
+
+    네 가지 실패 -> 결과 글 = 매개변수, 보이는 대화상자는 설정 창뿐, 다시 확인할 수 있음
+    """
+    answers.append(ReleaseCheckError(failure, "x"))
+    box = dialog.latestVersion
+    _click(box.checkButton)
+    _settle(qtbot, dialog.updates)
+    assert box.result.isVisible()
+    assert box.result.text() == text
+    assert [w for w in QApplication.topLevelWidgets() if w.isVisible()] == [dialog]
+    assert box.checkButton.isEnabled()
+
+
+def test_the_settings_window_shares_the_check_with_the_main_window(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """본 창에서 연 설정 창은 켤 때의 결과를 보이고, 거기서 찾은 새 버전은 본 창에도 떠야 한다.
+
+    켤 때 최신 9.0.0 -> 설정 창 「9.0.0 · No new version」, 지금 확인 → 9.1.0 -> 메뉴바 알림 보임
+    """
+    newer = answers[-1]
+    answers.append(Release("9.0.0", PAGE))
+    window = _started(qtbot, make_window())
+    assert not window.updateNotice.isVisible()
+    seen: list[str] = []
+
+    def check(dialog: SettingDialog) -> None:
+        dialog.showTab(4)
+        seen.append(dialog.latestVersion.result.text())
+        answers.append(newer)
+        _click(dialog.latestVersion.checkButton)
+        _settle(qtbot, window.updateCheck)
+        dialog.cancelButton.click()
+
+    _in_settings(window, check)
+    assert seen == ["9.0.0 · No new version"]
+    assert window.updateNotice.isVisible()
+
+
+def test_the_result_does_not_change_the_settings_window_width(
+    dialog: SettingDialog, qtbot: QtBot, answers: list
+) -> None:
+    """확인 결과가 바뀌어도 설정 창 최소폭은 그대로여야 한다.
+
+    확인 전 → 새 버전 → 요청 제한 -> 레이아웃 최소폭 같은 값
+    """
+    widths = [dialog.settingLayout.totalMinimumSize().width()]
+    for answer in (answers[-1], ReleaseCheckError(CheckFailure.RATE_LIMIT, "x")):
+        answers.append(answer)
+        _click(dialog.latestVersion.checkButton)
+        _settle(qtbot, dialog.updates)
+        widths.append(dialog.settingLayout.totalMinimumSize().width())
+    assert len(set(widths)) == 1
+
+
+# ============ 시작 경로 ============
+
+# 진입점을 __main__으로 돌린다. 요청 자리는 대역이고, 확인이 끝나면(늦어도 30초 뒤) 메인 창을 닫는다
+_START = textwrap.dedent(
+    """
+    import runpy
+    import sys
+    import time
+
+    root, enabled = sys.argv[1:3]
+    sys.path.insert(0, root)
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    import config.config as config
+    from app.system import release_check, settings
+
+    settings.update_settings({"checkUpdates": enabled == "on"})
+    config.get_app_version = lambda: "9.0.0"
+
+    def fetch():
+        print("fetch")
+        return release_check.Release("9.1.0", "https://example.invalid/")
+
+    release_check.fetch_latest_release = fetch
+    real_exec = QApplication.exec
+
+    deadline = time.monotonic() + 30
+
+    def look():
+        [window] = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMainWindow)]
+        if window.updateCheck.state == "checking" and time.monotonic() < deadline:
+            QTimer.singleShot(20, look)
+            return
+        print("notice", window.updateNotice.isVisible())
+        window.close()
+
+    def exec_and_look(*_args):
+        QTimer.singleShot(0, look)
+        return real_exec()
+
+    QApplication.exec = exec_and_look
+    sys.argv = [root + "/CVDv2.py"]
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    """
+)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "printed"), [("on", ["fetch", "notice True"]), ("off", ["notice False"])]
+)
+def test_the_app_checks_once_at_startup(tmp_path: Path, enabled: str, printed: list[str]) -> None:
+    """앱을 켜면 한 번만 확인하고, 켤 때 확인하기를 껐으면 확인하지 않아야 한다.
+
+    진입점을 하위 프로세스로 실행, checkUpdates 켬 · 끔 -> 읽기 1번 · 알림 보임, 읽기 0번 · 알림 없음
+    """
+    script = tmp_path / "start.py"
+    script.write_text(_START, encoding="utf-8")
+    places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
+    done = subprocess.run(
+        [sys.executable, str(script), str(ROOT), enabled],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        cwd=ROOT,
+        env={
+            **os.environ,
+            **dict.fromkeys(places, str(tmp_path / "home")),
+            "PYTHONIOENCODING": "utf-8",
+            "QT_QPA_PLATFORM": "offscreen",
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    lines = [x for x in done.stdout.splitlines() if x.startswith(("fetch", "notice "))]
+    assert lines == printed
+
+
+def test_the_settings_key_is_read_at_startup_only(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    answers: list,
+) -> None:
+    """본 창을 만드는 것만으로는 확인하지 않아야 한다 — 확인은 진입점이 시작한다.
+
+    켤 때 확인하기 켬, 본 창 생성 -> UNKNOWN
+    """
+    write_settings({"checkUpdates": True})
+    assert make_window().updateCheck.state is CheckState.UNKNOWN

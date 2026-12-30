@@ -156,6 +156,7 @@ def _changed_settings(tmp_path: Path) -> dict:
         "animations": False,
         "theme": "light",
         "verboseLog": True,
+        "checkUpdates": False,
     }
 
 
@@ -508,6 +509,7 @@ def test_reopened_dialog_shows_the_defaults_after_a_reset(
         "theme": "system",
         "finishNotice": True,
         "verboseLog": False,
+        "checkUpdates": True,
         "animations": True,
         "cardCompactThumbnail": False,
         "cardStateTint": True,

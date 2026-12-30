@@ -7,8 +7,9 @@
 - ``TEST_ANSWER_SECONDS``: 켜져 있는 앱의 답을 기다리는 한도(초)
 
 출력하는 줄: ``ready``(메인 창이 뜸) · ``front <최소화였는지> <최소화인지>`` · ``notice <글>`` · ``engine <pid>`` ·
-``cards <제목:상태:파일 이름 ...>`` · ``done <명령>``. 명령: ``minimize`` · ``engine`` · ``hang`` · ``close`` ·
-``slow-close`` · ``card-add``(카드 A · B · C를 추가) · ``card-change``(B를 지우고 A의 이름을 바꾸고 C를 받는 중으로) ·
+``cards <제목:상태:파일 이름 ...>`` · ``release-check``(새 버전 확인 — GitHub에 요청하지 않고 연결 실패로 답한다, #919) ·
+``done <명령>``. 명령: ``minimize`` · ``engine`` · ``hang`` · ``close`` · ``slow-close`` ·
+``card-add``(카드 A · B · C를 추가) · ``card-change``(B를 지우고 A의 이름을 바꾸고 C를 받는 중으로) ·
 ``cards``(되살리기가 끝난 목록을 적음).
 """
 
@@ -28,7 +29,7 @@ if "TEST_VERSION" in os.environ:
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from app.system import instance_channel, settings  # noqa: E402
+from app.system import instance_channel, release_check, settings  # noqa: E402
 from app.viewmodels import download_viewmodel  # noqa: E402
 from app.viewmodels.content_item import ContentItem  # noqa: E402
 from app.views.main_window import VodDownloader  # noqa: E402
@@ -40,7 +41,18 @@ if "TEST_ANSWER_SECONDS" in os.environ:
 
 
 def say(*words: object) -> None:
-    print(*words, flush=True)
+    # 줄 바꿈까지 한 번에 쓴다 — 새 버전 확인은 워커 스레드에서 적어 줄이 섞일 수 있다
+    sys.stdout.write(" ".join(map(str, words)) + "\n")
+    sys.stdout.flush()
+
+
+def no_release() -> release_check.Release:
+    """이 프로세스에는 네트워크 가드가 없다 — 요청 대신 부른 것만 적는다 (#919)."""
+    say("release-check")
+    raise release_check.ReleaseCheckError(release_check.CheckFailure.OFFLINE, "test")
+
+
+release_check.fetch_latest_release = no_release
 
 
 bring_to_front = VodDownloader._bringToFront

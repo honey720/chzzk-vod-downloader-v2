@@ -513,7 +513,7 @@ class TestSystemDetection:
 
 _START = textwrap.dedent(
     """
-    import runpy, sys
+    import runpy, sys, types
     sys.path.insert(0, {root!r})
     import app.theme as theme
     import app.views.main_window as main_window
@@ -532,6 +532,7 @@ _START = textwrap.dedent(
         def __init__(self):
             super().__init__()
             print("window", theme._current_scheme, theme.theme_choice())
+            self.updateCheck = types.SimpleNamespace(checkAtStart=lambda: None)  # 요청 없음(#919)
 
     theme.apply_color_scheme = noted
     main_window.VodDownloader = Window

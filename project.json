@@ -21,7 +21,8 @@
         "app/widgets/timecode_edit.py",
         "app/viewmodels/section_edit.py",
         "app/widgets/card_parts.py",
-        "app/widgets/select_bar.py"
+        "app/widgets/select_bar.py",
+        "app/widgets/update_notice.py"
     ],
     "translations": [
         "translations/ko_KR.ts",

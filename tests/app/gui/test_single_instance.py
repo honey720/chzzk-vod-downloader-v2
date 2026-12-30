@@ -155,6 +155,21 @@ def test_second_start_brings_the_first_window_forward_and_ends(start, tmp_path: 
     assert is_running(before)
 
 
+def test_only_the_app_that_stays_open_checks_for_updates(start) -> None:
+    """같은 데이터 폴더로 또 켜면 새 버전 확인은 켜져 있는 앱만 한 번 해야 한다 (#919).
+
+    첫 앱이 뜨고 확인한 뒤 둘째를 켬 -> 첫 앱 front 1번 · release-check 1번, 둘째 종료 코드 0 · release-check 0번
+    """
+    first = start()
+    first.line("release-check")
+
+    second = start()
+    assert second.finish() == 0
+    first.line("front")
+    assert len(first.said("release-check")) == 1
+    assert second.said("release-check") == []
+
+
 def test_second_start_restores_a_minimized_window(start) -> None:
     """첫 창이 최소화돼 있으면 또 켰을 때 최소화가 풀려야 한다.
 

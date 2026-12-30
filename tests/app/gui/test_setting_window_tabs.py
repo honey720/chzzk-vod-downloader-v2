@@ -68,6 +68,13 @@ ITEM_TABS = {
     "versionCopy": "advanced",
     "diagnosticsCopy": "advanced",
     "diagnosticsLabel": "advanced",
+    # 새 버전 확인(#919)
+    "latestVersionLabel": "advanced",
+    "latestVersionText": "advanced",
+    "latestVersionOpen": "advanced",
+    "latestVersionCheck": "advanced",
+    "checkUpdates": "advanced",
+    "checkUpdatesLabel": "advanced",
     # 일반 탭 「앱」(#649)
     "theme": "general",
     "themeLabel": "general",
@@ -96,6 +103,7 @@ SAVED = {
     "fileNameTemplate": "{channel} {title}",
     "finishNotice": False,
     "verboseLog": True,
+    "checkUpdates": False,
 }
 
 
@@ -147,6 +155,7 @@ FIELDS: dict[str, tuple[Callable[[SettingDialog], None], str, object]] = {
     "theme": (_change_theme, "theme", "dark"),
     "finishNotice": (_toggle("finishNotice"), "finishNotice", True),
     "verboseLog": (_toggle("verboseLog"), "verboseLog", False),
+    "checkUpdates": (_toggle("checkUpdates"), "checkUpdates", True),
     "fileNameTemplate": (_change_template, "fileNameTemplate", "{title}"),
 }
 

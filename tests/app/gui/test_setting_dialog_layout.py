@@ -64,6 +64,7 @@ ROWS = {
         ("settingsFolderLabel", "settingsFolder"),
         ("resetSettingsLabel", "resetSettings"),
         ("versionLabel", "versionBox"),
+        ("latestVersionLabel", "latestVersionBox"),  # #919
         ("diagnosticsLabel", "diagnosticsCopy"),
     ],
 }
@@ -116,6 +117,9 @@ TAB_ORDER = {
         "settingsFolder",
         "resetSettings",
         "versionCopy",
+        "latestVersionOpen",  # #919
+        "latestVersionCheck",
+        "checkUpdates",
         "diagnosticsCopy",
     ],
 }
