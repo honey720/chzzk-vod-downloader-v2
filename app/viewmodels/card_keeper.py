@@ -184,7 +184,10 @@ class CardKeeper(QObject):
             if count is not None and count < len(saved):
                 # DB가 손상돼 비켜 두고 새로 만들었다 — 나머지 카드도 새 DB에 쓴다
                 logger.warning("카드 테이블이 비어 있어 카드 %d장을 다시 씀", len(saved))
-                card_store.write_cards(saved)
+                for number in card_store.rewrite_cards(saved.values()):
+                    # 빼 두지 않으면 DB의 카드 수가 늘 모자라 저장할 때마다 전체를 다시 쓴다
+                    del saved[number]
+                    logger.warning("값이 깨진 카드를 새 DB에 옮기지 못함 — 번호 %s", number)
         except _WRITE_ERRORS:
             self._rest()
             return

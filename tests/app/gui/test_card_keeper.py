@@ -7,6 +7,7 @@
 import logging
 import os
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Never
@@ -168,6 +169,35 @@ def test_state_changes_are_saved_and_progress_is_not(qtbot, monkeypatch) -> None
     item.downloadState = DownloadState.FINISHED
     win.contentManager.model.notifyChanged(item)
     assert saved_cards()[0]["state"] == "finished"
+
+
+def test_size_that_arrives_later_is_saved(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """추가한 카드의 파일 크기가 뒤에 도착하면 저장된 카드에도 그 크기가 있어야 한다.
+
+    응답을 막고 A 추가 -> 크기 글 빈 글. 응답 3GB를 보냄 -> 크기 글 「3.00 GB」
+    """
+    arrived = threading.Event()
+
+    class _Response:
+        headers = {"content-length": str(3 * 1024**3)}
+
+        def raise_for_status(self) -> None:
+            """성공 응답이라 아무것도 하지 않는다."""
+
+    class _Session:
+        def head(self, *_args: object, **_kwargs: object) -> _Response:
+            assert arrived.wait(10)
+            return _Response()
+
+    monkeypatch.setattr("app.viewmodels.card_fetch.get_thread_session", lambda: _Session())
+    win = _open(qtbot)
+    try:
+        _add(win, "A")
+        assert [card["size_text"] for card in saved_cards()] == [""]
+    finally:
+        arrived.set()
+
+    qtbot.waitUntil(lambda: saved_cards()[0]["size_text"] == "3.00 GB", timeout=5000)
 
 
 def test_loading_placeholder_is_not_saved(qtbot) -> None:
@@ -547,4 +577,82 @@ def test_all_cards_are_written_again_to_a_replaced_database(qtbot) -> None:
 
     _add(win, "C")
 
+    assert [card["title"] for card in saved_cards()] == ["A", "B", "C"]
+
+
+def _seed_with_a_broken_card(seed: Callable[..., None]) -> None:
+    """카드 A와, 받을 것(`targets`) 행이 없는 카드 B를 저장해 둔다."""
+    seed([{"id": 1, "title": "A"}, {"id": 2, "title": "비밀 제목"}])
+    conn = sqlite3.connect(settings_module.database_path())
+    conn.execute("DELETE FROM targets WHERE card_id = 2")
+    conn.commit()
+    conn.close()
+
+
+def test_broken_card_does_not_keep_others_out_of_a_replaced_database(
+    qtbot, seed, caplog: pytest.LogCaptureFixture
+) -> None:
+    """깨진 카드가 있는 채로 DB가 새로 만들어지면 그 카드만 빠지고 나머지는 모두 저장돼야 한다.
+
+    A · 받을 것이 없는 B -> DB 파일 손상 -> C 추가 -> 저장된 카드 A · C, 로그에 번호 2(제목 없음),
+    손상된 파일은 .broken에 그대로. 이어서 D 추가 -> A · C · D, 전체 다시 쓰기는 모두 합쳐 1번
+    """
+    _seed_with_a_broken_card(seed)
+    win = _open(qtbot)
+    path = Path(settings_module.database_path())
+    damaged = b"not a database!!" + path.read_bytes()[16:]  # SQLite 파일 머리 16바이트를 바꾼다
+    path.write_bytes(damaged)
+
+    _add(win, "C")
+
+    assert [card["title"] for card in saved_cards()] == ["A", "C"]
+    assert Path(settings_module.broken_database_path()).read_bytes() == damaged
+    [record] = [r for r in caplog.records if "옮기지 못함" in r.message]
+    assert "번호 2" in record.message
+    assert "비밀 제목" not in caplog.text
+
+    _add(win, "D")
+
+    assert [card["title"] for card in saved_cards()] == ["A", "C", "D"]
+    assert caplog.text.count("다시 씀") == 1
+
+
+def test_whole_failure_while_writing_again_keeps_every_card_for_the_retry(
+    qtbot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """전체를 다시 쓰다 카드 하나의 문제가 아닌 오류가 나면 모두 취소하고 다음에 모두 써야 한다.
+
+    A · B 저장 -> 테이블을 비움 -> C를 쓴 직후 targets 테이블이 없음(OperationalError)
+    -> 안내 1번 · 저장된 카드 C. 테이블이 돌아온 뒤 다시 씀 -> A · B · C
+    """
+    monkeypatch.setattr(card_keeper, "RETRY_MS", 3_600_000)
+    win = _open(qtbot)
+    _add(win, "A", "B")
+    told: list[str] = []
+    win.cardKeeper.troubled.connect(told.append)
+    path = settings_module.database_path()
+
+    def run(*statements: str) -> None:
+        conn = sqlite3.connect(path)
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
+        conn.close()
+
+    run("DELETE FROM cards", "DELETE FROM targets")
+    real = card_store.write_cards
+
+    def write_then_lose_the_table(changes: dict) -> int | None:
+        count = real(changes)
+        run("ALTER TABLE targets RENAME TO hidden")
+        return count
+
+    with monkeypatch.context() as patch:
+        patch.setattr(card_store, "write_cards", write_then_lose_the_table)
+        _add(win, "C")
+    run("ALTER TABLE hidden RENAME TO targets")
+    assert len(told) == 1
+    assert [card["title"] for card in saved_cards()] == ["C"]
+
+    win.cardKeeper._retry()
     assert [card["title"] for card in saved_cards()] == ["A", "B", "C"]

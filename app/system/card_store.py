@@ -146,6 +146,41 @@ def write_cards(changes: Mapping[int, CardRow | None]) -> int | None:
     return None if count is settings.IN_MEMORY else count
 
 
+def rewrite_cards(rows: Iterable[CardRow]) -> list[int]:
+    """카드를 모두 한 트랜잭션으로 다시 쓰되, 값이 깨진 카드만 빼고 나머지는 쓴다.
+
+    DB가 새로 만들어졌을 때 부른다. 카드 하나의 문제로 보는 것은 제약 위반(`IntegrityError` — 비우면 안 되는
+    칸이 NULL)뿐이다. 그 카드의 쓰기만 되돌리므로 DB에 원래 행이 있으면 그대로 남는다. 잠금 · 디스크 오류처럼
+    다른 카드에도 나는 예외는 그대로 올리고 아무 행도 바꾸지 않는다.
+
+    Returns:
+        쓰지 못한 카드의 번호
+
+    Raises:
+        sqlite3.Error: 쓰지 못했다 — 아무 행도 바뀌지 않았다
+        OSError: 데이터 폴더를 만들지 못했다
+    """
+    rows = list(rows)  # 손상된 DB를 비켜 두면 `write`가 한 번 더 돈다
+
+    def write(conn: sqlite3.Connection) -> list[int]:
+        broken = []
+        with settings.transaction(conn):
+            for row in rows:
+                conn.execute("SAVEPOINT one_card")
+                try:
+                    conn.execute("DELETE FROM targets WHERE card_id = ?", (row.id,))
+                    conn.execute(_INSERT_CARD, _values(row, _CARD_COLUMNS))
+                    conn.execute(_INSERT_TARGET, (row.id, *_values(row, _TARGET_COLUMNS)))
+                except sqlite3.IntegrityError:
+                    conn.execute("ROLLBACK TO one_card")
+                    broken.append(row.id)
+                conn.execute("RELEASE one_card")
+        return broken
+
+    broken = settings.use_database(write)
+    return [] if broken is settings.IN_MEMORY else broken
+
+
 def _values(row: CardRow, names: Iterable[str]) -> tuple:
     return tuple(getattr(row, name) for name in names)
 

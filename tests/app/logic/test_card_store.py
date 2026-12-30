@@ -144,6 +144,23 @@ def test_failed_write_changes_no_card() -> None:
     assert [card["title"] for card in saved_cards()] == ["제목 1"]
 
 
+def test_rewrite_leaves_out_only_the_broken_card() -> None:
+    """전체를 다시 쓸 때 한 장이 제약을 어기면 그 카드만 빠지고 원래 행은 그대로여야 한다.
+
+    카드 2 저장 뒤 1 · 2(상태 None — NOT NULL 위반) · 3을 다시 씀 -> [2] · 1과 3은 저장 · 2는 옛 제목과 받을 것
+    """
+    card_store.write_cards({2: _row(2, title="옛 제목")})
+
+    broken = card_store.rewrite_cards([_row(1), _row(2, title="새 제목", state=None), _row(3)])
+
+    assert broken == [2]
+    assert [(card["title"], card["state"]) for card in saved_cards()] == [
+        ("제목 1", "waiting"),
+        ("옛 제목", "waiting"),
+        ("제목 3", "waiting"),
+    ]
+
+
 def test_history_keeps_the_start_when_it_never_ended() -> None:
     """이력은 시작할 때 한 행이 생기고 끝날 때 그 행이 채워져야 한다.
 
