@@ -609,6 +609,7 @@ QFrame#appMenuBar QWidget#updateNotice {
 
 QWidget#updateNotice QPushButton#updateNoticeOpen {
     padding: 0px @fieldPadX;
+    text-align: left;
     background-clip: padding;
     border-top-right-radius: 0px;
     border-bottom-right-radius: 0px;

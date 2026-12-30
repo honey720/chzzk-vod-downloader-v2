@@ -636,6 +636,44 @@ def test_every_result_fits_and_keeps_the_row_size(
     assert len(set(texts)) == 8, texts
 
 
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
+def test_a_result_that_wraps_keeps_the_row_height(
+    opened: Callable[[str, int], SettingDialog],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    code: str,
+) -> None:
+    """가장 긴 결과 글이 한 줄에 들지 않는 폭이면 줄을 바꿔 다 보이고, 짧은 글일 때도 칸 높이가 같아야 한다.
+
+    ko · en, 따로 띄운 최신 버전 칸의 폭 = 칸 최소폭, 연결 실패(짧은 글) → 요청 제한(가장 긴 글)
+    -> 글이 라벨 안, 요청 제한 글은 두 줄 이상, 그 폭에서 바라는 칸 높이 한 값
+    """
+    updates = opened(code, 0).updates
+    box = notice_module.LatestVersionBox(None, updates)
+    qtbot.addWidget(box)
+    box.show()
+    # 버튼 줄이 넓으면 긴 글이 한 줄에 든다 — 버튼을 빼고 가장 긴 낱말까지 좁힌다
+    box.openButton.hide()
+    box.checkButton.hide()
+    heights = set()
+    for failure in (CheckFailure.OFFLINE, CheckFailure.RATE_LIMIT):
+        answers.append(ReleaseCheckError(failure, "x"))
+        updates.checkNow()
+        _settle(qtbot, updates)
+        width = box.minimumSizeHint().width()
+        heights.add(box.heightForWidth(width))
+        box.resize(width, box.heightForWidth(width))
+        QApplication.processEvents()
+        room, metrics = box.result.contentsRect(), box.result.fontMetrics()
+        need = metrics.boundingRect(
+            QRect(0, 0, room.width(), 10_000), Qt.TextFlag.TextWordWrap.value, box.result.text()
+        )
+        assert box.result.isVisible()
+        assert need.width() <= room.width() and need.height() <= room.height(), box.result.text()
+    assert metrics.horizontalAdvance(box.result.text()) > room.width(), "전제 — 한 줄에 들지 않는다"
+    assert len(heights) == 1, heights
+
+
 @pytest.mark.parametrize(("code", "text"), [("ko_KR", "현재 버전"), ("en_US", "Current version")])
 def test_the_app_version_row_is_named_current_version(
     opened: Callable[[str, int], SettingDialog],  # noqa: F811
