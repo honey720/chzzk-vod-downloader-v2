@@ -23,7 +23,6 @@ from app.viewmodels.update_check import CheckState, UpdateCheck
 from app.widgets.icons import IconButton
 
 NOTICE_GAP = 0  # 메뉴바 알림 버튼 ↔ 닫기 버튼(px) — 한 덩어리로 읽히게 붙인다
-NOTICE_EDGE = 1  # 알림을 두르는 테두리 굵기(px) — style.qss의 updateNotice 테두리와 같다
 RESULT_GAP = 4  # 결과 글 ↔ 버튼 줄 · 버튼 사이(px) — 설정 창의 다른 두 줄 칸과 같은 간격(#919)
 _NO_LIMIT = 1 << 20  # 글 높이를 잴 때 주는 상자 높이(px) — 줄 수를 막지 않는 값
 
@@ -88,8 +87,8 @@ class UpdateNotice(QWidget):
     """메뉴바의 새 버전 알림 — 「새 버전 2.13.0」 버튼과 닫기 버튼 (#919).
 
     새 버전이 있고 이번 실행에서 알림을 닫지 않았을 때만 보인다. 초점을 가져가지 않는다. 메뉴바가 좁으면 버전만 보인다.
-    버튼 둘을 테두리 하나가 감싸 버튼 하나처럼 보인다(오너 결정). 전체 높이는 바 컨트롤 높이이고, 버튼은 테두리
-    안쪽에 놓여 호버 면이 테두리를 덮지 않는다.
+    버튼 둘을 테두리 하나가 감싸 버튼 하나처럼 보인다(오너 결정). 테두리는 이 위젯이 그리고 버튼은 그 위에 꽉 차게
+    놓인다 — 버튼 가장자리 1px는 투명 테두리라 이 테두리가 비치고, 키보드 초점은 그 자리를 강조색으로 바꾼다.
     """
 
     closing = Signal()  # 닫기 버튼을 눌렀다 — 숨기 전에 낸다(숨으면 초점이 옆 버튼으로 넘어간다)
@@ -106,13 +105,8 @@ class UpdateNotice(QWidget):
         self.closeButton.setIconName("delete")
         self.closeButton.setGlyphMetric("menuIcon")
         self.closeButton.setIdleToken("text")
-        height = theme.METRICS["barControl"]
-        inner = height - 2 * NOTICE_EDGE
-        self.setFixedHeight(height)
-        self.openButton.setFixedHeight(inner)
-        self.closeButton.setFixedSize(inner, inner)
         row = QHBoxLayout(self)
-        row.setContentsMargins(NOTICE_EDGE, NOTICE_EDGE, NOTICE_EDGE, NOTICE_EDGE)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(NOTICE_GAP)
         row.addWidget(self.openButton)
         row.addWidget(self.closeButton)

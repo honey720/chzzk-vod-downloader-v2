@@ -599,8 +599,8 @@ QFrame#appMenuBar QPushButton[role="menu"]:focus {
 }
 
 /* 새 버전 알림(#919) — 글 버튼과 ✕를 테두리 하나로 감싸 버튼 하나처럼 보인다(오너 결정). 두 버튼의 평소 · 호버 ·
- * 눌림 · 초점은 위아래 바 버튼 규칙 그대로다. 맞닿는 쪽 모서리만 각지게 해 호버 면이 한 덩어리 안에서 나뉜다 —
- * 바깥쪽 모서리는 테두리와 같은 반경이라 호버 면이 테두리의 둥근 모서리를 넘지 않는다 */
+ * 눌림 · 초점은 위아래 바 버튼 규칙 그대로다. 맞닿는 쪽 모서리만 각지게 해 호버 면이 한 덩어리 안에서 나뉜다.
+ * 버튼은 테두리 위에 겹쳐 놓인다 — background-clip으로 면을 테두리 안쪽에만 칠해 테두리와 둥근 모서리를 덮지 않는다 */
 QFrame#appMenuBar QWidget#updateNotice {
     background-color: transparent;
     border: 1px solid @borderStrong;
@@ -609,12 +609,14 @@ QFrame#appMenuBar QWidget#updateNotice {
 
 QWidget#updateNotice QPushButton#updateNoticeOpen {
     padding: 0px @fieldPadX;
+    background-clip: padding;
     border-top-right-radius: 0px;
     border-bottom-right-radius: 0px;
 }
 
 QWidget#updateNotice QPushButton#updateNoticeClose {
     padding: 0px;
+    background-clip: padding;
     border-top-left-radius: 0px;
     border-bottom-left-radius: 0px;
 }

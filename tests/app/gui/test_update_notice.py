@@ -287,8 +287,8 @@ def test_one_edge_wraps_the_text_and_the_close_button(
 ) -> None:
     """알림에 테두리 하나가 둘리고 ✕는 그 안쪽 오른쪽 끝에 붙어야 한다.
 
-    다크 · 라이트 × 창 최소폭 · 넓은 폭 -> 알림 높이 = 톱니 높이, 버튼 둘은 테두리 1px 안쪽을 틈 없이 채움,
-    네 변 가운데 pixel은 테두리 색(borderStrong), 두 버튼이 맞닿는 자리는 바 면(barBg)
+    다크 · 라이트 × 창 최소폭 · 넓은 폭 -> 알림 높이 = 톱니 높이, 버튼 둘은 알림을 틈 없이 채움,
+    네 변 가운데 pixel은 테두리 색(borderStrong), 두 버튼이 맞닿는 자리는 바 면(barBg), ✕ 도형은 테두리 안쪽
     """
     theme.set_color_scheme(scheme)
     qapp.setPalette(theme.build_palette())
@@ -300,10 +300,12 @@ def test_one_edge_wraps_the_text_and_the_close_button(
     text, close = notice.openButton, notice.closeButton
     assert text.isVisible() and close.isVisible()
     assert notice.height() == window.settingsButton.height()
-    inside = notice.rect().adjusted(1, 1, -1, -1)  # 테두리 1px 안쪽
-    assert text.geometry().united(close.geometry()) == inside
+    assert text.geometry().united(close.geometry()) == notice.rect()
     assert text.geometry().right() + 1 == close.x()
-    assert close.geometry().right() == inside.right()
+    assert close.geometry().right() == notice.rect().right()
+    glyph = QRect(0, 0, close.glyphSize(), close.glyphSize())
+    glyph.moveCenter(close.geometry().center())
+    assert notice.rect().adjusted(1, 1, -1, -1).contains(glyph)  # 테두리 1px 안쪽
     image = _shot(window)
     middle, center = notice.height() // 2, notice.width() // 2
     tokens = theme.current_tokens()
@@ -324,8 +326,8 @@ def test_hovering_one_side_paints_only_that_side_inside_the_edge(
 ) -> None:
     """한쪽 버튼에 마우스를 올리면 그쪽 면만 바뀌고 테두리와 그 바깥은 그대로여야 한다.
 
-    다크, 글 · ✕ 가운데 하나에 올림 -> 바뀐 pixel이 모두 그 버튼 안, 버튼 안쪽 위 가운데는 barHover,
-    알림 네 귀퉁이 pixel은 그대로
+    다크, 글 · ✕ 가운데 하나에 올림 -> 바뀐 pixel이 모두 그 버튼에서 테두리 1px를 뺀 안쪽, 버튼 위쪽 가운데는
+    barHover, 둥근 모서리 안쪽 귀퉁이 pixel은 그대로
     """
     window = _started(qtbot, make_window())
     notice = window.updateNotice
@@ -343,11 +345,12 @@ def test_hovering_one_side_paints_only_that_side_inside_the_edge(
         if before.pixelColor(x, y) != after.pixelColor(x, y)
     ]
     assert changed, "전제 — 올리면 면이 바뀐다"
-    assert [p for p in changed if not button.geometry().contains(p)] == []
+    inside = button.geometry().adjusted(1, 1, -1, -1)
+    assert [p for p in changed if not inside.contains(p)] == []
     spot = QPoint(button.geometry().center().x(), button.y() + 3)
     assert _far(after.pixelColor(spot), QColor(theme.current_tokens()["barHover"])) <= 3
     # 바깥쪽 둥근 모서리에는 면이 닿지 않는다
-    corner = button.geometry().topLeft() if which == "openButton" else button.geometry().topRight()
+    corner = inside.topLeft() if which == "openButton" else inside.topRight()
     assert before.pixelColor(corner) == after.pixelColor(corner)
 
 
