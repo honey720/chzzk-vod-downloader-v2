@@ -40,11 +40,12 @@ class _NewTopLevelHold:
 
     창 헬퍼마다 붙잡지 않고 gc 콜백 한 곳에서 붙잡는다 — 창을 만드는 헬퍼가 여러 파일에 흩어져 있어
     새 헬퍼가 빠지지 않게 한다. 부모 없는 QObject에 자식을 단 트리처럼 최상위 창이 아닌 것은 막지
-    못한다. gc가 메인 스레드가 아닌 스레드에서 돌면 Qt를 부르지 않고 건너뛴다.
+    못한다. gc가 메인 스레드가 아닌 스레드에서 돌면 건너뛴다 — 그 gc는 `_worker_gc_collects_nothing`이
+    아무것도 거두지 않게 한다 (#932).
 
     테스트 함수 본문이 도는 동안은 붙잡지 않는다 — 본문이 객체를 놓고 `gc.collect()`로 지워졌는지
     재는 수명 테스트(`test_thread_handoff.py` 등)에서 붙잡기가 그 객체를 살려 둔다(#854 리뷰).
-    본문 안에서 놓은 창을 본문 안의 gc가 거두는 경우는 이 장치로 막지 않는다.
+    본문 안에서 놓은 창을 본문 안의 메인 스레드 gc가 거두는 경우는 이 장치로 막지 않는다.
     """
 
     def __init__(self) -> None:
@@ -89,6 +90,34 @@ class _NewTopLevelHold:
 
 # 프로세스 하나에 하나 — 테스트마다 setup 훅에서 시작하고 teardown 훅 끝에서 멈춘다
 _NEW_TOP_LEVEL_HOLD = _NewTopLevelHold()
+
+
+def _skip_worker_gc(phase: str, info: dict[str, int]) -> None:
+    """워커 스레드에서 도는 gc 동안 모든 객체를 수집 대상에서 뺐다가 되돌리는 gc 콜백이다 (#932)."""
+    if threading.current_thread() is threading.main_thread():
+        return
+    if phase == "start":
+        gc.freeze()
+    else:
+        gc.unfreeze()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _worker_gc_collects_nothing() -> Iterator[None]:
+    """워커 스레드에서 도는 gc가 아무것도 거두지 않게 한다 (#932).
+
+    gc는 객체를 할당한 스레드에서 돈다. 테스트가 놓은 메인 창을 워커 스레드의 gc가 거두면 창의 C++
+    객체가 그 스레드에서 지워지고, 그동안 메인 스레드의 정리가 같은 창을 닫다가 프로세스가 끝난다.
+    남은 쓰레기는 다음 메인 스레드 gc가 거둔다 — Qt를 쓰는 테스트는 정리 끝에 `gc.collect()`를 부른다.
+
+    창을 붙잡지 않고 `gc.freeze()`를 쓴다 — 워커 스레드에서 Qt를 부르지 않고, 참조를 더하지 않아 본문의
+    수명 테스트에 영향이 없다. 그래서 테스트 본문이 도는 동안에도 쉬지 않는다. 콜백은 세션 동안 걸어
+    둔다 — 테스트마다 떼면 워커의 gc 도중에 떼어져 `gc.unfreeze()`가 빠질 수 있다.
+    """
+    gc.callbacks.append(_skip_worker_gc)
+    yield
+    gc.callbacks.remove(_skip_worker_gc)
+    gc.unfreeze()  # 워커의 gc 도중에 떼었으면 끝 콜백이 불리지 않는다
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
