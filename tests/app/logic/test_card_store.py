@@ -161,6 +161,25 @@ def test_rewrite_leaves_out_only_the_broken_card() -> None:
     ]
 
 
+def test_rewrite_changes_no_card_when_a_later_one_hits_another_error() -> None:
+    """다시 쓰는 도중 제약 위반이 아닌 오류가 나면 앞서 쓴 카드도 바뀌지 않아야 한다.
+
+    카드 1 저장 뒤 1(새 제목) · 2를 다시 쓰고 2에서 OperationalError -> 예외 · 카드 1은 옛 제목
+    """
+    card_store.write_cards({1: _row(1)})
+    conn = sqlite3.connect(settings_module.database_path())
+    conn.execute(
+        "CREATE TRIGGER fail_second BEFORE INSERT ON targets WHEN NEW.card_id = 2 "
+        "BEGIN SELECT abs(-9223372036854775808); END"  # 정수 넘침 — 제약 위반이 아닌 실행 오류
+    )
+    conn.close()
+
+    with pytest.raises(sqlite3.OperationalError):
+        card_store.rewrite_cards([_row(1, title="새 제목"), _row(2)])
+
+    assert [card["title"] for card in saved_cards()] == ["제목 1"]
+
+
 def test_history_keeps_the_start_when_it_never_ended() -> None:
     """이력은 시작할 때 한 행이 생기고 끝날 때 그 행이 채워져야 한다.
 
