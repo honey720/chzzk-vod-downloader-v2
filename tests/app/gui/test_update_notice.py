@@ -13,10 +13,12 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt, QTranslator, QUrl
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 from pytestqt.qtbot import QtBot
 
+import app.theme as theme
 import app.widgets.update_notice as notice_module
 import config.config as config
 import CVDv2 as main_module
@@ -259,6 +261,118 @@ def test_the_notice_fits_the_narrowest_window(
     text_width = notice.openButton.fontMetrics().horizontalAdvance(notice.openButton.text())
     assert text_width <= notice.openButton.width()
     assert not window.windowScrollArea.horizontalScrollBar().isVisible()
+
+
+def _far(one: QColor, other: QColor) -> int:
+    """두 색의 세 채널 차의 합."""
+    return sum(abs(a - b) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3]))
+
+
+def _shot(window: VodDownloader) -> QImage:
+    """메뉴바에서 알림 자리만 찍은 그림 — 배율이 1이 아닌 화면에서도 위젯 좌표로 읽게 크기를 맞춘다."""
+    notice = window.updateNotice
+    return window.appMenuBar.grab(notice.geometry()).toImage().scaled(notice.size())
+
+
+@pytest.mark.parametrize("extra", [0, WIDE], ids=["minimum", "wide"])
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_one_edge_wraps_the_text_and_the_close_button(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qapp: QApplication,
+    qtbot: QtBot,
+    answers: list,
+    scheme: str,
+    extra: int,
+) -> None:
+    """알림에 테두리 하나가 둘리고 ✕는 그 안쪽 오른쪽 끝에 붙어야 한다.
+
+    다크 · 라이트 × 창 최소폭 · 넓은 폭 -> 알림 높이 = 톱니 높이, 버튼 둘은 테두리 1px 안쪽을 틈 없이 채움,
+    네 변 가운데 pixel은 테두리 색(borderStrong), 두 버튼이 맞닿는 자리는 바 면(barBg)
+    """
+    theme.set_color_scheme(scheme)
+    qapp.setPalette(theme.build_palette())
+    qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
+    window = _started(qtbot, make_window())
+    resize_synced(window, window.minimumWidth() + extra, window.height())
+    QApplication.processEvents()
+    notice = window.updateNotice
+    text, close = notice.openButton, notice.closeButton
+    assert text.isVisible() and close.isVisible()
+    assert notice.height() == window.settingsButton.height()
+    inside = notice.rect().adjusted(1, 1, -1, -1)  # 테두리 1px 안쪽
+    assert text.geometry().united(close.geometry()) == inside
+    assert text.geometry().right() + 1 == close.x()
+    assert close.geometry().right() == inside.right()
+    image = _shot(window)
+    middle, center = notice.height() // 2, notice.width() // 2
+    tokens = theme.current_tokens()
+    edges = [(0, middle), (notice.width() - 1, middle), (center, 0), (center, notice.height() - 1)]
+    for x, y in edges:
+        assert _far(image.pixelColor(x, y), QColor(tokens["borderStrong"])) <= 3, (x, y)
+    for x in (text.geometry().right(), close.x()):
+        assert _far(image.pixelColor(x, middle), QColor(tokens["barBg"])) <= 3, x
+
+
+@pytest.mark.parametrize("which", ["openButton", "closeButton"])
+def test_hovering_one_side_paints_only_that_side_inside_the_edge(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    which: str,
+) -> None:
+    """한쪽 버튼에 마우스를 올리면 그쪽 면만 바뀌고 테두리와 그 바깥은 그대로여야 한다.
+
+    다크, 글 · ✕ 가운데 하나에 올림 -> 바뀐 pixel이 모두 그 버튼 안, 버튼 안쪽 위 가운데는 barHover,
+    알림 네 귀퉁이 pixel은 그대로
+    """
+    window = _started(qtbot, make_window())
+    notice = window.updateNotice
+    button = getattr(notice, which)
+    assert button.isVisible()
+    before = _shot(window)
+    # 창에 합성 이동을 보낸다 — 실제 커서는 움직이지 않는다
+    QTest.mouseMove(window.windowHandle(), button.mapTo(window, button.rect().center()))
+    qtbot.waitUntil(button.underMouse, timeout=WAIT_MS)
+    after = _shot(window)
+    changed = [
+        QPoint(x, y)
+        for x in range(before.width())
+        for y in range(before.height())
+        if before.pixelColor(x, y) != after.pixelColor(x, y)
+    ]
+    assert changed, "전제 — 올리면 면이 바뀐다"
+    assert [p for p in changed if not button.geometry().contains(p)] == []
+    spot = QPoint(button.geometry().center().x(), button.y() + 3)
+    assert _far(after.pixelColor(spot), QColor(theme.current_tokens()["barHover"])) <= 3
+    # 바깥쪽 둥근 모서리에는 면이 닿지 않는다
+    corner = button.geometry().topLeft() if which == "openButton" else button.geometry().topRight()
+    assert before.pixelColor(corner) == after.pixelColor(corner)
+
+
+def test_tab_runs_from_the_text_to_the_close_button_to_settings(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """알림이 보일 때 Tab 차례는 글 → ✕ → 톱니이고, 키보드 초점은 그 버튼 테두리를 강조색으로 바꿔야 한다.
+
+    글 버튼에 Tab 초점 → Tab → Tab -> 초점 글 · ✕ · 톱니, 글 · ✕의 위 테두리 가운데 pixel = accent
+    """
+    window = _started(qtbot, make_window())
+    window.activateWindow()
+    notice = window.updateNotice
+    accent = QColor(theme.current_tokens()["accent"])
+    notice.openButton.setFocus(Qt.FocusReason.TabFocusReason)
+    for button in (notice.openButton, notice.closeButton):
+        qtbot.waitUntil(button.hasFocus, timeout=WAIT_MS)
+        box = button.geometry()
+        pixel = _shot(window).pixelColor(box.center().x(), box.top())
+        assert _far(pixel, accent) <= 3, button.objectName()
+        QTest.keyClick(button, Qt.Key.Key_Tab)
+    qtbot.waitUntil(window.settingsButton.hasFocus, timeout=WAIT_MS)
 
 
 def test_the_notice_text_follows_the_room(

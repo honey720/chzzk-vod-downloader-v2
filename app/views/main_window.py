@@ -653,7 +653,8 @@ class VodDownloader(QMainWindow):
         control = theme.METRICS["barControl"]
         self._keyFocus = KeyFocusMarker(self)
         for widget in self.barControls():
-            widget.setFixedHeight(control)
+            if widget.parent() is not self.updateNotice:  # 테두리 안쪽 높이는 알림이 건다(#919)
+                widget.setFixedHeight(control)
             if widget is self.urlInput:
                 continue
             widget.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1047,14 +1048,13 @@ class VodDownloader(QMainWindow):
         self.fetchButton.setFixedWidth(self.fetchButton.reservedWidth())
 
     def _squareFooterButtons(self) -> None:
-        """아이콘 버튼(하단 둘 · 헤더바 선택 · 메뉴바 설정 · 알림 닫기)을 바 컨트롤 높이의 정사각으로 건다 (#504 · #536 · #561 · #611)."""
+        """아이콘 버튼(하단 둘 · 헤더바 선택 · 메뉴바 설정)을 바 컨트롤 높이의 정사각으로 건다 (#504 · #536 · #561 · #611)."""
         side = theme.METRICS["barControl"]
         for button in (
             self.downloadButton,
             self.stopButton,
             self.selectButton,
             self.settingsButton,
-            self.updateNotice.closeButton,
         ):
             button.setFixedSize(side, side)
 
