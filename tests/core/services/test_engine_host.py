@@ -24,12 +24,15 @@ from core.models.engine_wire import (
     PauseCommand,
     ProgressNotice,
     RejectedNotice,
+    ResumePointNotice,
     StateNotice,
     SubmitCommand,
+    SuspendCommand,
     decode,
     encode,
 )
 from core.models.events import DownloadCounters, ProgressEvent
+from core.models.whole_resume import whole_record
 import core.services.engine_host as host_module
 from core.services.engine_host import EngineHost, InProcessHandover
 
@@ -48,6 +51,7 @@ class _Handle:
         self.engine: object | None = object()  # 엔진을 만든 뒤라는 표시
         self.refuse = False  # True면 상태 명령이 허용되지 않는 전이다
         self.stopped = threading.Event()  # stop을 불렀다
+        self.suspended = False  # suspend를 받아들였다
 
     def _move(self) -> bool:
         if self.refuse:
@@ -55,6 +59,11 @@ class _Handle:
         return True
 
     pause = resume = _move
+
+    def suspend(self) -> bool:
+        accepted = not self.refuse and not self.suspended
+        self.suspended = self.suspended or accepted
+        return accepted
 
     def stop(self) -> bool:
         self.stopped.set()
@@ -76,6 +85,7 @@ class _Service:
         if self.fail_submit is not None:
             raise self.fail_submit
         self.calls = kwargs
+        self.content = content
         self.submitted.set()
         return self.handle
 
@@ -550,3 +560,102 @@ def test_host_enters_ending_on_eof_while_command_logging_is_stuck() -> None:
     finally:
         host_logger.removeHandler(stuck)
         stuck.unblock.set()
+
+
+def test_host_ends_a_suspended_job_after_its_last_resume_point(host) -> None:
+    """suspend를 받아들인 시도는 마지막 resume_point 뒤에 ended(how="suspended")로 끝나야 한다.
+
+    제출 → suspend 명령 → resume_point 콜백 → 워커 끝
+    -> 끝 두 통지가 [resume_point, ended(how="suspended")]
+    """
+    service, lines, commands = host
+    data = _submit(service, commands)
+    record = whole_record(data.content, (1.0, 1.0), [0], "temp")
+
+    commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
+    deadline = time.monotonic() + WAIT
+    while not service.handle.suspended and time.monotonic() < deadline:
+        time.sleep(0.001)
+    service.calls["on_resume_point"](record)
+    service.calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert [type(notice) for notice in notices[-2:]] == [ResumePointNotice, EndedNotice]
+    assert notices[-2].record == record
+    assert notices[-1].how == "suspended"
+
+
+def test_host_ends_a_job_that_refused_suspend_as_stopped(host) -> None:
+    """suspend를 거절한 시도가 정지로 끝나면 ended는 how="stopped"여야 한다.
+
+    제출 → 핸들이 suspend에 거짓을 돌려줌 → suspend 명령 → 워커 끝
+    -> rejected(command="suspend"), ended(how="stopped")
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+    service.handle.suspend = lambda: False
+
+    commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
+    lines.wait_for(lambda found: bool(found) and isinstance(found[-1], StateNotice))
+    service.calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert [n.command for n in notices if isinstance(n, RejectedNotice)] == ["suspend"]
+    assert notices[-1].how == "stopped"
+
+
+def test_host_keeps_suspended_when_a_later_command_is_refused(host) -> None:
+    """suspend를 받아들인 뒤 둘째 suspend가 거절돼도 ended는 how="suspended"여야 한다."""
+    service, lines, commands = host
+    _submit(service, commands)
+
+    for _ in range(2):
+        commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
+    lines.wait_for(lambda found: any(isinstance(n, RejectedNotice) for n in found))
+    service.calls["on_done"]()
+    notices = lines.wait_for(_ended)
+
+    assert notices[-1].how == "suspended"
+
+
+def test_host_ends_as_stopped_when_the_job_ends_while_suspend_is_refused(host) -> None:
+    """먼저 정지한 시도가 suspend를 거절하는 도중에 끝나면 ended는 how="stopped"여야 한다.
+
+    제출 → suspend 명령을 처리하는 동안 워커 끝, 핸들은 거짓을 돌려줌 -> ended(how="stopped")
+    """
+    service, lines, commands = host
+    _submit(service, commands)
+
+    def refused() -> bool:
+        service.calls["on_done"]()
+        return False
+
+    service.handle.suspend = refused
+    commands.put(encode(SuspendCommand(job=JOB, attempt=1)))
+    notices = lines.wait_for(_ended)
+
+    assert next(n for n in notices if isinstance(n, EndedNotice)).how == "stopped"
+
+
+def test_host_hands_the_whole_record_to_the_content(host) -> None:
+    """전체 받기의 기록으로 제출하면 컨텐츠의 whole_resume에 그 기록이 있어야 한다."""
+    service, _lines, commands = host
+    data = DownloadData(
+        base_url="",
+        vod_url="https://example.invalid/video/1",
+        output_path="unused.mp4",
+        resolution=144,
+        content_type="m3u8",
+    )
+    record = whole_record(data.content, (1.0, 1.0), [1], "temp")
+    commands.put(
+        encode(
+            SubmitCommand(
+                job=JOB, attempt=1, content=spec_of(data.content), resume=record, moov=None
+            )
+        )
+    )
+
+    assert service.submitted.wait(WAIT)
+    assert service.content.whole_resume == record
+    assert service.content.section_resume is None

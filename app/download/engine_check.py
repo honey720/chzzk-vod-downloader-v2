@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
-from contextlib import suppress
 
 from app.download.child_transport import (
     KILL_WAIT_SECONDS,
@@ -100,7 +99,9 @@ def run_engine_check(argv: Sequence[str] = ()) -> int:
                 # close가 회수한 값만 읽는다 — 여기서 poll로 회수하면 끝내기 잠금 밖의 회수가 된다 (#836)
                 result["engine_exit"] = transport.process.returncode
                 ok = bool(result.get("ready")) and result.get("engine_exit") == 0
-            result["files"] = _check_files(os.path.join(data_dir, "logs"))
+            files, unread = _check_files(os.path.join(data_dir, "logs"))
+            result["files"] = files
+            result["files_unread"] = unread
     shutil.rmtree(data_dir, ignore_errors=True)
     result["ok"] = ok
     # ASCII로만 쓴다 — 표준 출력 인코딩은 OS 로케일을 따르므로(Windows cp1252 등) 한글을 그대로 쓰면 깨진다
@@ -114,6 +115,7 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
 
     kill 바로 뒤와 ``ENGINE_CHECK_LEFT_WAIT_SECONDS`` 뒤에 두 번 본다. 바로 뒤에만 남은 것은 뒤따라
     끝난 것이고, 기다린 뒤에도 남은 것이 「kill 뒤 남은 프로세스」다. 남은 것은 적은 뒤 끝낸다.
+    목록을 읽지 못하면 그때까지 아는 엔진 쪽 프로세스를 끝내고 실패로 둔다 (#930).
 
     Returns:
         ready를 받았고 kill이 끝을 확인했고 기다린 뒤 남은 엔진 쪽 프로세스가 없고, macOS · Linux에서는
@@ -133,16 +135,25 @@ def _check_kill(transport: ChildProcessTransport, data_dir: str, result: dict[st
     result["kill_returned"] = ended
     result["kill_seconds"] = round(time.monotonic() - started, 3)
     result["engine_exit"] = transport.process.returncode
+    # 살아 있는지 볼 pid. 회수한 엔진의 pid는 다른 프로세스가 다시 쓸 수 있어 뺀다 (#930)
+    targets = [
+        pid for pid in pids if pid != transport.process.pid or transport.process.returncode is None
+    ]
+    known = targets  # 목록을 읽지 못했을 때 끝낼 pid — 목록을 읽을 때마다 바꾼다 (#930)
     try:
-        left = _engine_processes(pids, data_dir)
+        left = _engine_processes(targets, data_dir)
+        known = [int(row["pid"]) for row in left]
         result["left_after_kill"] = left
         deadline = time.monotonic() + ENGINE_CHECK_LEFT_WAIT_SECONDS
         while left and time.monotonic() < deadline:
             time.sleep(0.1)
-            left = _engine_processes(pids, data_dir)
+            left = _engine_processes(targets, data_dir)
+            known = [int(row["pid"]) for row in left]
     except OSError as e:
         # 남은 프로세스를 보지 못했다 — 「남은 것 없음」으로 치지 않고 점검을 실패로 둔다
         result["error"] = f"processes: {e}"
+        for pid in known:
+            _end_left(pid)
         return False
     result["left_after_wait"] = left
     for row in left:
@@ -233,14 +244,24 @@ def _end_left(pid: int) -> None:
         pass
 
 
-def _check_files(logs_dir: str) -> dict[str, str]:
-    """점검의 엔진 로그 폴더 파일 — 이름 → 끝 2,000자."""
+def _check_files(logs_dir: str) -> tuple[dict[str, str], dict[str, str]]:
+    """점검의 엔진 로그 폴더 파일을 읽는다. 읽지 못한 파일이 있어도 나머지를 읽는다 (#930).
+
+    kill은 충돌 기록 파일을 정리하는 스레드를 기다리지 않는다. 목록을 읽은 뒤 그 파일이 없어지거나
+    (``FileNotFoundError``), Windows에서는 지워지는 중이라 열리지 않을 수 있다(``PermissionError``).
+
+    Returns:
+        읽은 파일(이름 → 끝 2,000자)과 읽지 못한 파일(이름 → 예외 이름과 까닭)
+    """
     files: dict[str, str] = {}
+    unread: dict[str, str] = {}
     if not os.path.isdir(logs_dir):
-        return files
+        return files, unread
     for name in sorted(os.listdir(logs_dir)):
         path = os.path.join(logs_dir, name)
-        # 목록을 읽은 뒤 충돌 기록 파일이 정리돼 없을 수 있다 (#885)
-        with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
-            files[name] = f.read()[-2000:]
-    return files
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                files[name] = f.read()[-2000:]
+        except OSError as e:
+            unread[name] = f"{type(e).__name__}: {e.strerror}"
+    return files, unread

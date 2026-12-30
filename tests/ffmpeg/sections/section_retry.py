@@ -11,6 +11,7 @@ import os
 from collections.abc import Callable, Collection
 from typing import Any
 
+from core.media.hls import parse_media_playlist
 from core.models.content_convert import stream_spec
 from core.models.engine_wire import ResumeRecord
 from core.models.section_resume import SectionResume
@@ -101,6 +102,20 @@ def hand_over_record(failed, again, **changes: Any) -> Any:
     again.paths = reserve_section_output_paths(resume.paths, resume.done)
     again.data.content.selection_paths = again.paths
     return again
+
+
+def shift_first_boundary(playlist: bytes) -> bytes:
+    """첫 세그먼트를 0.25초 줄이고 둘째를 그만큼 늘린 플레이리스트. 세그먼트 수와 길이의 합은 같다."""
+    lines = playlist.decode("utf-8").splitlines()
+    first, second = [n for n, line in enumerate(lines) if line.startswith("#EXTINF:")][:2]
+    before = parse_media_playlist(playlist.decode("utf-8"))
+    lines[first] = f"#EXTINF:{before.durations[0] - 0.25:.6f},"
+    lines[second] = f"#EXTINF:{before.durations[1] + 0.25:.6f},"
+    text = "\n".join([*lines, ""])
+    after = parse_media_playlist(text)
+    assert after.durations != before.durations
+    assert (len(after.segments), after.duration) == (len(before.segments), before.duration)
+    return text.encode("utf-8")
 
 
 def contents(paths: Collection[str]) -> dict[str, bytes]:

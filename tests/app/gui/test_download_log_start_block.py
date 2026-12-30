@@ -68,6 +68,8 @@ def _environment(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
 class _Handle:
     """서비스 핸들 대역."""
 
+    suspended = False  # 받은 것을 남기고 멈추지 않는다 (#190)
+
     def __init__(self) -> None:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object()

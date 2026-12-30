@@ -58,6 +58,8 @@ def _environment(qapp, monkeypatch) -> None:
 class _Handle:
     """서비스 핸들 대역 — 엔진을 만들었는지는 서비스 대역이 정한다."""
 
+    suspended = False  # 받은 것을 남기고 멈추지 않는다 (#190)
+
     def __init__(self, engine_started: bool = True) -> None:
         self.state = DownloadState.RUNNING
         self.engine: object | None = object() if engine_started else None

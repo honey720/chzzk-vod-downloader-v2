@@ -80,6 +80,7 @@ from core.engine.decrypt import DecryptionError, decrypt_segment, looks_like_ts
 from core.models.content import Content, ContentType
 from core.sections.cut_model import CutFrames, CutResult
 from core.models.download_state import DownloadState
+from core.models.engine_wire import PlaylistFingerprint
 from core.models.events import ProgressEvent
 from core.models.plan import DownloadPlan
 from core.models.section_resume import SectionResume
@@ -379,8 +380,8 @@ class HlsAesDownloader(BaseDownloader):
 
         기록에는 플레이리스트 객체 · 프레임 정보가 없다. 받을 플레이리스트가 기록을 남긴 실행의
         것과 같은 주소(``playlist_ref`` — 해상도)인지 먼저 보고, 다르면 받아 둔 폴더를 지운다 —
-        해석된 객체로 넘겨받았을 때와 같은 규칙이다. 같으면 플레이리스트를 다시 받아 세그먼트 수 ·
-        총 길이(``playlist_fingerprint``)를 비교하고(다르면 그 폴더를 지운다), 맞으면 받아 둔 세그먼트의 폴더 · 목록 ·
+        해석된 객체로 넘겨받았을 때와 같은 규칙이다. 같으면 플레이리스트를 다시 받아
+        ``playlist_fingerprint``를 비교하고(다르면 그 폴더를 지운다), 맞으면 받아 둔 세그먼트의 폴더 · 목록 ·
         프레임률을 기록의 것으로 둔다. 프레임 정보는 계획할 때 받아 둔 파일에서 읽는다
         (``stored_segment_streams``).
 
@@ -397,11 +398,7 @@ class HlsAesDownloader(BaseDownloader):
                 shutil.rmtree(record.temp_dir)
             return None
         head = fetch_ts_head(self.s.base_url, record.temp_dir)
-        fingerprint = record.playlist_fingerprint
-        if (len(head.playlist.segments), head.playlist.duration) != (
-            fingerprint.segments,
-            fingerprint.duration,
-        ):
+        if record.playlist_fingerprint != PlaylistFingerprint.of(head.playlist.durations):
             # 다른 플레이리스트다 — 받아 둔 세그먼트가 이것의 것이 아니다. 그 폴더는 이 기록만
             # 가리키므로 지운다(이번 실행의 임시 폴더가 다른 곳일 수 있다)
             if os.path.exists(record.temp_dir):

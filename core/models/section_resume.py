@@ -184,11 +184,7 @@ class SectionResume:
             playlist_fingerprint=_kept_or(
                 kept,
                 "playlist_fingerprint",
-                None
-                if head is None
-                else PlaylistFingerprint(
-                    segments=len(head.playlist.segments), duration=head.playlist.duration
-                ),
+                None if head is None else PlaylistFingerprint.of(head.playlist.durations),
             ),
             playlist_ref=_kept_or(
                 kept,
