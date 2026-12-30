@@ -485,6 +485,15 @@ def test_index_release_is_logged_without_qt(monkeypatch: pytest.MonkeyPatch) -> 
     assert logged == ["색인을 놓은 뒤"]
 
 
+def _check_output(result: subprocess.CompletedProcess[bytes]) -> str:
+    """점검 프로세스의 종료 코드 · stderr · stdout을 실패 메시지로 적는다 (#930)."""
+    return (
+        f"종료 코드 {result.returncode}\n"
+        f"## stderr\n{result.stderr.decode('utf-8', 'replace')}\n"
+        f"## stdout\n{result.stdout.decode('utf-8', 'replace')}"
+    )
+
+
 def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
     """CVDv2.py --engine-check는 자기 엔진 자식의 ready를 받아 ok인 JSON 한 줄을 찍고 0으로 끝나야 한다.
 
@@ -500,7 +509,7 @@ def test_engine_check_reports_ready_from_its_own_engine_child() -> None:
         cwd=ROOT_DIR,
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, _check_output(result)
     [line] = result.stdout.decode("utf-8").splitlines()
     report = json.loads(line)
     assert report["ok"] is True
@@ -517,6 +526,8 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
     CVDv2.py --engine-check --end=kill 실행(표준 입력 비움)
     -> 종료 코드 0 · ok 참 · end "kill" · kill_returned 참 · left_after_wait 빔 · macOS · Linux에서
     groups의 값이 모두 engine_pid
+
+    실패하면 메시지에 종료 코드와 stderr가 나온다 (#930)
     """
     result = subprocess.run(
         [sys.executable, str(ROOT_DIR / "CVDv2.py"), "--engine-check", "--end=kill"],
@@ -526,6 +537,7 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
         cwd=ROOT_DIR,
     )
 
+    assert result.returncode == 0, _check_output(result)
     [line] = result.stdout.decode("utf-8").splitlines()
     report = json.loads(line)
     assert report["end"] == "kill"
@@ -535,7 +547,6 @@ def test_engine_check_kill_leaves_no_engine_process() -> None:
         assert report["groups"]
         assert set(report["groups"].values()) == {report["engine_pid"]}
     assert report["ok"] is True
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps 경로")
@@ -563,6 +574,7 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
             return True
 
     monkeypatch.setattr(engine_check.subprocess, "run", failing_ps)
+    monkeypatch.setattr(engine_check, "_end_left", lambda pid: None)  # 실제 pid 102를 끝내지 않게
     result: dict[str, object] = {}
 
     ok = engine_check._check_kill(Transport(), "/no-such-engine-check-dir", result)
@@ -573,22 +585,29 @@ def test_engine_check_kill_fails_when_the_process_listing_fails(
 
 
 def _run_check_kill(
-    monkeypatch: pytest.MonkeyPatch, listings: list[list[dict[str, object]] | OSError]
+    monkeypatch: pytest.MonkeyPatch,
+    listings: list[list[dict[str, object]] | OSError],
+    returncode: int | None = -15,
+    looked_up: list[list[int]] | None = None,
 ) -> tuple[bool, dict[str, object], list[int], float]:
     """남은 프로세스 조회가 ``listings``를 차례로 내는 kill 점검을 시계 대역으로 돌린다 (#923).
 
-    ready · kill의 끝 확인 · 그룹은 모두 맞는 대역이다. 마지막 항목은 그 뒤 조회에서도 되풀이한다.
+    ready · 그룹은 모두 맞는 대역이다. 마지막 항목은 그 뒤 조회에서도 되풀이한다.
+
+    Args:
+        returncode: 띄운 프로세스의 종료 코드. None이면 kill이 끝을 확인하지 못한 대역이다
+        looked_up: 주면 조회할 때마다 찾은 pid 목록을 넣는다
 
     Returns:
         ``_check_kill``의 반환값 · 결과 사전 · 끝낸 pid · 시계 대역에서 지난 시간(초)
     """
 
     class Transport:
-        process = types.SimpleNamespace(pid=101, returncode=-15)
+        process = types.SimpleNamespace(pid=101, returncode=returncode)
         ready = types.SimpleNamespace(pid=102)
 
         def kill(self) -> bool:
-            return True
+            return returncode is not None
 
     now = 0.0
     remaining = list(listings)
@@ -600,6 +619,8 @@ def _run_check_kill(
         now += seconds
 
     def processes(pids: list[int], data_dir: str) -> list[dict[str, object]]:
+        if looked_up is not None:
+            looked_up.append(list(pids))
         listing = remaining.pop(0) if len(remaining) > 1 else remaining[0]
         if isinstance(listing, OSError):
             raise listing
@@ -670,6 +691,104 @@ def test_engine_check_kill_fails_when_listing_again_fails(monkeypatch: pytest.Mo
     assert "left_after_wait" not in result
 
 
+@pytest.mark.parametrize(
+    ("listings", "returncode", "expected"),
+    [
+        ([OSError("ps")], -15, [102]),
+        ([OSError("ps")], None, [101, 102]),
+        ([[{"pid": 102}, {"pid": 103}], OSError("ps")], -15, [102, 103]),
+        ([[{"pid": 102}, {"pid": 103}], [{"pid": 103}], OSError("ps")], -15, [103]),
+    ],
+    ids=["first-listing", "first-listing-unended", "second-listing", "third-listing"],
+)
+def test_engine_check_kill_ends_known_engines_when_listing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    listings: list[list[dict[str, object]] | OSError],
+    returncode: int | None,
+    expected: list[int],
+) -> None:
+    """kill 점검은 프로세스 목록을 읽지 못하면 그때까지 아는 엔진 쪽 프로세스를 끝내야 한다 (#930).
+
+    띄운 프로세스 101 · ready.pid 102
+    첫 조회 실패(101 회수됨) -> 102를 끝냄
+    첫 조회 실패(101의 끝을 확인하지 못함) -> 101 · 102를 끝냄
+    뒤 조회 실패 -> 마지막으로 읽은 목록의 pid를 끝냄
+    """
+    ok, _, ended, _ = _run_check_kill(monkeypatch, listings, returncode)
+
+    assert ok is False
+    assert ended == expected
+
+
+@pytest.mark.parametrize(
+    ("returncode", "expected"), [(-15, [102]), (None, [101, 102])], ids=["reaped", "unended"]
+)
+def test_engine_check_kill_does_not_look_up_a_reaped_pid(
+    monkeypatch: pytest.MonkeyPatch, returncode: int | None, expected: list[int]
+) -> None:
+    """kill 점검은 띄운 프로세스를 회수했으면 그 pid를 남은 프로세스로 찾지 않아야 한다 (#930).
+
+    띄운 프로세스 101 · ready.pid 102 · 조회 두 번(처음에만 pid 102)
+    101을 회수함 -> 두 조회 모두 [102] / 101의 끝을 확인하지 못함 -> 두 조회 모두 [101, 102]
+    """
+    looked_up: list[list[int]] = []
+
+    _run_check_kill(monkeypatch, [[{"pid": 102}], []], returncode, looked_up)
+
+    assert looked_up == [expected, expected]
+
+
+def test_engine_check_reports_files_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """점검은 읽지 못한 로그 파일이 있어도 결과를 찍고 그 파일과 까닭을 적어야 한다 (#930).
+
+    로그 폴더의 engine.log · gone.tmp(열면 FileNotFoundError) · locked.tmp(열면 PermissionError)
+    -> 종료 코드 0 · 표준 출력 JSON 한 줄 · files는 engine.log만 · files_unread는 나머지 둘과 예외 이름
+    """
+    errors = {
+        "gone.tmp": FileNotFoundError(2, "no such file"),
+        "locked.tmp": PermissionError(13, "denied"),
+    }
+
+    class Transport:
+        process = types.SimpleNamespace(pid=101, returncode=0)
+        ready = types.SimpleNamespace(protocol=PROTOCOL, pid=101)
+
+        def receive(self) -> str | None:
+            return None
+
+        def close(self, timeout: float) -> None:
+            return None
+
+    def launch(data_dir: str) -> Transport:
+        logs = Path(data_dir) / "logs"
+        logs.mkdir()
+        for name in ("engine.log", *errors):
+            (logs / name).write_text("기록", encoding="utf-8")
+        return Transport()
+
+    def fake_open(path: str, **kwargs: str) -> object:
+        error = errors.get(Path(path).name)
+        if error is not None:
+            raise error
+        return open(path, **kwargs)
+
+    monkeypatch.setattr(engine_check, "ChildProcessTransport", types.SimpleNamespace(launch=launch))
+    monkeypatch.setattr(engine_check, "open", fake_open, raising=False)
+
+    code = engine_check.run_engine_check()
+
+    [line] = capsys.readouterr().out.splitlines()
+    report = json.loads(line)
+    assert code == 0
+    assert report["files"] == {"engine.log": "기록"}
+    assert report["files_unread"] == {
+        "gone.tmp": "FileNotFoundError: no such file",
+        "locked.tmp": "PermissionError: denied",
+    }
+
+
 def test_engine_check_exits_with_one_when_the_check_fails() -> None:
     """CVDv2.py --engine-check는 점검이 실패하면 ok가 거짓인 JSON 한 줄을 찍고 1로 끝나야 한다 (#923).
 
@@ -684,11 +803,11 @@ def test_engine_check_exits_with_one_when_the_check_fails() -> None:
         cwd=ROOT_DIR,
     )
 
+    assert result.returncode == 1, _check_output(result)
     [line] = result.stdout.decode("utf-8").splitlines()
     report = json.loads(line)
     assert report["ok"] is False
     assert report["error"] == "end: unknown"
-    assert result.returncode == 1, result.stderr
 
 
 def test_send_returns_while_the_engine_does_not_read_commands(tmp_path: Path) -> None:
