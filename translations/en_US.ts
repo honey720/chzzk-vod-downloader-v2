@@ -1102,8 +1102,8 @@ Check your connection and cookies, then open this window again.</translation>
         <translation>Reset…</translation>
     </message>
     <message>
-        <source>Version</source>
-        <translation>Version</translation>
+        <source>Current version</source>
+        <translation>Current version</translation>
     </message>
     <message>
         <source>Diagnostic info</source>
@@ -1260,8 +1260,8 @@ The language changes the next time you open the app.</translation>
         <translation>Open the release page</translation>
     </message>
     <message>
-        <source>Close</source>
-        <translation>Close</translation>
+        <source>Dismiss new version notice</source>
+        <translation>Dismiss new version notice</translation>
     </message>
     <message>
         <source>New version {0}</source>

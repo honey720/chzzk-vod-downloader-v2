@@ -1097,8 +1097,8 @@ Check your connection and cookies, then open this window again.</source>
         <translation>초기화…</translation>
     </message>
     <message>
-        <source>Version</source>
-        <translation>버전</translation>
+        <source>Current version</source>
+        <translation>현재 버전</translation>
     </message>
     <message>
         <source>Diagnostic info</source>
@@ -1255,8 +1255,8 @@ The language changes the next time you open the app.</source>
         <translation>릴리즈 페이지 열기</translation>
     </message>
     <message>
-        <source>Close</source>
-        <translation>닫기</translation>
+        <source>Dismiss new version notice</source>
+        <translation>새 버전 알림 닫기</translation>
     </message>
     <message>
         <source>New version {0}</source>

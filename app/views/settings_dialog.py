@@ -1127,7 +1127,7 @@ class SettingDialog(QDialog):
         self.settingsFolder.setText(self.tr("Open"))
         self.resetLabel.setText(self.tr("Reset all settings"))
         self.resetButton.setText(self.tr("Reset…"))
-        self.versionLabel.setText(self.tr("Version"))
+        self.versionLabel.setText(self.tr("Current version"))
         self.versionText.setText(config.get_app_version())
         self.latestVersionLabel.setText(self.tr("Latest version"))
         self.checkUpdatesRow.setText(self.tr("Check for updates at startup"))

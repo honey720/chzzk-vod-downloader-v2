@@ -81,7 +81,12 @@ SMALL_FIELDS = {
     "diagnosticsCopy",
 }
 #: 두 줄 칸 — 옵션명은 첫 줄(경로 글 · 목록 첫 줄)에 맞춘다
-TWO_LINE_FIELDS = {"downloadPathRow", "favoritesBox", "fileNameTemplateBox"}
+TWO_LINE_FIELDS = {
+    "downloadPathRow",
+    "favoritesBox",
+    "fileNameTemplateBox",
+    "latestVersionBox",  # 결과 글 · 버튼 줄(#919)
+}
 #: 탭 쪽마다 키보드 순서 — 위에서 아래로, 라벨 열 항목(도움말)은 자기 행 차례에
 TAB_ORDER = {
     "general": [
