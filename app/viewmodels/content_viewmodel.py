@@ -51,6 +51,7 @@ from app.viewmodels.section_edit import SectionRefitter, SectionSizer
 from app.network import NetworkManager
 from app.download.moov_handoff import discard_record_moov, discard_undeleted_moov_files
 from app.system import settings
+from app.system.thread_handoff import emit_from_worker
 from core.chzzk import metadata_service
 from core.chzzk.metadata_service import MetadataError
 from core.utils.paths import build_output_path, ensure_unique_path
@@ -151,12 +152,12 @@ class FetchJob(QObject):
             result, content_type = metadata_service.fetch_content(
                 self.vod_url, self.cookies, self.downloadPath, api=NetworkManager
             )
-            self.finished.emit(result, content_type)
+            emit_from_worker(self.finished.emit, result, content_type)
         except Exception as e:
             # 크래시 지점 추적을 위해 traceback을 로그에 남긴다 (#55 디버깅).
             # str(e)만으로는 AttributeError 등의 발생 위치를 알 수 없다
             _fetch_logger.exception("컨텐츠 요청 실패: %s", self.vod_url)
-            self.error.emit(self._user_message(e))
+            emit_from_worker(self.error.emit, self._user_message(e))
 
     def _user_message(self, e: Exception) -> str:
         """예외를 사용자 표시용 메시지로 바꾼다. MetadataError는 i18n 키를 번역한다.

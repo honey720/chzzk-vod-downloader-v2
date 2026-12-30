@@ -32,6 +32,7 @@ from app.system.instance_channel import meet_running_app
 from app.system.instance_lock import Holder, InstanceLock, adopt
 from app.system.log_setup import apply_verbose, setup_logging
 from app.system.platform_adapter import enable_responsive_timing
+from app.system.thread_handoff import close_worker_signals
 from app.system.ui_language import resolve_language
 from app.system.user_activity import watch_user_input
 from config.config import get_app_version
@@ -256,5 +257,6 @@ if __name__ == "__main__":
     # 또 켠 앱의 요청에 답한다 — 창이 뜬 뒤부터 (#917)
     answer_other_starts(ex, instance, app_config["language"], app_config["theme"])
     exit_code = app.exec()
+    close_worker_signals()  # Qt 객체가 지워지는 동안 워커 스레드가 시그널을 내면 충돌한다 (#928)
     mark_clean_exit()
     sys.exit(exit_code)
