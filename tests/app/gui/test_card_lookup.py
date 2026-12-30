@@ -267,10 +267,13 @@ def test_stop_during_a_lookup_does_not_start_the_card(qtbot, restored, site, sta
     assert win.stopButton.isEnabled()
     win.stopButton.click()
     assert not win.stopButton.isEnabled()
+    lookups = win.contentManager.lookups
+    assert lookups._dropped, "전제: 그만둔 조회의 결과가 아직 오지 않았다"
     site.gate.set()
-    qtbot.waitUntil(lambda: item.downloadState is DownloadState.WAITING)
+    qtbot.waitUntil(lambda: not lookups._dropped)
     QApplication.processEvents()
 
+    assert item.downloadState is DownloadState.WAITING
     assert started == []
 
 
