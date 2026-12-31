@@ -7,15 +7,18 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, Qt, QTranslator, QUrl
+from PySide6.QtCore import QPoint, QRect, Qt, QTranslator, QUrl
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 from pytestqt.qtbot import QtBot
 
+import app.theme as theme
 import app.widgets.update_notice as notice_module
 import config.config as config
 import CVDv2 as main_module
@@ -28,6 +31,12 @@ from tests.app.gui.test_setting_advanced import (  # noqa: F401 — 픽스처는
     make_window,
     sandbox,
 )
+from tests.app.gui.test_setting_row_rules import (  # noqa: F401 — 픽스처는 이름으로 쓴다
+    language,
+    opened,
+    styled,
+)
+from tests.app.gui.test_shell_menu_tip import _activate
 from tests.app.gui.test_theme_choice import _in_settings
 from tests.app.gui.window_resize import resize_synced
 from tests.support.settings_db import write_settings
@@ -142,12 +151,10 @@ def test_closing_hides_the_notice_until_the_next_run(
 ) -> None:
     """닫기 버튼을 누르면 알림이 사라지고, 다음 실행에서는 다시 떠야 한다.
 
-    닫기 버튼 툴팁 · 접근성 이름 「Close」, ✕ 누름 -> 숨음 · 연 주소 없음 · 초점은 목록 쪽,
-    새 본 창에서 다시 확인 -> 보임
+    ✕ 누름 -> 숨음 · 연 주소 없음 · 초점은 목록 쪽, 새 본 창에서 다시 확인 -> 보임
     """
     window = _started(qtbot, make_window())
     close = window.updateNotice.closeButton
-    assert (close.toolTip(), close.accessibleName()) == ("Close", "Close")
     _click(close)
     assert not window.updateNotice.isVisible()
     assert opened_urls == []
@@ -155,6 +162,28 @@ def test_closing_hides_the_notice_until_the_next_run(
     assert not window.settingsButton.hasFocus()
     again = _started(qtbot, make_window())
     assert again.updateNotice.isVisible()
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [("ko_KR", "새 버전 알림 닫기"), ("en_US", "Dismiss new version notice")],
+)
+def test_the_close_button_says_what_it_closes(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    translated: Callable[[str], None],
+    code: str,
+    text: str,
+) -> None:
+    """알림이 보이면 ✕의 툴팁과 접근성 이름이 새 버전 알림을 닫는다는 글이어야 한다.
+
+    ko · en -> 툴팁 = 접근성 이름 = 매개변수
+    """
+    translated(code)
+    close = _started(qtbot, make_window()).updateNotice.closeButton
+    assert close.isVisible()
+    assert (close.toolTip(), close.accessibleName()) == (text, text)
 
 
 def test_check_now_in_settings_brings_the_closed_notice_back(
@@ -198,19 +227,19 @@ def test_a_failed_start_check_shows_nothing(
     assert _popups(window) == []
 
 
-@pytest.mark.parametrize("language", ["ko_KR", "en_US"])
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
 def test_the_notice_fits_the_narrowest_window(
     make_window: Callable[[], VodDownloader],  # noqa: F811
     qtbot: QtBot,
     answers: list,
     translated: Callable[[str], None],
-    language: str,
+    code: str,
 ) -> None:
     """창 최소폭에서도 알림이 메뉴바 안에 겹치지 않고 들어가고 가로 스크롤바가 없어야 한다.
 
     최신 99.99.99, 창 최소폭 -> VOD 다운 · 알림 · 닫기 · 설정이 왼쪽부터 겹침 없이 바 안, 글이 버튼에 들어감
     """
-    translated(language)
+    translated(code)
     answers.append(Release("99.99.99", PAGE))
     window = _started(qtbot, make_window())
     resize_synced(window, window.minimumWidth(), window.height())
@@ -233,6 +262,121 @@ def test_the_notice_fits_the_narrowest_window(
     text_width = notice.openButton.fontMetrics().horizontalAdvance(notice.openButton.text())
     assert text_width <= notice.openButton.width()
     assert not window.windowScrollArea.horizontalScrollBar().isVisible()
+
+
+def _far(one: QColor, other: QColor) -> int:
+    """두 색의 세 채널 차의 합."""
+    return sum(abs(a - b) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3]))
+
+
+def _shot(window: VodDownloader) -> QImage:
+    """메뉴바에서 알림 자리만 찍은 그림 — 배율이 1이 아닌 화면에서도 위젯 좌표로 읽게 크기를 맞춘다."""
+    notice = window.updateNotice
+    return window.appMenuBar.grab(notice.geometry()).toImage().scaled(notice.size())
+
+
+@pytest.mark.parametrize("extra", [0, WIDE], ids=["minimum", "wide"])
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_one_edge_wraps_the_text_and_the_close_button(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qapp: QApplication,
+    qtbot: QtBot,
+    answers: list,
+    scheme: str,
+    extra: int,
+) -> None:
+    """알림에 테두리 하나가 둘리고 ✕는 그 안쪽 오른쪽 끝에 붙어야 한다.
+
+    다크 · 라이트 × 창 최소폭 · 넓은 폭 -> 알림 높이 = 톱니 높이, 버튼 둘은 알림을 틈 없이 채움,
+    네 변 가운데 pixel은 테두리 색(borderStrong), 두 버튼이 맞닿는 자리는 바 면(barBg), ✕ 도형은 테두리 안쪽
+    """
+    theme.set_color_scheme(scheme)
+    qapp.setPalette(theme.build_palette())
+    qapp.setStyleSheet(theme.load_stylesheet(main_module.resource_path(theme.QSS_RELATIVE_PATH)))
+    window = _started(qtbot, make_window())
+    resize_synced(window, window.minimumWidth() + extra, window.height())
+    QApplication.processEvents()
+    notice = window.updateNotice
+    text, close = notice.openButton, notice.closeButton
+    assert text.isVisible() and close.isVisible()
+    assert notice.height() == window.settingsButton.height()
+    assert text.geometry().united(close.geometry()) == notice.rect()
+    assert text.geometry().right() + 1 == close.x()
+    assert close.geometry().right() == notice.rect().right()
+    glyph = QRect(0, 0, close.glyphSize(), close.glyphSize())
+    glyph.moveCenter(close.geometry().center())
+    assert notice.rect().adjusted(1, 1, -1, -1).contains(glyph)  # 테두리 1px 안쪽
+    image = _shot(window)
+    middle, center = notice.height() // 2, notice.width() // 2
+    tokens = theme.current_tokens()
+    edges = [(0, middle), (notice.width() - 1, middle), (center, 0), (center, notice.height() - 1)]
+    for x, y in edges:
+        assert _far(image.pixelColor(x, y), QColor(tokens["borderStrong"])) <= 3, (x, y)
+    for x in (text.geometry().right(), close.x()):
+        assert _far(image.pixelColor(x, middle), QColor(tokens["barBg"])) <= 3, x
+
+
+@pytest.mark.parametrize("which", ["openButton", "closeButton"])
+def test_hovering_one_side_paints_only_that_side_inside_the_edge(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    which: str,
+) -> None:
+    """한쪽 버튼에 마우스를 올리면 그쪽 면만 바뀌고 테두리와 그 바깥은 그대로여야 한다.
+
+    다크, 글 · ✕ 가운데 하나에 올림 -> 바뀐 pixel이 모두 그 버튼에서 테두리 1px를 뺀 안쪽, 버튼 위쪽 가운데는
+    barHover, 둥근 모서리 안쪽 귀퉁이 pixel은 그대로
+    """
+    window = _started(qtbot, make_window())
+    notice = window.updateNotice
+    button = getattr(notice, which)
+    assert button.isVisible()
+    before = _shot(window)
+    # 창에 합성 이동을 보낸다 — 실제 커서는 움직이지 않는다
+    QTest.mouseMove(window.windowHandle(), button.mapTo(window, button.rect().center()))
+    qtbot.waitUntil(button.underMouse, timeout=WAIT_MS)
+    after = _shot(window)
+    changed = [
+        QPoint(x, y)
+        for x in range(before.width())
+        for y in range(before.height())
+        if before.pixelColor(x, y) != after.pixelColor(x, y)
+    ]
+    assert changed, "전제 — 올리면 면이 바뀐다"
+    inside = button.geometry().adjusted(1, 1, -1, -1)
+    assert [p for p in changed if not inside.contains(p)] == []
+    spot = QPoint(button.geometry().center().x(), button.y() + 3)
+    assert _far(after.pixelColor(spot), QColor(theme.current_tokens()["barHover"])) <= 3
+    # 바깥쪽 둥근 모서리에는 면이 닿지 않는다
+    corner = inside.topLeft() if which == "openButton" else inside.topRight()
+    assert before.pixelColor(corner) == after.pixelColor(corner)
+
+
+def test_tab_runs_from_the_text_to_the_close_button_to_settings(
+    make_window: Callable[[], VodDownloader],  # noqa: F811
+    styled: None,  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+) -> None:
+    """알림이 보일 때 Tab 차례는 글 → ✕ → 톱니이고, 키보드 초점은 그 버튼 테두리를 강조색으로 바꿔야 한다.
+
+    글 버튼에 Tab 초점 → Tab → Tab -> 초점 글 · ✕ · 톱니, 글 · ✕의 위 테두리 가운데 pixel = accent
+    """
+    window = _started(qtbot, make_window())
+    _activate(window)  # 활성 전에 준 초점은 키보드 초점으로 남지 않는다
+    notice = window.updateNotice
+    accent = QColor(theme.current_tokens()["accent"])
+    notice.openButton.setFocus(Qt.FocusReason.TabFocusReason)
+    for button in (notice.openButton, notice.closeButton):
+        qtbot.waitUntil(button.hasFocus, timeout=WAIT_MS)
+        box = button.geometry()
+        pixel = _shot(window).pixelColor(box.center().x(), box.top())
+        assert _far(pixel, accent) <= 3, button.objectName()
+        QTest.keyClick(button, Qt.Key.Key_Tab)
+    qtbot.waitUntil(window.settingsButton.hasFocus, timeout=WAIT_MS)
 
 
 def test_the_notice_text_follows_the_room(
@@ -404,6 +548,147 @@ def test_the_result_does_not_change_the_settings_window_width(
         _settle(qtbot, dialog.updates)
         widths.append(dialog.settingLayout.totalMinimumSize().width())
     assert len(set(widths)) == 1
+
+
+def _misplaced(dialog: SettingDialog) -> list[str]:
+    """최신 버전 칸에서 어긋난 것 — 결과 글이 라벨을 넘침 · 라벨이 버튼 윗줄이 아님 · 버튼 줄이 오른쪽 끝이 아님."""
+    box = dialog.latestVersion
+    label, first, last = box.result, box.openButton, box.checkButton
+    assert label.isVisible() and first.isVisible() and last.isVisible(), "전제 — 칸이 보인다"
+    room = label.contentsRect()
+    # 라벨이 줄을 바꾸면 그 폭에서 드는 크기, 바꾸지 않으면 한 줄 크기 — 글꼴 측정으로 따로 잰다
+    flags = Qt.TextFlag.TextWordWrap.value if label.wordWrap() else 0
+    need = label.fontMetrics().boundingRect(QRect(0, 0, room.width(), 10_000), flags, label.text())
+    found = []
+    if need.width() > room.width() or need.height() > room.height():
+        found.append(f"글 {need.size().toTuple()} > 라벨 {room.size().toTuple()}")
+    if label.geometry().bottom() >= min(first.y(), last.y()):
+        found.append("결과 글이 버튼 윗줄에 있지 않다")
+    if first.y() != last.y() or first.geometry().right() >= last.x():
+        found.append("버튼이 왼쪽부터 열기 · 지금 확인 한 줄이 아니다")
+    if last.geometry().right() != box.rect().right():
+        found.append("버튼 줄이 오른쪽 끝에 붙지 않았다")
+    return found
+
+
+@pytest.mark.parametrize("at", ["minimum", "opening"])
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
+def test_every_result_fits_and_keeps_the_row_size(
+    opened: Callable[[str, int], SettingDialog],  # noqa: F811
+    qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list,
+    code: str,
+    at: str,
+) -> None:
+    """어떤 결과가 와도 글이 잘리지 않고 칸 높이와 창 폭이 그대로여야 한다.
+
+    ko · en × 창 최소폭 · 처음 여는 폭, 확인 안 함 → 확인 중 → 실패 넷 → 새 버전 → 새 버전 없음
+    -> 글이 라벨 안 · 버튼 둘은 그 아래 오른쪽 끝, 칸 높이 · 창 폭 · 창 최소폭 한 값, 글 여덟 가지
+    """
+    dialog = opened(code, 0)
+    dialog.showTab(4)
+    if at == "opening":
+        fresh = SettingDialog()  # 크기를 바꾸지 않은 창 — 처음 여는 폭을 읽는다
+        qtbot.addWidget(fresh, before_close_func=lambda widget: widget.hide())
+        fresh.show()
+        resize_synced(dialog, fresh.width(), dialog.height())
+        fresh.hide()
+    box = dialog.latestVersion
+    gate = threading.Event()  # 열 때까지 「확인 중」에 머문다
+    answer = release_check.fetch_latest_release
+
+    def held() -> Release:
+        assert gate.wait(WAIT_MS / 1000)
+        return answer()
+
+    monkeypatch.setattr(release_check, "fetch_latest_release", held)
+    texts: list[str] = []
+    sizes: set[tuple[int, int, int]] = set()
+    wrong: dict[str, list[str]] = {}
+
+    def look() -> None:
+        for _ in range(3):
+            QApplication.processEvents()
+        texts.append(box.result.text())
+        sizes.add((box.height(), dialog.width(), dialog.minimumSizeHint().width()))
+        if found := _misplaced(dialog):
+            wrong[texts[-1]] = found
+
+    look()
+    try:
+        _click(box.checkButton)
+        look()
+        assert dialog.updates.state is CheckState.CHECKING
+    finally:
+        gate.set()
+    _settle(qtbot, dialog.updates)
+    for given in (
+        *(ReleaseCheckError(failure, "x") for failure in CheckFailure),
+        Release("99.10.10", PAGE),
+        Release("9.0.0", PAGE),
+    ):
+        answers.append(given)
+        _click(box.checkButton)
+        _settle(qtbot, dialog.updates)
+        look()
+    assert wrong == {}
+    assert len(sizes) == 1, sizes
+    assert len(set(texts)) == 8, texts
+
+
+@pytest.mark.parametrize("code", ["ko_KR", "en_US"])
+def test_a_result_that_wraps_keeps_the_row_height(
+    opened: Callable[[str, int], SettingDialog],  # noqa: F811
+    qtbot: QtBot,
+    answers: list,
+    code: str,
+) -> None:
+    """가장 긴 결과 글이 한 줄에 들지 않는 폭이면 줄을 바꿔 다 보이고, 짧은 글일 때도 칸 높이가 같아야 한다.
+
+    ko · en, 따로 띄운 최신 버전 칸의 폭 = 칸 최소폭, 연결 실패(짧은 글) → 요청 제한(가장 긴 글)
+    -> 글이 라벨 안, 요청 제한 글은 두 줄 이상, 그 폭에서 바라는 칸 높이 한 값
+    """
+    updates = opened(code, 0).updates
+    box = notice_module.LatestVersionBox(None, updates)
+    qtbot.addWidget(box)
+    box.show()
+    # 버튼 줄이 넓으면 긴 글이 한 줄에 든다 — 버튼을 빼고 가장 긴 낱말까지 좁힌다
+    box.openButton.hide()
+    box.checkButton.hide()
+    heights = set()
+    for failure in (CheckFailure.OFFLINE, CheckFailure.RATE_LIMIT):
+        answers.append(ReleaseCheckError(failure, "x"))
+        updates.checkNow()
+        _settle(qtbot, updates)
+        width = box.minimumSizeHint().width()
+        heights.add(box.heightForWidth(width))
+        box.resize(width, box.heightForWidth(width))
+        QApplication.processEvents()
+        room, metrics = box.result.contentsRect(), box.result.fontMetrics()
+        need = metrics.boundingRect(
+            QRect(0, 0, room.width(), 10_000), Qt.TextFlag.TextWordWrap.value, box.result.text()
+        )
+        assert box.result.isVisible()
+        assert need.width() <= room.width() and need.height() <= room.height(), box.result.text()
+    assert metrics.horizontalAdvance(box.result.text()) > room.width(), "전제 — 한 줄에 들지 않는다"
+    assert len(heights) == 1, heights
+
+
+@pytest.mark.parametrize(("code", "text"), [("ko_KR", "현재 버전"), ("en_US", "Current version")])
+def test_the_app_version_row_is_named_current_version(
+    opened: Callable[[str, int], SettingDialog],  # noqa: F811
+    code: str,
+    text: str,
+) -> None:
+    """고급 탭을 열면 앱 버전 줄의 이름이 「현재 버전」이어야 한다.
+
+    ko · en -> 라벨 글 = 복사 버튼 접근성 설명 = 매개변수
+    """
+    dialog = opened(code, 0)
+    dialog.showTab(4)
+    assert dialog.versionLabel.isVisible()
+    assert (dialog.versionLabel.text(), dialog.versionCopy.accessibleDescription()) == (text, text)
 
 
 # ============ 시작 경로 ============

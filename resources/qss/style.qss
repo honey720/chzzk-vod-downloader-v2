@@ -439,7 +439,7 @@ QStackedWidget#settingsPages QLabel#languageNote {
  * 누르면 바로 일이 일어나는 버튼(동작 버튼)은 한 규칙(설계 §13, #611): 평소 면 · 테두리 없음, 호버 = 면 barHover,
  * 눌림 = 면 barPressed(호버 면과 고른 면 사이, 176v), 고른 칩 · 켠 선택 버튼 = 면 barSelected(호버는 이 면에서 바 면 쪽으로 반 단계, 176v), 고른 메뉴 = 면 surfaceAlt
  * (테두리 없음), 키보드 초점 = 테두리 강조색.
- * 테두리가 늘 보이는 것은 입력 칸 — URL 입력창과 값을 고르는 펼침 버튼(입력 칸 절)뿐이다. 주 동작(▶ · ‖ — 다운로드
+ * 테두리가 늘 보이는 것은 입력 칸 — URL 입력창과 값을 고르는 펼침 버튼(입력 칸 절) — 과 새 버전 알림(#919)뿐이다. 주 동작(▶ · ‖ — 다운로드
  * 버튼)은 강조색 채움 그대로다.
  * 초점은 키보드로만 받는다(초점 정책 Tab — 마우스로 누른 뒤 테두리가 남지 않는다). */
 QFrame#appMenuBar QPushButton,
@@ -596,6 +596,30 @@ QFrame#appMenuBar QPushButton[role="menu"]:pressed {
 /* 초점 상자는 그리기 코드가 맡는다 — 아래 공용 초점 규칙(테두리 강조색)을 탭에서는 끈다 */
 QFrame#appMenuBar QPushButton[role="menu"]:focus {
     border-color: transparent;
+}
+
+/* 새 버전 알림(#919) — 글 버튼과 ✕를 테두리 하나로 감싸 버튼 하나처럼 보인다(오너 결정). 두 버튼의 평소 · 호버 ·
+ * 눌림 · 초점은 위아래 바 버튼 규칙 그대로다. 맞닿는 쪽 모서리만 각지게 해 호버 면이 한 덩어리 안에서 나뉜다.
+ * 버튼은 테두리 위에 겹쳐 놓인다 — background-clip으로 면을 테두리 안쪽에만 칠해 테두리와 둥근 모서리를 덮지 않는다 */
+QFrame#appMenuBar QWidget#updateNotice {
+    background-color: transparent;
+    border: 1px solid @borderStrong;
+    border-radius: @controlRadius;
+}
+
+QWidget#updateNotice QPushButton#updateNoticeOpen {
+    padding: 0px @fieldPadX;
+    text-align: left;
+    background-clip: padding;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+QWidget#updateNotice QPushButton#updateNoticeClose {
+    padding: 0px;
+    background-clip: padding;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
 }
 
 /* 설정 창 탭 줄 칩(#536 · #611 · #644 — 설계 §13 · §12.1): 고른 칩 = 면 barSelected만(테두리 없음, 강조색 채움
