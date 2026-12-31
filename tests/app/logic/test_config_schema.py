@@ -47,6 +47,7 @@ VALID = {
     "fileNameTemplate": "{channel} {title}",
     "finishNotice": False,
     "verboseLog": True,
+    "checkUpdates": False,
 }
 
 
@@ -199,6 +200,9 @@ class TestBrokenValuesFallBackInsteadOfCrashing:
             ("finishNotice", None),
             ("verboseLog", "true"),
             ("verboseLog", None),
+            # 켤 때 새 버전 확인(#919)
+            ("checkUpdates", 1),
+            ("checkUpdates", None),
         ),
     )
     def test_the_key_falls_back_and_the_rest_is_preserved(self, key, broken, caplog) -> None:

@@ -22,6 +22,7 @@ from app.viewmodels.name_template import (
 )
 from app.viewmodels.path_gates import normalize_path
 from app.viewmodels.save_location import favorite_problem, folder_name, system_download_path
+from app.viewmodels.update_check import CHECK_KEY, UpdateCheck
 from app.widgets.choice_combo import ChoiceCombo
 from app.widgets.copy_button import CopyButton
 from app.widgets.eliding_label import ElidingLabel, PathLabel
@@ -34,6 +35,7 @@ from app.widgets.step_scroll import StepScroller
 from app.widgets.template_field import TemplateField
 from app.widgets.text_field import TextField
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips
+from app.widgets.update_notice import LatestVersionBox
 from app.widgets.card import path_display_parts
 from PySide6.QtWidgets import (
     QApplication,
@@ -622,7 +624,7 @@ class SettingDialog(QDialog):
     `QFrame#settingsTabs`가 칠한다. 탭을 누르면 아래 쪽(`QStackedWidget`)이 바뀐다. 항목 자리:
     일반 = 언어 · 테마(#649) · 부드러운 애니메이션(#645) · 다운로드 후 동작 · 다운로드 끝 알림(#649), 다운로드 = 기본 저장 위치 · 즐겨찾기 ·
     기본 해상도(#646) · 파일명 템플릿(#648), 화면 = 썸네일 줄이기 · 완료 · 실패 색조(#645), 계정 = 쿠키 두 칸 · 도움말,
-    고급 = 상세 로그 · 로그 폴더 · 설정 폴더 · 설정 초기화 · 버전 · 진단 정보(#649).
+    고급 = 상세 로그 · 로그 폴더 · 설정 폴더 · 설정 초기화 · 버전 · 진단 정보(#649) · 최신 버전 · 켤 때 확인(#919).
     다섯 탭 모두 묶음 머리글이 있다(#649).
 
     다운로드 탭의 즐겨찾기는 헤더 저장 위치 메뉴와 같은 설정 `favoritePaths`이고 검증도 같은 함수
@@ -646,10 +648,15 @@ class SettingDialog(QDialog):
     settingsReset = Signal()  # 설정을 모두 초기화하고 창을 닫았다 — 본 창이 기본값을 건다(#649)
     languageChanged = Signal()  # 언어를 바꿔 저장하고 닫았다 — 본 창이 다시 시작 안내를 띄운다
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, updates: UpdateCheck | None = None) -> None:
+        """
+        Args:
+            updates: 본 창과 함께 쓰는 새 버전 확인 — 주지 않으면 이 창만의 것을 만든다(#919)
+        """
         super().__init__(parent)
 
         self.worker = None
+        self.updates = updates or UpdateCheck(self)
         self.closePrompt: QMessageBox | None = (
             None  # 열린 닫기 확인 대화상자(테스트가 버튼을 누른다)
         )
@@ -872,7 +879,7 @@ class SettingDialog(QDialog):
         self.accountRows.row(self.helpButton, None)
         self.accountRows.end()
 
-        # ---- 고급 — 「로그」 상세 로그 · 로그 폴더 / 「설정」 설정 폴더 · 초기화 / 「정보」 버전 · 진단 정보(#649) ----
+        # ---- 고급 — 「로그」 상세 로그 · 로그 폴더 / 「설정」 설정 폴더 · 초기화 / 「정보」 버전 · 최신 버전 · 켤 때 확인(#919) · 진단 정보(#649) ----
         advanced = self.page["advanced"]
         self.advancedRows = _RowStack(advanced, "advancedGridLayout")
         self.logHeader = self.advancedRows.header("log")
@@ -915,6 +922,13 @@ class SettingDialog(QDialog):
         versionRow.addWidget(self.versionText, 1)
         versionRow.addWidget(self.versionCopy)
         self.advancedRows.row(self.versionLabel, self.versionBox, wide=True)
+        self.latestVersionLabel = _option_label(advanced)
+        self.latestVersionLabel.setObjectName("latestVersionLabel")
+        self.latestVersion = LatestVersionBox(advanced, self.updates)
+        self.advancedRows.row(self.latestVersionLabel, self.latestVersion, wide=True)
+        self.checkUpdatesRow = _CheckRow(advanced, CHECK_KEY)
+        self.checkUpdates = self.checkUpdatesRow.check
+        self.advancedRows.row(self.checkUpdatesRow.label, self.checkUpdates)
         self.diagnosticsLabel = _option_label(advanced)
         self.diagnosticsLabel.setObjectName("diagnosticsLabel")
         self.diagnostics = DiagnosticsReader(dialog)
@@ -1113,8 +1127,10 @@ class SettingDialog(QDialog):
         self.settingsFolder.setText(self.tr("Open"))
         self.resetLabel.setText(self.tr("Reset all settings"))
         self.resetButton.setText(self.tr("Reset…"))
-        self.versionLabel.setText(self.tr("Version"))
+        self.versionLabel.setText(self.tr("Current version"))
         self.versionText.setText(config.get_app_version())
+        self.latestVersionLabel.setText(self.tr("Latest version"))
+        self.checkUpdatesRow.setText(self.tr("Check for updates at startup"))
         self.diagnosticsLabel.setText(self.tr("Diagnostic info"))
         # 같은 글의 버튼이 둘씩이라(열기 · 복사) 화면 낭독기가 어느 항목인지 읽게 한다
         for button, label in (
@@ -1233,6 +1249,7 @@ class SettingDialog(QDialog):
 
         self.logsFolder.clicked.connect(self.openLogsFolder)
         self.verboseLog.setChecked(bool(settings.load_setting("verboseLog")))
+        self.checkUpdates.setChecked(bool(settings.load_setting(CHECK_KEY)))
         self.settingsFolder.clicked.connect(self.openSettingsFolder)
         self.resetButton.clicked.connect(self.resetSettings)
 
@@ -1300,6 +1317,7 @@ class SettingDialog(QDialog):
             "theme": self.theme.currentData(),
             "finishNotice": self.finishNotice.isChecked(),
             "verboseLog": self.verboseLog.isChecked(),
+            CHECK_KEY: self.checkUpdates.isChecked(),
             card_display.ANIMATIONS_KEY: self.animations.isChecked(),
             **{key: check.isChecked() for key, check in self.displayChecks.items()},
         }
@@ -1328,6 +1346,7 @@ class SettingDialog(QDialog):
             self.animations,
             self.finishNotice,
             self.verboseLog,
+            self.checkUpdates,
             *self.displayChecks.values(),
         ):
             check.toggled.connect(self._refreshButtons)

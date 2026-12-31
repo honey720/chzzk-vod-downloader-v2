@@ -637,6 +637,8 @@ _START = textwrap.dedent(
 
     from app.system import settings
     assert os.path.realpath(settings.data_dir()).startswith(os.path.realpath(data))
+    # 이 프로세스에는 네트워크 가드가 없다 — 새 버전 확인이 GitHub에 요청하지 않게 한다 (#919)
+    settings.update_settings({"checkUpdates": False})
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QMainWindow

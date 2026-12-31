@@ -484,6 +484,8 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("theme", "system", _one_of(("system", "dark", "light"))),
     # 상세 로그 — 참이면 앱 로그에 DEBUG까지, 거짓이면 INFO부터 남긴다(app/system/log_setup.py, #649)
     Setting("verboseLog", False, _boolean),
+    # 켤 때 새 버전 확인 — 거짓이면 켤 때 GitHub에 요청하지 않는다(#919)
+    Setting("checkUpdates", True, _boolean),
 )
 
 

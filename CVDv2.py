@@ -256,6 +256,7 @@ if __name__ == "__main__":
         show_crash_notice(ex, crash_record)  # 메인 창이 뜬 뒤에 알린다 (#882)
     # 또 켠 앱의 요청에 답한다 — 창이 뜬 뒤부터 (#917)
     answer_other_starts(ex, instance, app_config["language"], app_config["theme"])
+    ex.updateCheck.checkAtStart()  # 새 버전 확인 — 워커 스레드가 읽어 시작을 막지 않는다 (#919)
     exit_code = app.exec()
     close_worker_signals()  # Qt 객체가 지워지는 동안 워커 스레드가 시그널을 내면 충돌한다 (#928)
     mark_clean_exit()

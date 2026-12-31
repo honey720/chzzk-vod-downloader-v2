@@ -477,6 +477,53 @@ Part of the video kept arriving incomplete from the server. Try again later.</so
     </message>
 </context>
 <context>
+    <name>LatestVersionBox</name>
+    <message>
+        <source>Open</source>
+        <translation>열기</translation>
+    </message>
+    <message>
+        <source>Open the release page</source>
+        <translation>릴리즈 페이지 열기</translation>
+    </message>
+    <message>
+        <source>Check now</source>
+        <translation>지금 확인</translation>
+    </message>
+    <message>
+        <source>Checking…</source>
+        <translation>확인 중…</translation>
+    </message>
+    <message>
+        <source>Could not connect</source>
+        <translation>연결할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The server did not respond in time</source>
+        <translation>서버 응답이 늦습니다</translation>
+    </message>
+    <message>
+        <source>Too many requests. Try again later</source>
+        <translation>요청이 많습니다. 나중에 다시 확인하세요</translation>
+    </message>
+    <message>
+        <source>Could not read the response</source>
+        <translation>응답을 읽을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Not checked yet</source>
+        <translation>아직 확인하지 않음</translation>
+    </message>
+    <message>
+        <source>{0} · New version</source>
+        <translation>{0} · 새 버전</translation>
+    </message>
+    <message>
+        <source>{0} · No new version</source>
+        <translation>{0} · 새 버전 없음</translation>
+    </message>
+</context>
+<context>
     <name>RunResultLabel</name>
     <message>
         <source>Completed {0}</source>
@@ -842,6 +889,14 @@ Check your connection and cookies, then open this window again.</source>
         <translation>테마</translation>
     </message>
     <message>
+        <source>Latest version</source>
+        <translation>최신 버전</translation>
+    </message>
+    <message>
+        <source>Check for updates at startup</source>
+        <translation>켤 때 새 버전 확인</translation>
+    </message>
+    <message>
         <source>App</source>
         <translation>앱</translation>
     </message>
@@ -1042,8 +1097,8 @@ Check your connection and cookies, then open this window again.</source>
         <translation>초기화…</translation>
     </message>
     <message>
-        <source>Version</source>
-        <translation>버전</translation>
+        <source>Current version</source>
+        <translation>현재 버전</translation>
     </message>
     <message>
         <source>Diagnostic info</source>
@@ -1183,6 +1238,29 @@ The language changes the next time you open the app.</source>
     <message>
         <source>Paste</source>
         <translation>붙여넣기</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateNotice</name>
+    <message>
+        <source>Warning</source>
+        <translation>경고</translation>
+    </message>
+    <message>
+        <source>Could not open &apos;{0}&apos;.</source>
+        <translation>&apos;{0}&apos;을(를) 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Open the release page</source>
+        <translation>릴리즈 페이지 열기</translation>
+    </message>
+    <message>
+        <source>Dismiss new version notice</source>
+        <translation>새 버전 알림 닫기</translation>
+    </message>
+    <message>
+        <source>New version {0}</source>
+        <translation>새 버전 {0}</translation>
     </message>
 </context>
 <context>
