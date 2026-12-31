@@ -68,7 +68,7 @@ def _finish(qtbot: QtBot, win: VodDownloader) -> None:
 
 @pytest.fixture
 def first_paint(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """목록이 처음 그려진 때의 보이는 카드 · 뷰포트 높이 · 날짜 연도를 적는다."""
+    """목록이 처음 그려진 때의 보이는 카드 · 뷰포트 높이 · 카드 수를 적는다."""
     seen: list[dict] = []
     paint = view_module._Overlay.paintEvent
 
@@ -80,7 +80,6 @@ def first_paint(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                     "shown": _shown(view),
                     "height": view.viewport().height(),
                     "count": view._model.rowCount(),
-                    "year": view.showsYear(),
                 }
             )
         paint(overlay, event)
@@ -116,19 +115,19 @@ def test_first_paint_is_already_full(
     assert win.contentManager.model.rowCount() == CARDS
 
 
-def test_year_is_decided_before_the_first_paint(qtbot: QtBot, first_paint: list[dict]) -> None:
-    """좁은 창에서 되살린 카드의 날짜 연도는 처음 그려질 때 이미 빠져 있어야 한다.
+def test_year_is_decided_while_the_window_opens(qtbot: QtBot) -> None:
+    """좁은 창에서 되살린 카드의 날짜 연도는 창을 띄우는 동안 이미 빠져 있어야 한다.
 
-    긴 채널명 카드 5장, 창 최소 폭 -> 처음 그려질 때와 다 넣은 뒤 모두 연도 없음
+    긴 채널명 카드 5장, 창 최소 폭 -> 창을 만든 직후(이벤트 루프 전)와 다 넣은 뒤 모두 연도 없음
     """
     _seed(5, channel="가나다라마바사아자차카타파하" * 4, window=_window(1, 300))
     win = VodDownloader()
-    qtbot.waitUntil(lambda: bool(first_paint))
+    at_open = win.listView.showsYear()
     _finish(qtbot, win)
     qtbot.wait(50)
 
     assert not win.listView.showsYear(), "전제: 이 폭에는 연도가 들어가지 않는다"
-    assert not first_paint[0]["year"]
+    assert not at_open
 
 
 @pytest.mark.parametrize("place", ["middle", "end"])
@@ -138,8 +137,9 @@ def test_visible_cards_stay_while_the_rest_come_in(
 ) -> None:
     """나머지 카드를 넣는 동안 보이는 카드와 그 자리가 바뀌지 않아야 한다.
 
-    20장이 들어왔을 때 가운데 · 맨 끝으로 스크롤, 정렬 그대로(아래에 붙음) · 상태순으로 바꿈(위에도 끼움)
-    -> 바퀴마다 보이는 카드와 뷰포트 안 자리가 같음
+    20장이 들어왔을 때 가운데 · 맨 끝으로 스크롤
+    정렬 그대로(아래에 붙음) -> 바퀴마다 보이는 카드와 뷰포트 안 자리가 모두 같음
+    상태순으로 바꿈(위와 보이는 카드 사이에도 끼움) -> 바퀴마다 맨 위 카드와 그 자리가 같음
     """
     settings_module.open_settings()
     states = ("failed", "waiting")
@@ -157,6 +157,7 @@ def test_visible_cards_stay_while_the_rest_come_in(
     before, count, height = _shown(view), model.rowCount(), bar.maximum()
     assert bar.value() > 0 and win.cardKeeper.isRestoring(), "전제: 스크롤했고 넣을 카드가 남았다"
 
+    held = 1 if sort_again else len(before)
     seen = []
     while win.cardKeeper.isRestoring():
         QApplication.processEvents()
@@ -164,7 +165,7 @@ def test_visible_cards_stay_while_the_rest_come_in(
     QApplication.processEvents()
 
     assert model.rowCount() == CARDS > count and bar.maximum() > height
-    assert [shown for shown in [*seen, _shown(view)] if shown != before] == []
+    assert [shown for shown in [*seen, _shown(view)] if shown[:held] != before[:held]] == []
 
 
 def test_new_sort_shows_its_first_cards_at_once(qtbot: QtBot, one_at_a_time: None) -> None:

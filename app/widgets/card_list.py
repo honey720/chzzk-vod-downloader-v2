@@ -1246,6 +1246,7 @@ class ContentListView(QScrollArea):
         """
         self._filling = on
         if on:
+            self._layout.activate()  # 정렬 · 지우기로 밀린 배치를 끝낸다 — 옛 자리를 기준으로 삼지 않게
             self._fillAnchor = self._topCard()
             self._layout.setEnabled(False)
             return
@@ -1267,8 +1268,13 @@ class ContentListView(QScrollArea):
         self._scheduleRehover()
 
     def _topCard(self) -> tuple[ContentItemWidget, int] | None:
-        """뷰포트 맨 위에 걸친 카드와 그 세로 자리. 보이는 카드가 없으면 None."""
+        """뷰포트 맨 위에 걸친 카드와 그 세로 자리. 목록이 맨 위에 있거나 보이는 카드가 없으면 None.
+
+        맨 위에 있으면 그대로 맨 위에 둔다 — 정렬을 바꾼 직후에는 새 정렬의 첫 카드가 위에 끼어든다.
+        """
         top = self.verticalScrollBar().value()
+        if not top:
+            return None
         for index in range(self._layout.count()):
             card = self._layout.itemAt(index).widget()
             if isinstance(card, ContentItemWidget) and card.isVisible():
