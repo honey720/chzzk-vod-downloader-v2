@@ -346,6 +346,7 @@ import runpy
 import sys
 
 sys.path.insert(0, sys.argv[1])
+from app import network
 from app.system import crash_diagnostics, thread_handoff
 
 mark = crash_diagnostics.mark_clean_exit
@@ -355,6 +356,7 @@ def mark_and_tell():
     late = []
     thread_handoff.emit_from_worker(late.append, 1)
     print("late", len(late), flush=True)
+    print("retries stopped", network._closing.is_set(), flush=True)
     mark()
 
 
@@ -363,18 +365,15 @@ runpy.run_path(sys.argv[1] + "/tests/support/instance_app.py", run_name="__main_
 """
 
 
-def test_app_drops_worker_signals_after_the_event_loop_ends(tmp_path: Path) -> None:
-    """앱의 이벤트 루프가 끝나면 그 뒤에 낸 시그널은 버려져야 한다.
-
-    진입점을 별도 프로세스로 켜고 창을 닫음, 루프가 끝난 뒤 시그널 1번 -> 닿은 수 0, 종료 코드 0
-    """
+def _open_and_close_app(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """진입점을 별도 프로세스로 켜고 창을 닫는다. 앱 데이터 폴더는 임시 폴더다."""
     names = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
     env = {**os.environ, **dict.fromkeys(names, str(tmp_path)), "PYTHONIOENCODING": "utf-8"}
     env["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"  # 띄운 앱이 활성을 가져가지 않게
     command = tmp_path / "command"
     command.write_text("close", encoding="ascii")
 
-    done = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", _CLOSE_APP, str(ROOT), str(command)],
         capture_output=True,
         encoding="utf-8",
@@ -384,5 +383,24 @@ def test_app_drops_worker_signals_after_the_event_loop_ends(tmp_path: Path) -> N
         env=env,
     )
 
+
+def test_app_drops_worker_signals_after_the_event_loop_ends(tmp_path: Path) -> None:
+    """앱의 이벤트 루프가 끝나면 그 뒤에 낸 시그널은 버려져야 한다.
+
+    진입점을 별도 프로세스로 켜고 창을 닫음, 루프가 끝난 뒤 시그널 1번 -> 닿은 수 0, 종료 코드 0
+    """
+    done = _open_and_close_app(tmp_path)
+
     assert done.returncode == 0, done.stderr
     assert "late 0" in done.stdout.splitlines()
+
+
+def test_app_stops_waiting_for_retries_after_the_event_loop_ends(tmp_path: Path) -> None:
+    """앱의 이벤트 루프가 끝나면 429 뒤 다시 보내기를 기다리는 조회가 풀려 있어야 한다 (#934).
+
+    진입점을 별도 프로세스로 켜고 창을 닫음 -> 기다림을 끝내는 표시가 켜짐, 종료 코드 0
+    """
+    done = _open_and_close_app(tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert "retries stopped True" in done.stdout.splitlines()

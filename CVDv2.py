@@ -21,6 +21,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtCore import QTranslator, QLocale
 
 from app.download.engine_process import settle_engine_leftovers
+from app.network import stop_waiting_for_retries
 from app.views.crash_notice import show_crash_notice
 from app.views.main_window import VodDownloader
 from app.views.running_instance import RunningAppChoices, answer_other_starts
@@ -258,6 +259,7 @@ if __name__ == "__main__":
     answer_other_starts(ex, instance, app_config["language"], app_config["theme"])
     ex.updateCheck.checkAtStart()  # 새 버전 확인 — 워커 스레드가 읽어 시작을 막지 않는다 (#919)
     exit_code = app.exec()
+    stop_waiting_for_retries()  # 다시 보내기를 기다리는 조회가 앱을 닫는 것을 늦추지 않게 한다 (#934)
     close_worker_signals()  # Qt 객체가 지워지는 동안 워커 스레드가 시그널을 내면 충돌한다 (#928)
     mark_clean_exit()
     sys.exit(exit_code)
