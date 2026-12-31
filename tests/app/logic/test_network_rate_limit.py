@@ -174,6 +174,26 @@ def test_retry_after_sets_the_wait(
     assert clock.waits == [expected]
 
 
+@pytest.mark.parametrize("error", [ValueError, OverflowError])
+def test_unreadable_date_uses_the_set_wait(
+    error: type[Exception], monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    """표준 라이브러리가 Retry-After 날짜를 읽다 예외를 내면 정한 간격을 기다렸다 다시 보내야 한다.
+
+    parsedate_to_datetime이 ValueError · OverflowError(Python 3.13.10) -> 기다림 [1.0]
+    """
+
+    def broken(_value: str) -> datetime:
+        raise error("year is out of range")
+
+    monkeypatch.setattr(network, "parsedate_to_datetime", broken)
+    _use(monkeypatch, _response(429, retry_after="date"), _response(text=MANIFEST))
+
+    NetworkManager.get_video_dash_manifest("id", IN_KEY)
+
+    assert clock.waits == [1.0]
+
+
 def test_retry_after_date_is_the_time_left(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> None:
     """Retry-After가 앞으로 올 날짜면 그때까지 남은 시간을 기다려야 한다.
 

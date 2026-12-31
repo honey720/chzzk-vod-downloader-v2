@@ -87,7 +87,7 @@ def _retry_after_seconds(response: requests.Response) -> float | None:
         return float(value)
     try:
         until = parsedate_to_datetime(value)
-    except ValueError:
+    except (ValueError, OverflowError):  # 3.13.10은 큰 연도에 OverflowError를 낸다
         return None
     if until.tzinfo is None:  # 시간대가 "-0000"이면 시간대 없이 읽힌다 — HTTP 날짜는 늘 UTC다
         until = until.replace(tzinfo=UTC)
