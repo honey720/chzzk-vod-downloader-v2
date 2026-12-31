@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import platform
 from dataclasses import replace
@@ -64,7 +65,7 @@ from app.widgets.focus_ring import KeyFocusMarker, track_input
 from app.widgets.tip_bubble import ErrorTip, close_floats_if_left, install_tips, shortcut_tip
 from app.widgets.os_notice import DownloadEndNotice
 from app.widgets.update_notice import UpdateNotice
-from app.widgets.card_list import ContentListView
+from app.widgets.card_list import CARD_CELL, ContentListView
 from core.models.download_state import DownloadState
 from core.models.plan import TimeRange
 import app.theme as theme
@@ -316,7 +317,7 @@ class VodDownloader(QMainWindow):
         self.listView.setFocus(Qt.FocusReason.OtherFocusReason)
 
         # 창을 보이기 전에 되살린다 — 창이 처음 그려질 때 첫 화면이 카드로 차 있다
-        self.cardKeeper.restore(self.listView.cardsWithin(self._firstHeight()))
+        self.cardKeeper.restore(self._firstScreenCards())
         if self._startMaximized:
             self.showMaximized()
         else:
@@ -685,11 +686,12 @@ class VodDownloader(QMainWindow):
             screen = QApplication.primaryScreen()
         return screen.availableGeometry()
 
-    def _firstHeight(self) -> int:
-        """창이 뜰 때의 높이(px). 최대화로 켜면 창 크기가 아직 보통 크기라 그 화면의 작업 영역 높이를 쓴다."""
+    def _firstScreenCards(self) -> int:
+        """창이 뜰 때 목록을 채우는 카드 수 (#936). 최대화는 아직 창 크기에 없어 작업 영역 높이로 센다."""
+        height = self.height()
         if self._startMaximized:
-            return self._availableGeometry(self.geometry().center()).height()
-        return self.height()
+            height = self._availableGeometry(self.geometry().center()).height()
+        return math.ceil(height / CARD_CELL)
 
     def _frameMargins(self) -> QMargins:
         """창 테두리 · 제목 표시줄 여백 — 띄우기 전에 네이티브 창을 만들어 OS에서 읽는다 (#487).

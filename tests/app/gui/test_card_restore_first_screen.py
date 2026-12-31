@@ -181,7 +181,8 @@ def test_new_sort_shows_its_first_cards_at_once(qtbot: QtBot, one_at_a_time: Non
     win.contentManager.order.setSort("title", descending=True)
     now = _shown(win.listView)
 
-    assert [title for title, _ in now] == [f"{CARDS - 1 - n:02}" for n in range(len(now))]
+    room = math.ceil(win.listView.viewport().height() / view_module.CARD_CELL)
+    assert [title for title, _ in now] == [f"{CARDS - 1 - n:02}" for n in range(room)]
     _finish(qtbot, win)
     assert _shown(win.listView) == now
 
@@ -287,6 +288,7 @@ def test_slow_batch_makes_the_next_one_smaller(
     _seed(window=_window(600, 300))
     win = VodDownloader()
     model = win.contentManager.model
+    left = CARDS - model.rowCount()
     batches: list[int] = []
 
     def on_inserted(_item: object) -> None:
@@ -297,5 +299,6 @@ def test_slow_batch_makes_the_next_one_smaller(
     model.itemInserted.connect(on_inserted)
     _finish(qtbot, win)
 
-    assert batches[:3] == [1, 2, 4]
-    assert set(batches[2:-1]) == {4}
+    full, rest = divmod(left - 3, 4)
+    assert batches == [1, 2, *[4] * full, *([rest] if rest else [])]
+    assert model.rowCount() == CARDS
