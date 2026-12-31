@@ -157,6 +157,7 @@ def test_other_status_is_not_sent_again(
         ("", RATE_LIMIT_WAITS[0]),
         ("soon", RATE_LIMIT_WAITS[0]),
         ("-5", RATE_LIMIT_WAITS[0]),
+        ("Thu, 01 Jan 99999999999 00:00:00 GMT", RATE_LIMIT_WAITS[0]),  # 연도가 C int를 넘는다
     ],
 )
 def test_retry_after_sets_the_wait(
@@ -164,7 +165,7 @@ def test_retry_after_sets_the_wait(
 ) -> None:
     """429에 Retry-After가 있으면 그 시간을 상한까지 기다리고, 읽을 수 없는 값이면 정한 간격을 써야 한다.
 
-    초 · 상한을 넘는 초 · 지난 날짜 · 빈 값 · 글자 · 음수 -> 기다림 == expected
+    초 · 상한을 넘는 초 · 지난 날짜 · 빈 값 · 글자 · 음수 · 범위를 넘는 연도 -> 기다림 == expected
     """
     _use(monkeypatch, _response(429, retry_after=told), _response(text=MANIFEST))
 
