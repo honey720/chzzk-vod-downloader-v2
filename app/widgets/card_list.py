@@ -17,6 +17,7 @@ from PySide6.QtGui import (
 )
 import app.theme as theme
 from app.widgets.focus_ring import FocusRing, watch_dialog_buttons
+from app.widgets.lazy_images import LazyImages
 from app.widgets.narrow_steps import RETURN_SLACK
 from app.widgets.overlay_scrollbar import OverlayScrollBar
 from app.widgets.step_scroll import StepScroller
@@ -333,6 +334,7 @@ class ContentListView(QScrollArea):
     removeRequested = Signal(list)
     stopAndRemoveRequested = Signal(list)
     selectionChanged = Signal()  # 고른 카드 · 보이는 카드가 바뀌었다 — 선택 줄의 수 · 체크박스
+    sizeFetched = Signal(object)  # 카드의 파일 크기 조회 하나가 끝났다 — 카드 저장이 받는다 (#228)
     selectingChanged = Signal(bool)  # 선택 모드에 들어갔다(True) · 나왔다(False)
 
     def __init__(self, parent=None) -> None:
@@ -402,6 +404,7 @@ class ContentListView(QScrollArea):
         self._joinsPending = False  # 띠 잇기 다시 정하기가 다음 턴에 예약됐는지
         # Shift 범위의 기준 카드 — 마지막으로 하나를 고르거나 푼 카드
         self._anchor: ContentItem | None = None
+        self._lazyImages = LazyImages(self)  # 되살린 카드의 이미지는 보일 때 받는다 (#228)
         self._resizing = False  # 창 크기를 끄는 중 — 화면 밖 카드 배치를 미루고 카드 hover를 끈다
 
         self._overlay = _Overlay(self)
@@ -628,6 +631,7 @@ class ContentListView(QScrollArea):
     def _rehover(self) -> None:
         """포인터 밑의 카드를 호버로, 그 밖의 카드를 호버 아님으로 맞춘다 — 카드 수와 무관하다."""
         self._rehoverPending = False
+        self._lazyImages.schedule()
         # 창 크기를 끄는 동안은 어느 카드도 hover가 아니다 — 끝나면 다시 맞춘다(`setResizing`)
         under = widget_under_pointer() if self.isVisible() and not self._resizing else None
         card = None
@@ -1162,7 +1166,12 @@ class ContentListView(QScrollArea):
         widget.sectionEditRequest.connect(lambda it=item: self.sectionEditRequested.emit(it))
         widget.hoverChanged.connect(lambda hovered, w=widget: self._onCardHover(w, hovered))
         widget.row1NeedChanged.connect(self._forgetNeedMax)
+        widget.repSizeChanged.connect(lambda _index, _size, it=item: self.sizeFetched.emit(it))
         widget.loadRepresentations()
+        if widget.imagesDeferred:
+            self._lazyImages.add(widget)
+        if row < self._model.rowCount() - 1:
+            self._scheduleRenumber()  # 되살리는 중에 추가한 카드 앞에 끼웠다 (#228)
         widget.setShowYear(self._showYear)
         widget.setPicking(self._selecting)
         self._layout.insertWidget(self._placeOf(item, row), widget)
@@ -1384,35 +1393,26 @@ class ContentListView(QScrollArea):
         viewmodel.itemPaused.connect(self.onDownloadPaused)
         viewmodel.itemResumed.connect(self.onDownloadResumed)
         viewmodel.itemFinished.connect(self.onDownloadFinished)
+        lookups = getattr(viewmodel, "lookups", None)  # 대역 뷰모델에는 없을 수 있다
+        if lookups is not None:
+            lookups.repsLoaded.connect(self._onRepsLoaded)
+
+    def _onRepsLoaded(self, item: ContentItem) -> None:
+        """되살린 카드의 해상도 목록이 들어왔다 — 고른 해상도는 그대로 둔다 (#228)."""
+        widget = self._widgets.get(item)
+        if widget:
+            widget.loadRepresentations(keep_choice=True)
 
     def onDownloadStarted(self, item: ContentItem) -> None:
         widget = self._widgets.get(item)
         if widget:
             widget.setData(item, self._model.getRow(item))
 
-    def onDownloadStoped(self, item: ContentItem) -> None:
-        widget = self._widgets.get(item)
-        if widget:
-            widget.setData(item, self._model.getRow(item))
-
-    def onDownloadPaused(self, item: ContentItem) -> None:
-        widget = self._widgets.get(item)
-        if widget:
-            widget.setData(item, self._model.getRow(item))
-
-    def onDownloadResumed(self, item: ContentItem) -> None:
-        widget = self._widgets.get(item)
-        if widget:
-            widget.setData(item, self._model.getRow(item))
+    # 중지 · 일시정지 · 재개도 카드를 아이템의 지금 값으로 다시 그린다
+    onDownloadStoped = onDownloadPaused = onDownloadResumed = onDownloadStarted
 
     def onDownloadFinished(self, item: ContentItem, isFinish: bool) -> None:
         widget = self._widgets.get(item)
         if widget:
-            # 완료·실패 색은 여기서 직접 칠하지 않는다 (#227) — setData가
-            # 아이템 상태(FINISHED/FAILED)를 보고 applyStateStyle()로
-            # 카드 테두리·진행바를 함께 맞춘다. 색을 이 자리에 박아두면
-            # 대기·진행 두 상태만 색이 없는 반쪽짜리가 되고, 값도 theme.py와
-            # 갈라진다
+            # 완료·실패 색은 여기서 칠하지 않는다 (#227) — setData가 아이템 상태로 맞춘다
             widget.setData(item, self._model.getRow(item))
-
-    # TODO: 중복되는 부분 통합

@@ -308,6 +308,7 @@ class TestLoadConfigReturnsAValidatedCopy:
 
     def test_load_does_not_rewrite_the_database(self) -> None:
         """읽기만으로는 DB 파일이 바뀌지 않는다(정규화된 결과는 반환값에만)."""
+        settings_module.open_settings()  # 버전을 먼저 올린다 — 올리는 단계는 파일을 한 번 쓴다(#228)
         _write({**VALID, "downloadPath": 3, "stray": 1})
         before = os.stat(settings_module.database_path()).st_mtime_ns
         cfg = settings_module.load_settings()

@@ -36,6 +36,7 @@ from app.system.log_setup import apply_verbose
 from app.system.process_memory import log_process_memory, resident_bytes
 from app.system.window_resize import WindowResizeWatch
 from app.viewmodels import card_display
+from app.viewmodels.card_keeper import CardKeeper
 from app.viewmodels.download_viewmodel import DownloadViewModel
 from app.viewmodels.footer_monitor import MonitorSnapshot, RunResult, combine_readings
 from app.viewmodels.menu_bubble import RESULT_STATES, MenuBubble
@@ -282,6 +283,10 @@ class VodDownloader(QMainWindow):
         self.menuBubble = MenuBubble(self.contentManager.order, self.runResult, self)
         self.menuBubble.changed.connect(self._showMenuBubble)
         self._showMenuBubble()
+        # 카드 저장 · 되살리기 (#228) — 목록 · 순서 뷰모델이 카드를 반영한 뒤의 값을 쓰도록 그 뒤에 만든다
+        self.cardKeeper = CardKeeper(self.contentManager, self)
+        self.cardKeeper.troubled.connect(self._showRegisterError)
+        self.listView.sizeFetched.connect(self.cardKeeper.save)
         # 창이 앞에 없을 때 다운로드 끝 OS 알림(#523, 설계 §8-11)
         self.downloadEndNotice = DownloadEndNotice(self, self._bringToFront, APP_DISPLAY_NAME)
         self._windowAtReset: dict | None = None  # 설정을 초기화한 때의 창 상태(#649)
@@ -315,6 +320,7 @@ class VodDownloader(QMainWindow):
         else:
             self.show()
             self._clampFrameAfterShow()
+        self.cardKeeper.restore()
 
     def setupUi(self, window: QMainWindow) -> None:
         """위젯 · 레이아웃을 조립한다 — 메뉴바 · 헤더바 · 목록 · 하단바 네 칸(#492).
@@ -551,9 +557,7 @@ class VodDownloader(QMainWindow):
         self.stopButton.setToolTip(self.tr("Stop"))
 
     def setupDynamicUi(self) -> None:
-        """
-        UI 동적 설정을 수행한다.
-        """
+        """UI 동적 설정을 수행한다."""
 
         # 저장 위치 — 늘 기본 저장 위치로 시작한다(#495, 오너 2026-11-05). 고른 위치는 최근에 남는다
         self.saveLocations = SaveLocations(_default_download_path(), self)
@@ -1105,9 +1109,7 @@ class VodDownloader(QMainWindow):
         show_engine_crash_notice(self, record)
 
     def setupSignals(self) -> None:
-        """
-        각종 버튼 클릭 시그널 및 UI 내 이벤트를 핸들링할 슬롯을 연결한다.
-        """
+        """각종 버튼 클릭 시그널 및 UI 내 이벤트를 핸들링할 슬롯을 연결한다."""
         self.urlInput.returnPressed.connect(self.onFetch)
         self.fetchButton.clicked.connect(self.onFetch)
         self.saveLocationButton.errorOccurred.connect(self._showRegisterError)
@@ -1254,23 +1256,10 @@ class VodDownloader(QMainWindow):
     def onCardRetry(self, item: ContentItem) -> None:
         """실패 카드의 ↻ — 아이템을 **대기로 되돌리기만** 한다 (#245 → #261). 시작은 유저 몫.
 
-        실패 상태·사유·진행률을 초기화해 다시 다운로드 대상(findItem이 잡는
-        WAITING)으로 만든다. **여기서 다운로드를 시작하지 않는다** — 즉시 시작하면
-        실패 원인을 고칠 틈이 없다(쿠키 만료: 같은 쿠키로 바로 또 실패한다, #261).
-        유저가 원인을 고친 뒤 전역 다운로드 버튼으로 시작하고, 그때 기존 시작 경로
-        (onDownloadPause → downloadItem → downloadRequested → startDownload)가 새
-        core 태스크를 WAITING부터 만든다 — 재시도 전용 실행 경로를 새로 만들지 않는다.
-
-        층 구분(#135·#167): 여기서 바꾸는 것은 app 계층 `ContentItem.downloadState`
-        (카드 표시 상태)다. 실패한 core `DownloadTaskModel`은 그대로 FAILED로 끝나고
-        폐기된다 — core의 `FAILED → WAITING` 불허 전이는 건드리지 않는다.
-
-        ⚠️ 정본의 *"전역 다운로드 버튼이 실패 카드를 자동 포함하는 것은 반대"*와
-        충돌하지 않는다. 반대한 것은 **자동 포함**(실패인 채인 카드는 findItem이
-        지금도 건너뛴다)이고, 재시도를 눌러 대기가 된 카드는 **유저가 명시적으로
-        되돌린 것**이라 전역 버튼이 집어 가는 것이 맞다. 배치가 돌고 있는 중이면
-        현재 항목이 끝난 뒤 체인(emitFinishedRequest → downloadItem)이 대기 카드를
-        차례로 집어 가는 기존 동작 그대로다.
+        **여기서 다운로드를 시작하지 않는다** — 즉시 시작하면 실패 원인을 고칠 틈이 없다(쿠키 만료: 같은
+        쿠키로 바로 또 실패한다, #261). 유저가 전역 다운로드 버튼을 누르거나, 도는 배치가 현재 항목을 끝낸
+        뒤 대기 카드로 집어 간다. 바꾸는 것은 카드 표시 상태뿐이다 — 실패한 core `DownloadTaskModel`은
+        FAILED로 끝나고 새 태스크를 만든다(#135·#167).
 
         파일시스템에 쓰지 않는다 — 후처리 실패로 보존된 세그먼트(#185)는 남는다.
 
@@ -1304,6 +1293,13 @@ class VodDownloader(QMainWindow):
             return
         if item.content_type not in SECTION_CONTENT_TYPES:
             return  # 구간 기능이 없는 종류(클립) — 카드가 하던 검사(#309)를 여기서 한다(#550)
+        # 되살린 카드(#228) — 조회했는데 고른 해상도가 없으면 해상도부터 고른다
+        if item.needs_lookup:
+            if item.unique_reps:
+                self.onCardEdit(item)
+            else:
+                self.contentManager.lookups.request(item, self.onCardSectionEdit)
+            return
         viewmodel = SectionEditViewModel(item, self.contentManager.model.notifyChanged, self)
         dialog = SectionEditDialog(viewmodel, self)
         self._sectionDialog = dialog
@@ -1342,6 +1338,9 @@ class VodDownloader(QMainWindow):
         사이 받은 해상도 크기는 카드의 알림으로 창의 해상도 목록에 들어간다.
         """
         if item.downloadState != DownloadState.WAITING or self._dialogOpen():
+            return
+        if item.needs_lookup and not item.unique_reps:  # 되살린 카드 — 조회한 뒤 다시 온다 (#228)
+            self.contentManager.lookups.request(item, self.onCardEdit)
             return
         model = self.contentManager.model
         dialog = CardEditDialog(
@@ -1390,9 +1389,7 @@ class VodDownloader(QMainWindow):
             QTimer.singleShot(100, self.scheduleNextFetch)
 
     def onFetch(self, url=None) -> None:
-        """
-        VOD URL을 입력받아 메타데이터를 가져오고, 메타데이터 카드를 생성합니다.
-        """
+        """VOD URL을 입력받아 메타데이터를 가져오고, 메타데이터 카드를 생성합니다."""
         if url:
             vod_url = url
         else:
@@ -1432,9 +1429,7 @@ class VodDownloader(QMainWindow):
         self._showRegisterError(f"{reason} · {url}" if reason else url)
 
     def onDownloadPause(self) -> None:
-        """
-        추가한 동영상에 대한 다운로드 버튼.
-        """
+        """추가한 동영상에 대한 다운로드 버튼."""
         if self.downloadViewModel.isDownloading():
             # 일시정지 · 재개는 버튼의 글자가 아니라 엔진의 상태로 정한다 (#309). 클릭이 쌓였다가
             # 한꺼번에 처리돼도(앱이 잠깐 멈춘 사이의 연타) 누를 때마다 엔진이 실제로 바뀐
@@ -1461,6 +1456,8 @@ class VodDownloader(QMainWindow):
                     )
                 return
             self.contentManager.downloadItem()
+            if self.contentManager.lookups.batchWaiting:
+                self.setStopButtonEnable(True)  # 조회하는 동안에도 멈출 수 있다 (#228)
             self._syncDownloadButton()
 
     def _fitUpdateNotice(self) -> None:
@@ -1560,9 +1557,11 @@ class VodDownloader(QMainWindow):
         self._showFreeSpace()
 
     def onStop(self) -> None:
-        """
-        중지 버튼 콜백.
-        """
+        """중지 버튼 콜백."""
+        # 받을 카드를 조회하는 중 — 멈출 엔진이 없다 (#228)
+        if self.contentManager.lookups.batchWaiting:
+            self.contentManager.lookups.stopBatch()
+            return self.setStopButtonEnable(False)
         if self.downloadViewModel.task:
             reply = QMessageBox.warning(
                 self,
@@ -1831,9 +1830,7 @@ class VodDownloader(QMainWindow):
     # ============ 다운로드 진행 준비 및 상태 업데이트 ============
 
     def startDownload(self, item: ContentItem) -> None:
-        """
-        특정 해상도에 대한 다운로드 스레드를 생성 및 시작하기 전 UI 상태 업데이트를 수행한다.
-        """
+        """특정 해상도에 대한 다운로드 스레드를 생성 및 시작하기 전 UI 상태 업데이트를 수행한다."""
         self.contentManager.start(item)
         self.downloadViewModel.start(item)
         self.setStopButtonEnable(True)
@@ -1852,9 +1849,7 @@ class VodDownloader(QMainWindow):
         return reply != QMessageBox.No or self.quitAgreed
 
     def closeEvent(self, event) -> None:
-        """
-        창을 닫을 때 실행되는 이벤트
-        """
+        """창을 닫을 때 실행되는 이벤트"""
         if self.downloadViewModel.isDownloading():
             if not self.quitAgreed and not self._confirmQuit():
                 event.ignore()  # 창 닫기 취소

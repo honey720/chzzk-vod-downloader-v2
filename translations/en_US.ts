@@ -53,6 +53,13 @@
     </message>
 </context>
 <context>
+    <name>CardKeeper</name>
+    <message>
+        <source>Could not save the card list. Cards may be missing the next time you start.</source>
+        <translation>Could not save the card list. Cards may be missing the next time you start.</translation>
+    </message>
+</context>
+<context>
     <name>ContentItemWidget</name>
     <message>
         <source>Failed</source>

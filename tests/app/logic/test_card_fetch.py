@@ -80,7 +80,7 @@ def test_size_requests_carry_only_the_time_limit(monkeypatch: pytest.MonkeyPatch
         ("head", URL, {"timeout": TIMEOUT}),
         ("get", URL, {"stream": True, "timeout": TIMEOUT}),
     ]
-    assert card.received == [("_repSizeFetched", 2, "1.00 MB")]
+    assert card.received == [("_repSizeFetched", 2, "1.00 MB", URL)]
     assert got.closed
 
 

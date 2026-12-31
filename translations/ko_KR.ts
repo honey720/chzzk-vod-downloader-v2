@@ -53,6 +53,13 @@
     </message>
 </context>
 <context>
+    <name>CardKeeper</name>
+    <message>
+        <source>Could not save the card list. Cards may be missing the next time you start.</source>
+        <translation>카드 목록을 저장하지 못했습니다. 다음에 켤 때 카드가 빠질 수 있습니다.</translation>
+    </message>
+</context>
+<context>
     <name>ContentItemWidget</name>
     <message>
         <source>Failed</source>

@@ -277,15 +277,13 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
     # 워커 스레드의 결과가 메인 스레드에서 들어오는 입구 (#168). 위젯·아이템 조작은 반드시 메인
     # 스레드 슬롯에서 한다 — download 경로가 DownloadViewModel로 세운 스레드 경계 규칙을 content
     # 경로에도 적용한다. 워커는 카드를 잡지 않고 `MainCall`로 이 시그널을 메인 스레드에서 낸다(#564)
-    _repSizeFetched = Signal(int, str)  # (해상도 index, 크기 텍스트)
+    _repSizeFetched = Signal(int, str, str)  # (해상도 index, 크기 텍스트, 조회한 주소)
     _imageFetched = Signal(str, object, str, int)  # (종류, bytes, url, maxHeight)
 
     def __init__(self, item: ContentItem, index: int = 0, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.item = item  # ContentItem 저장
         self.index = index  # 인덱스 저장
-        # 사용자가 해상도를 고른 적이 있는가(편집 창) — 늦게 온 크기 조회가 이를 덮지 않는다
-        self._userPicked = False
         self._pickedIndex = 0  # 고른 해상도의 목록 번호(내림차순 정렬 뒤)
         self._hovered = False
         self._keyFocus = False
@@ -695,11 +693,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.index = index
 
     def setupDynamicUi(self) -> None:
-        icon = theme.METRICS["cardStatusIcon"]
-        self.loadImageFromUrl(self.channelImageLabel, self.item.channel_image_url, icon, "channel")
-        self.loadImageFromUrl(
-            self.thumbnailLabel, self.item.thumbnail_url, self.thumbnailLabel.height(), "thumbnail"
-        )
+        self.imagesDeferred = self.item.needs_lookup  # 되살린 카드 — 보일 때 받는다(`LazyImages`)
+        if not self.imagesDeferred:
+            self.loadImages()
         # 조작 도형(app/widgets/icons.py) — 평소 muted, 호버에서 강조. 삭제는 호버에서만
         # 실패색(빨강)이 된다(#244). pauseButton의 도형(pause↔resume)은 applyStateStyle이 바꾼다
         self.deleteButton.setIconName("delete")
@@ -711,6 +707,14 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         self.sectionButton.setIconName("scissors")  # 구간 창 (#599)
         self._applyHeader()
         self.applyStateStyle()  # setData 전에도 카드가 무스타일로 보이지 않게 (#227)
+
+    def loadImages(self) -> None:
+        """채널 이미지와 썸네일을 받는다."""
+        icon = theme.METRICS["cardStatusIcon"]
+        self.loadImageFromUrl(self.channelImageLabel, self.item.channel_image_url, icon, "channel")
+        self.loadImageFromUrl(
+            self.thumbnailLabel, self.item.thumbnail_url, self.thumbnailLabel.height(), "thumbnail"
+        )
 
     def _applyHeader(self) -> None:
         """1 · 2줄(채널명 · 날짜 · 저장될 파일 이름)과 3줄 저장 위치를 아이템에 맞춘다.
@@ -770,26 +774,20 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
 
     # ---- 해상도 — 카드는 고른 것을 보이기만 한다. 고르기는 편집 창 (#550) ----
 
-    def loadRepresentations(self) -> None:
+    def loadRepresentations(self, keep_choice: bool = False) -> None:
         """해상도 목록을 내림차순으로 정렬하고 크기를 조회하며 기본 해상도를 고른다.
 
         기본은 아이템의 `preferred_resolution`(등록한 때의 설정 — 없으면 그보다 낮은 것 중 가장 높은 것,
-        None이면 가장 높은 것, #646)이다.
+        None이면 가장 높은 것, #646)이다. `keep_choice`면(재조회 #228) 고른 해상도를 그대로 둔다.
 
-        카드에는 해상도 버튼이 없다(#550 — 고르기는 카드 편집 창). 정렬 · 크기 조회 · 기본
-        선택은 그대로 카드가 한다 — 편집 창의 해상도 목록이 이 정렬과 크기를 읽는다.
+        카드에는 해상도 버튼이 없다(#550) — 편집 창의 해상도 목록이 이 정렬과 크기를 읽는다.
         """
-        self._userPicked = False
         self._pickedIndex = 0
         # LOADING 자리표시 아이템은 해상도 목록이 아직 없다 (#124)
         if not self.item.unique_reps:
             return
-        # 순서는 **내림차순**(높은 해상도가 앞) — #245 오너 확정. 기본 선택이 첫 항목이다.
-        # core/media·core/chzzk·app/network의 내부 정렬(오름차순)은 건드리지 않고 표시
-        # 계층에서만 뒤집는다. 해상도가 같은 두 항목은 원본이 앞이다 (#318). 해상도와 원본
-        # 여부가 같은 두 항목은 대역폭이 높은 쪽이 앞이다 (#336). 조회 목록은 그런 항목을
-        # 대역폭 오름차순으로 둔다(core/media/dash.py · playback_tracks.list_streams) —
-        # DASH 항목은 대역폭 값을 들지 않으므로 조회 목록의 자리로 정한다
+        # **내림차순**(#245) — 해상도가 같으면 원본이 앞이고(#318), 원본 여부도 같으면 대역폭이 높은 쪽이
+        # 앞이다(#336). DASH 항목은 대역폭을 들지 않아 대역폭 오름차순인 조회 목록의 자리로 정한다
         listed_at = {id(rep): number for number, rep in enumerate(self.item.unique_reps)}
         self.item.unique_reps.sort(
             key=lambda rep: (
@@ -808,6 +806,9 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
         if not segment_based:
             for index, (_resolution, base_url, _size) in enumerate(self.item.unique_reps):
                 self._fetchRepSize(index, base_url)
+        if keep_choice:
+            self._pickedIndex = -1  # 목록에 없으면 그대로 남아, 늦게 온 크기가 고르지 않는다
+            return self.syncPickedResolution()
         resolutions = [_resolution_key(rep[0]) for rep in self.item.unique_reps]
         self._pick(pick_preferred(resolutions, self.item.preferred_resolution))
 
@@ -827,19 +828,19 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             daemon=True,
         ).start()
 
-    def _onRepSizeFetched(self, index: int, size_text: str) -> None:
+    def _onRepSizeFetched(self, index: int, size_text: str, base_url: str) -> None:
         """해상도 크기 조회 결과를 아이템에 반영한다 — 메인 스레드 (#168).
 
-        고른 해상도의 크기면 정보 글을 고친다. 사용자가 편집 창에서 고른 것을 늦게 온 조회가
-        기본 선택으로 되돌리지 않는다(#244 P-4) — 고른 번호의 결과만 반영한다.
+        고른 번호의 결과만 정보 글에 반영한다 — 편집 창에서 고른 것을 되돌리지 않는다(#244 P-4).
         """
-        if index >= len(self.item.unique_reps):
-            return  # setData로 아이템이 교체된 뒤의 늦은 완료
+        if index >= len(self.item.unique_reps) or self.item.unique_reps[index][1] != base_url:
+            return  # 아이템이나 해상도 목록이 바뀐 뒤의 늦은 완료
         if size_text:
             self.item.unique_reps[index][-1] = size_text
-            self.repSizeChanged.emit(index, size_text)  # 열린 편집 창의 해상도 목록 (#545)
         if index == self._pickedIndex:
             self._pick(index)
+        if size_text:
+            self.repSizeChanged.emit(index, size_text)  # 열린 편집 창(#545) · 카드 저장(#228)
 
     def _pick(self, index: int) -> None:
         """해상도 목록의 `index`번을 아이템의 해상도로 고른다 — 대기 카드에서만."""
@@ -876,7 +877,6 @@ class ContentItemWidget(QWidget, Ui_ContentItemWidget):
             return
         if index == self._pickedIndex:
             return
-        self._userPicked = True
         self._pickedIndex = index
 
     # ---- 이미지 ----

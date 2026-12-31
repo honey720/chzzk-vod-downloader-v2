@@ -36,7 +36,9 @@ from datetime import date
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
+from app.viewmodels.card_lookup import CardLookup
 from app.viewmodels.card_order import CardOrder
+from app.viewmodels.failure_text import INVALID_PATH, SAVE_FAILED, failure_text
 from app.viewmodels.item_state import ItemState
 from app.viewmodels.path_gates import check_download_path
 from app.viewmodels.content_item import SECTION_CHECK_PENDING, ContentItem
@@ -154,9 +156,9 @@ class FetchJob(QObject):
             )
             emit_from_worker(self.finished.emit, result, content_type)
         except Exception as e:
-            # 크래시 지점 추적을 위해 traceback을 로그에 남긴다 (#55 디버깅).
-            # str(e)만으로는 AttributeError 등의 발생 위치를 알 수 없다
+            # str(e)만으로는 AttributeError 등의 발생 위치를 알 수 없어 traceback을 남긴다 (#55)
             _fetch_logger.exception("컨텐츠 요청 실패: %s", self.vod_url)
+            self.failure_key = getattr(e, "message_key", None)  # 되살린 카드의 실패 까닭 (#228)
             emit_from_worker(self.error.emit, self._user_message(e))
 
     def _user_message(self, e: Exception) -> str:
@@ -302,13 +304,22 @@ class ContentViewModel(QObject):
         self._editingItem: ContentItem | None = None
         # 편집 중인 카드만 남아 배치를 끝내지 않고 멈춰 둔 상태 — 창을 닫으면 이어 간다
         self._heldForEdit = False
-        # 길이를 확인하는 중인 카드만 남아 배치를 멈춰 둔 상태 — 조회가 끝나면 이어 간다
-        self._heldForCheck = False
+        self._heldForCheck = False  # 길이를 확인하는 중인 카드만 남아 멈췄다 — 끝나면 이어 간다
         # 구간이 있는 카드의 해상도가 바뀌면 구간을 새 해상도에 다시 맞춘다 (#309)
         self._sectionRefitter = SectionRefitter(self.model, self.threadpool, self)
         self._sectionRefitter.settled.connect(self._onSectionSettled)
-        # 구간 카드가 받을 크기를 백그라운드에서 센다 — 구간을 확인했을 때와 해상도 변경의 조회가 끝났을 때
+        # 구간 카드가 받을 크기를 백그라운드에서 센다
         self._sectionSizer = SectionSizer(self.model, self.threadpool, self)
+        # 되살린 카드의 재조회 (#228) — 받을 차례가 되거나 편집 창을 열 때 그 카드만 묻는다
+        self.lookups = CardLookup(
+            self.model,
+            self.threadpool,
+            lambda item: FetchJob(item.vod_url, settings.load_cookies(), item.download_path),
+            self.refitSections,
+            self,
+        )
+        self.lookups.failed.connect(lambda it, key: self._markFailed(it, failure_text(key), key))
+        self.lookups.settled.connect(self._resumeHeldBatch)
         # 지우기 되돌리기(#561, 설계 §6 C4) — Ctrl/⌘+Z가 마지막 지우기부터 되살린다. 오래된 것부터 차례로, 한도
         # UNDO_LIMIT. 설계 · 프로토는 QUndoStack이지만 QUndoStack은 QtGui에 있어 뷰모델이 쓸 수 없다
         # (tests/meta/test_app_layer_imports.py) — 다시 하기 없이 되돌리기만 쓰므로 같은 규칙의 목록으로 둔다
@@ -331,7 +342,6 @@ class ContentViewModel(QObject):
         self.model.addItem(placeholder)
         self.insertItemRequested.emit(self.model.rowCount())
 
-        # 모듈 전역 FetchJob을 호출 시점에 조회한다 — 테스트의 monkeypatch 지점
         worker = FetchJob(vod_url, cookies, downloadPath)
         relay = _WorkerRelay(self, worker)
         self._pendingPlaceholders[worker] = placeholder
@@ -386,6 +396,7 @@ class ContentViewModel(QObject):
         item.preferred_resolution = preferred
         # 파일 이름은 등록할 때 한 번 채운다 — 그 뒤로는 템플릿과 묶이지 않는다(#648)
         fill_file_name(item, template or "", added_day)
+        item.position = placeholder.position  # 되돌리기가 이 값으로 자리를 찾는다
         self.model.removeRows(row, 1)
         self.model.addItem(item, row)
 
@@ -420,8 +431,6 @@ class ContentViewModel(QObject):
 
     def _saveFailedMessage(self) -> str:
         """다운로드 관문: 쓰기 프로브 실패(denied·timeout)의 카드 문구."""
-        # 첫 줄=핵심 / 둘째 줄=상세 규약(#245, app/viewmodels/download_viewmodel.py 참고) —
-        # 다운로드 쪽의 같은 사유와 문구를 맞춘다
         return self.tr(
             "Failed to save file · check the path and disk space\n"
             "The file could not be saved. Check the download path and free disk space."
@@ -491,6 +500,7 @@ class ContentViewModel(QObject):
                 row = self.model.getRow(item)
                 if row is None:
                     continue
+                self.lookups.cancel(item)
                 self.model.removeRows(row, 1, keep=True)
                 item.section_head = None  # 구간을 정하며 받아 둔 moov를 버린다 (#309)
                 # 이 카드의 조회 · 크기 세기가 돌고 있으면 그만두게 한다 — 결과를 쓸 카드가 없다
@@ -510,7 +520,7 @@ class ContentViewModel(QObject):
         """
         self.model.beginBulk()
         try:
-            for row, item in entries:
+            for _row, item in entries:
                 if self.model.getRow(item) is not None:
                     continue
                 if (
@@ -524,7 +534,8 @@ class ContentViewModel(QObject):
                     self._resetToWaiting(item)
                 if item.section_sizing:
                     item.section_sizing = False  # 크기 세기는 지울 때 그만뒀다 — moov도 버렸다
-                self.model.addItem(item, min(row, self.model.rowCount()))
+                # 그 사이 되살린 카드가 앞에 더 들어왔을 수 있다 — 지울 때의 행이 아니라 제 차례에 넣는다 (#228)
+                self.model.addItem(item, self.model.rowAt(item.position))
                 if item.section_check == SECTION_CHECK_PENDING:
                     self.refitSections(item)  # 길이 확인 조회도 지울 때 그만뒀다 — 다시 묻는다
         finally:
@@ -545,8 +556,13 @@ class ContentViewModel(QObject):
         item.post_process = False
 
     def downloadItem(self) -> None:
+        if self.lookups.batchWaiting:
+            return
         found, item, index = self.findItem()
-        if found:
+        if found and item.needs_lookup:
+            self.lookups.batchWaiting = True
+            self.lookups.request(item)
+        elif found:
             try:
                 # 사전 검사 (#137): 존재+쓰기 프로브. 판정은 path_gates가 단일
                 # 지점으로 담당하고(#169 — #146 ⓑ1), 프로브 수단은 주입받는다.
@@ -564,22 +580,26 @@ class ContentViewModel(QObject):
                     # 경로는 repr로 남긴다 (#148) — 공백 유사 문자(U+00A0 등)를
                     # 육안 구분할 수 있는 유일한 표기다 (#144 실측)
                     logger.warning("쓰기 프로브 실패(%s): %r", reason, item.download_path)
-                    self.fail(item, self._saveFailedMessage())
+                    self.fail(item, self._saveFailedMessage(), SAVE_FAILED)
                     return
                 self.onDownload(item)
             except ValueError as e:
-                # 위에서 직접 던진 번역된 안내 — 그대로 카드에 표시한다.
-                # 이 거부는 지금까지 로그가 전혀 없어 제보 진단이 불가능했다 (#148)
+                # 위에서 직접 던진 번역된 안내 — 그대로 카드에 표시하고 로그도 남긴다 (#148)
                 logger.warning(
                     "다운로드 시작 거부 — 존재하지 않는 저장 경로: %r", item.download_path
                 )
-                self.fail(item, str(e))
+                self.fail(item, str(e), INVALID_PATH)
             except Exception:
                 # 경로 조립(OSError 등)의 원시 문자열에는 전체 경로가 섞여 있어
                 # 유저에게 보내지 않는다 (#134) — 상세는 로그로만 남긴다
                 logger.exception("다운로드 준비 실패: %s", item.title)
-                self.fail(item, self._saveFailedMessage())
-        elif self._editingIsCandidate():
+                self.fail(item, self._saveFailedMessage(), SAVE_FAILED)
+        else:
+            self._holdOrFinish()
+
+    def _holdOrFinish(self) -> None:
+        """지금 받을 카드가 없다 — 곧 받을 수 있게 될 카드가 있으면 배치를 멈춰 두고, 없으면 끝낸다."""
+        if self._editingIsCandidate():
             # 남은 대상이 편집 중인 카드뿐이다 (#309) — 배치를 끝내지 않고 멈춰 둔다. 끝내면
             # 편집하는 사이에 완료 안내와 다운로드 후 동작(절전 · 종료)이 실행된다
             self._heldForEdit = True
@@ -588,6 +608,8 @@ class ContentViewModel(QObject):
             # 남은 대상이 새 해상도의 길이를 확인하는 중인 카드뿐이다 (#309) — 조회가 끝나
             # 구간을 다시 맞출 때까지 기다린다. 조회는 성공하든 실패하든 끝난다
             self._heldForCheck = True
+        elif self.lookups.isRunning():
+            self.lookups.batchWaiting = True  # 편집 창을 열려고 조회 중인 카드가 남았다
         else:
             self.finishedAllRequested.emit()
 
@@ -634,11 +656,11 @@ class ContentViewModel(QObject):
         표시를 먼저 내리고 다음 카드를 다시 고른다 — 여전히 기다려야 하면 ``downloadItem``이
         다시 멈춰 둔다. 표시를 든 채 시작하면 받는 중에 한 번 더 시작하게 된다.
         """
-        if not (self._heldForEdit or self._heldForCheck):
+        if not (self._heldForEdit or self._heldForCheck or self.lookups.batchWaiting):
             return
         if self._heldForEdit:
             self.editWaitChanged.emit(False)
-        self._heldForEdit = self._heldForCheck = False
+        self._heldForEdit = self._heldForCheck = self.lookups.batchWaiting = False
         self.downloadItem()
 
     def isWaitingOnEdit(self) -> bool:
@@ -713,6 +735,7 @@ class ContentViewModel(QObject):
         self.itemStarted.emit(item)
 
     def stop(self, item) -> None:
+        self.lookups.stopBatch()
         self.itemStopped.emit(item)
 
     def pause(self, item) -> None:
@@ -726,17 +749,21 @@ class ContentViewModel(QObject):
         self.itemFinished.emit(item, True)
         self.emitFinishedRequest(item)
 
-    def fail(self, item: ContentItem, message: str = "") -> None:
+    def fail(self, item: ContentItem, message: str = "", key: str | None = None) -> None:
         """아이템을 실패 상태로 표시하고 배치 체인을 계속 진행한다 (#134).
 
-        message는 카드의 실패 사유로 렌더된다 — 키 기반 매핑을 거친 번역
-        문자열만 넣는다 (원시 예외 문자열 금지). emitFinishedRequest가 완료
-        경로와 동일하게 다음 항목의 다운로드를 이어 간다.
+        message는 카드의 실패 사유로 렌더된다 — 키 기반 매핑을 거친 번역 문자열만 넣는다(원시 예외
+        문자열 금지). key는 카드 저장에 적는 사유 키다. 없으면 카드에 이미 적힌 키를 쓴다 (#228).
         """
+        self._markFailed(item, message, key or item.failure_key)
+        self.emitFinishedRequest(item)
+
+    def _markFailed(self, item: ContentItem, message: str, key: str | None) -> None:
+        """카드를 실패로 바꾸고 알린다 — 다음 카드를 시작하지 않는다."""
+        item.failure_key = key
         item.stateMessage = message
         item.downloadState = DownloadState.FAILED
         self.itemFinished.emit(item, False)
-        self.emitFinishedRequest(item)
 
     def emitStopRequested(self, item: ContentItem) -> None:
         self.stopRequested.emit(item)

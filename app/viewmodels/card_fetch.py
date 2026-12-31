@@ -37,7 +37,7 @@ def fetch_rep_size(card: MainCall, index: int, base_url: str) -> None:
         size_text = card_text.size_text(size)
     except Exception:
         return
-    card("_repSizeFetched", index, size_text)
+    card("_repSizeFetched", index, size_text, base_url)
 
 
 # 이미지 받기의 일시 실패 뒤 다시 받기 전에 쉬는 시간(초) — DNS 조회가 잠깐 실패한 경우를

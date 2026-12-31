@@ -33,6 +33,17 @@ class ContentItem:
     ) -> None:
         self.vod_url = vod_url
 
+        # ---- 카드 저장 (#228) ----
+        # DB의 카드 번호. 저장하지 않는 카드(조회 중 자리표시)는 None
+        self.card_id: int | None = None
+        # 추가된 차례 — 앞뒤 카드 사이의 값이다. 목록에 들어올 때 `CardOrder`가 정한다
+        self.position: float | None = None
+        self.added_at = ""  # 추가한 시각(ISO 8601)
+        # 앱을 다시 켜서 되살린 카드라 받기 주소를 모른다 — 받거나 편집할 때 영상 정보를 다시 조회한다.
+        # 해상도를 고르면(`select_rep`) 꺼진다
+        self.needs_lookup = False
+        self.failure_key: str | None = None  # 실패 까닭의 키 — 문구(`stateMessage`)는 여기서 만든다
+
         self.default_title = metadata.get("title", "Unknown Title")
         self.title = self.default_title
         self.thumbnail_url = metadata.get("thumbnailImageUrl", "")
@@ -168,6 +179,7 @@ class ContentItem:
         self.base_url = rep[1]
         self.stream = getattr(rep, "stream", None)
         self.selected_frame_rate = getattr(rep, "frame_rate", None)
+        self.needs_lookup = False
         self.resolution_tag = file_tag(self.unique_reps, rep)
         if auto:
             # 자동 이름이었으면 새 해상도로 이름 전체를 다시 만든다. 고친 이름은 건드리지 않는다(#648)
