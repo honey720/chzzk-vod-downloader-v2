@@ -132,6 +132,7 @@ class StepScroller(QObject):
         self._target = 0  # 굴리는 중이면 가는 자리 — 굴리지 않을 때는 쓰지 않는다
         self._slide: Glide | None = None  # 굴리는 중이면 그 미끄러짐 — 끝 값은 늘 _target과 같다
         self._clock: FrameClock | None = None  # 굴리는 동안 등록한 frame clock
+        self._holding = False  # 범위가 바뀌어도 자리를 옮기지 않는 중인지(`setHolding`)
         self._touching = False  # 터치패드 제스처가 이어지는 중인지 — 칸 경계에 맞추는 영역만 쓴다
         # 터치패드 제스처의 끝을 알리는 타이머 — 입력마다 다시 건다
         self._touchTimer = QTimer(self)
@@ -199,6 +200,25 @@ class StepScroller(QObject):
             place = self._place(index)
             return place if place <= top else self._place(top // self._cell)
         return value
+
+    def setHolding(self, on: bool) -> None:
+        """켠 동안에는 범위가 바뀌어도 자리를 옮기지 않는다 — 맨 끝에 있던 목록도 새 맨 끝으로 가지 않는다.
+
+        저장된 카드를 되살리는 동안 카드 목록이 쓴다. 사용자가 넣은 카드가 아니라서 보던 카드를 그대로 둔다.
+        굴리는 중이면 끌 때 가던 목표만 새 범위의 칸 경계로 맞춘다.
+        """
+        self._holding = on
+        if not on and self._slide is not None:
+            self._target = self.boundary(self._target)
+            self._slide.end = self._target
+
+    def shift(self, distance: int) -> None:
+        """위쪽 내용의 높이가 `distance`만큼 바뀌었다 — 지금 자리와 굴리는 중인 자리를 함께 옮긴다."""
+        if self._slide is not None:
+            self._target += distance
+            self._slide.start += distance
+            self._slide.end += distance
+        self._bar().setValue(self._bar().value() + distance)
 
     # ---- 굴리기 ----
 
@@ -446,6 +466,9 @@ class StepScroller(QObject):
         남는다.
         """
         bar = self._bar()
+        if self._holding:
+            self._lastMaximum = bar.maximum()
+            return
         if not self._snap:
             # 칸 경계에 맞추지 않는다 — 가던 목표만 새 범위 안으로 자른다(Qt가 값을 자른다)
             self._lastMaximum = bar.maximum()

@@ -154,7 +154,7 @@ def item_of(row: CardRow) -> ContentItem:
     item.file_name = row.file_name
     _put_sections(item, row.sections)
     item.output_path = row.output_path
-    item.section_paths = tuple(str(path) for path in json.loads(row.section_paths))
+    item.section_paths = _section_paths_of(row.section_paths)
     item.downloadState = _RESTORED_STATE[row.state]
     if item.downloadState != DownloadState.WAITING:
         item.sections_done = int(row.sections_done)
@@ -165,6 +165,14 @@ def item_of(row: CardRow) -> ContentItem:
         item.failure_key = row.failure_key
         item.stateMessage = failure_text(row.failure_key)
     return item
+
+
+def _section_paths_of(text: str) -> tuple[str, ...]:
+    """저장한 구간 파일 경로. 배열이 아니면 거른다 — 글을 그대로 돌면 글자마다 경로가 된다."""
+    paths = json.loads(text)
+    if not isinstance(paths, list):
+        raise TypeError("section paths are not a list")
+    return tuple(str(path) for path in paths)
 
 
 def _stream_text(stream: StreamKey | None) -> str | None:

@@ -315,12 +315,13 @@ class VodDownloader(QMainWindow):
         # 「VOD 다운」)에 초점을 주고, 키보드를 쓰지 않았는데 강조색 초점 테두리가 보인다(§11.5 — 키보드 초점에만)
         self.listView.setFocus(Qt.FocusReason.OtherFocusReason)
 
+        # 창을 보이기 전에 되살린다 — 창이 처음 그려질 때 첫 화면이 카드로 차 있다
+        self.cardKeeper.restore(self.listView.cardsWithin(self._firstHeight()))
         if self._startMaximized:
             self.showMaximized()
         else:
             self.show()
             self._clampFrameAfterShow()
-        self.cardKeeper.restore()
 
     def setupUi(self, window: QMainWindow) -> None:
         """위젯 · 레이아웃을 조립한다 — 메뉴바 · 헤더바 · 목록 · 하단바 네 칸(#492).
@@ -683,6 +684,12 @@ class VodDownloader(QMainWindow):
         if screen is None:
             screen = QApplication.primaryScreen()
         return screen.availableGeometry()
+
+    def _firstHeight(self) -> int:
+        """창이 뜰 때의 높이(px). 최대화로 켜면 창 크기가 아직 보통 크기라 그 화면의 작업 영역 높이를 쓴다."""
+        if self._startMaximized:
+            return self._availableGeometry(self.geometry().center()).height()
+        return self.height()
 
     def _frameMargins(self) -> QMargins:
         """창 테두리 · 제목 표시줄 여백 — 띄우기 전에 네이티브 창을 만들어 OS에서 읽는다 (#487).

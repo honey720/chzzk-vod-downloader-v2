@@ -1,8 +1,9 @@
+import math
 import sys
 from collections.abc import Callable
 
 from PySide6.QtWidgets import QApplication, QMessageBox, QScrollArea, QWidget, QVBoxLayout
-from PySide6.QtCore import QCoreApplication, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCursor,
     QDragEnterEvent,
@@ -10,6 +11,7 @@ from PySide6.QtGui import (
     QDragLeaveEvent,
     QDropEvent,
     QKeyEvent,
+    QShowEvent,
     QWheelEvent,
     QKeySequence,
     QPainter,
@@ -405,12 +407,25 @@ class ContentListView(QScrollArea):
         # Shift 범위의 기준 카드 — 마지막으로 하나를 고르거나 푼 카드
         self._anchor: ContentItem | None = None
         self._lazyImages = LazyImages(self)  # 되살린 카드의 이미지는 보일 때 받는다 (#228)
+        self._filling = False  # 저장된 카드 한 묶음을 넣는 중
+        # 그 묶음을 넣기 전 뷰포트 맨 위의 카드와 세로 자리 — 넣은 뒤 그 자리에 둔다
+        self._fillAnchor: tuple[ContentItemWidget, int] | None = None
         self._resizing = False  # 창 크기를 끄는 중 — 화면 밖 카드 배치를 미루고 카드 hover를 끈다
 
         self._overlay = _Overlay(self)
         self._overlay.setGeometry(self.rect())
         self._overlay.raise_()
         self._overlay.show()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """창이 처음 그려지기 전에 날짜 연도를 정한다 — 되살린 카드의 날짜가 뜬 뒤에 바뀌지 않는다."""
+        super().showEvent(event)
+        self._fitDates()
+
+    @staticmethod
+    def cardsWithin(height: int) -> int:
+        """높이 `height`(px)를 채우는 카드 수."""
+        return math.ceil(height / CARD_CELL)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1045,6 +1060,9 @@ class ContentListView(QScrollArea):
         bulk = getattr(model, "bulkChanged", None)
         if bulk is not None:
             bulk.connect(self._onBulk)
+        fill = getattr(model, "fillChanged", None)
+        if fill is not None:
+            fill.connect(self._onFill)
         # 방어적 동기화 — 지금은 setModel이 항상 빈 모델로 불리지만(생성 직후),
         # 나중에 미리 채워진 모델이 들어와도 깨지지 않게 기존 항목을 반영한다
         for row in range(model.rowCount()):
@@ -1175,10 +1193,14 @@ class ContentListView(QScrollArea):
         widget.setShowYear(self._showYear)
         widget.setPicking(self._selecting)
         self._layout.insertWidget(self._placeOf(item, row), widget)
+        if self._filling:
+            # 배치는 묶음 끝에 한다 — 임시 폭으로 보이면 3줄 접기를 두 번 계산한다
+            widget.resize(self._container.width(), CARD_HEIGHT)
         widget.setVisible(self._accepts(item))
         self._widgets[item] = widget
         self._forgetNeedMax()
-        self._overlay.update()  # 빈 리스트 안내를 즉시 감춘다
+        if not self._filling or self._model.rowCount() == 1:
+            self._overlay.update()  # 빈 리스트 안내를 즉시 감춘다
         self._scheduleJoins()  # 고른 카드 사이에 끼면 띠가 끊긴다 — 고른 카드가 없으면 아무것도 안 한다
         # 날짜 연도 — 들어온 카드만 다음 턴에 한 번에 본다(배치 뒤라야 폭이 있다)
         if not self._newCards:
@@ -1215,6 +1237,44 @@ class ContentListView(QScrollArea):
         self._showCards()
         self._overlay.update()
         self._scheduleRehover()
+
+    def _onFill(self, on: bool) -> None:
+        """저장된 카드 한 묶음을 넣는 동안 배치를 멈추고, 끝에 한 번 배치한다. 보이는 카드는 움직이지 않는다.
+
+        보이는 컨테이너에 카드를 한 장씩 보이면 그때마다 모든 카드를 다시 배치한다. 여러 장 작업(`_onBulk`)처럼
+        컨테이너를 숨기지는 않는다 — 묶음이 이어서 오므로 누르고 있던 버튼과 hover가 묶음마다 풀린다.
+        """
+        self._filling = on
+        if on:
+            self._fillAnchor = self._topCard()
+            self._layout.setEnabled(False)
+            return
+        anchor, self._fillAnchor = self._fillAnchor, None
+        self._layout.setEnabled(True)
+        self._layout.invalidate()  # 멈춘 동안의 무효화는 배치로 이어지지 않았다
+        if not self.isVisible():
+            return  # 창이 뜰 때 배치한다
+        self._scroller.setHolding(True)
+        try:
+            # 스크롤 영역이 컨테이너 높이와 스크롤 범위를 바로 다시 정하게 한다 — 다음 턴이면 보던 자리를
+            # 맞추기 전에 한 번 그려질 수 있다
+            QApplication.sendEvent(self, QEvent(QEvent.Type.LayoutRequest))
+            self._layout.activate()
+            if anchor is not None and anchor[0].y() != anchor[1]:
+                self._scroller.shift(anchor[0].y() - anchor[1])
+        finally:
+            self._scroller.setHolding(False)
+        self._scheduleRehover()
+
+    def _topCard(self) -> tuple[ContentItemWidget, int] | None:
+        """뷰포트 맨 위에 걸친 카드와 그 세로 자리. 보이는 카드가 없으면 None."""
+        top = self.verticalScrollBar().value()
+        for index in range(self._layout.count()):
+            card = self._layout.itemAt(index).widget()
+            if isinstance(card, ContentItemWidget) and card.isVisible():
+                if card.y() + card.height() > top:
+                    return card, card.y()
+        return None
 
     def _onItemReleased(self, item: ContentItem) -> None:
         """되살릴 수 없게 된 카드의 위젯을 지운다 (#561)."""
