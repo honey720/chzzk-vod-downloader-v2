@@ -187,6 +187,40 @@ def test_new_sort_shows_its_first_cards_at_once(qtbot: QtBot, one_at_a_time: Non
     assert _shown(win.listView) == now
 
 
+@pytest.mark.parametrize("sort", [None, "title"], ids=["filter", "filter-and-sort"])
+def test_new_filter_shows_its_first_cards_at_once(
+    qtbot: QtBot, one_at_a_time: None, sort: str | None
+) -> None:
+    """넣는 중에 필터를 켜면 맨 위 화면이 그 자리에서 필터에 맞는 첫 카드로 차야 한다.
+
+    60장 가운데 30~39만 완료, 완료 필터(· 제목 내림차순) -> 다음 바퀴 전에 30부터(39부터), 다 넣은 뒤에도 같은 화면
+    """
+    settings_module.open_settings()
+    settings_module.update_settings({"window": _window(600, 300)})
+    done = range(30, 40)
+    seed_cards(
+        [
+            {"id": n + 1, "title": f"{n:02}", **({"state": "finished"} if n in done else {})}
+            for n in range(CARDS)
+        ]
+    )
+    win = VodDownloader()
+    QApplication.processEvents()
+    assert win.cardKeeper.isRestoring(), "전제: 넣을 카드가 남아 있다"
+
+    win.contentManager.order.setFilter("finished")
+    if sort:
+        win.contentManager.order.setSort(sort, descending=True)
+    now = _shown(win.listView)
+
+    room = math.ceil(win.listView.viewport().height() / view_module.CARD_CELL)
+    assert room < len(done), "전제: 완료 카드가 한 화면을 넘는다"
+    expected = [f"{n:02}" for n in (reversed(done) if sort else done)]
+    assert [title for title, _ in now] == expected[:room]
+    _finish(qtbot, win)
+    assert _shown(win.listView) == now
+
+
 def test_new_sort_while_scrolled_keeps_the_scrolled_place(
     qtbot: QtBot, one_at_a_time: None
 ) -> None:

@@ -15,6 +15,7 @@ import math
 import sqlite3
 import time
 from collections import deque
+from itertools import islice
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -71,7 +72,8 @@ class CardKeeper(QObject):
         self._model.itemRemoved.connect(self._onRemoved)
         self._model.itemChanged.connect(self._onChanged)
         self._model.bulkChanged.connect(self._onBulk)
-        self._order.orderReset.connect(self._onOrderReset)
+        self._order.orderReset.connect(self._onViewChanged)
+        self._order.filterChanged.connect(self._onViewChanged)
         content.itemStarted.connect(self._onStarted)
         content.itemStopped.connect(self._onEnded)
         content.itemPaused.connect(self.save)
@@ -155,13 +157,13 @@ class CardKeeper(QObject):
             self._model.endFill()
             self._inserting = False
 
-    def _onOrderReset(self) -> None:
-        """넣는 중에 정렬이 바뀌었다 — 새 정렬의 첫 화면에 드는 카드를 바로 넣고 나머지를 다시 늘어놓는다."""
+    def _onViewChanged(self) -> None:
+        """넣는 중에 정렬이나 필터가 바뀌었다 — 새 첫 화면에 보일 카드를 바로 넣고 나머지를 다시 늘어놓는다."""
         if not self._queue:
             return
         waiting = set(self._queue)
-        first = self._order.arrange([*self._model.items, *waiting])[: self._firstScreen]
-        now = [item for item in first if item in waiting]
+        shown = filter(self._order.accepts, self._order.arrange([*self._model.items, *waiting]))
+        now = [item for item in islice(shown, self._firstScreen) if item in waiting]
         self._queue = deque(self._order.arrange(waiting.difference(now)))
         self._insert(now)
 
