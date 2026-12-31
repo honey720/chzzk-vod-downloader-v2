@@ -31,6 +31,9 @@ class ContentListModel(QObject):
     # 여러 장을 한 번에 넣거나 빼기 시작했다(True) · 끝났다(False) (#561 — 선택 지우기 · 되살리기). 구독자는 그동안
     # 카드마다 하던 다시 맞추기(목록 레이아웃 · 칩 숫자 알림)를 끝에 한 번으로 모은다. 겹쳐 불러도 바깥 한 쌍만 낸다
     bulkChanged = Signal(bool)
+    # 저장된 카드를 한 묶음 넣기 시작했다(True) · 끝났다(False). `bulkChanged`와 달리 사용자가 목록을 쓰는
+    # 중에 이어서 온다 — 구독자는 카드를 숨기지 않고, 보이는 카드와 초점 · 누르던 버튼을 그대로 둔다
+    fillChanged = Signal(bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -54,6 +57,14 @@ class ContentListModel(QObject):
     def inBulk(self) -> bool:
         """여러 장 작업 중인지."""
         return self._bulk > 0
+
+    def beginFill(self) -> None:
+        """저장된 카드 한 묶음을 넣기 시작한다 — 이벤트 루프로 돌아가기 전에 `endFill`을 부른다."""
+        self.fillChanged.emit(True)
+
+    def endFill(self) -> None:
+        """저장된 카드 한 묶음을 다 넣었다."""
+        self.fillChanged.emit(False)
 
     def rowCount(self) -> int:
         return len(self.items)

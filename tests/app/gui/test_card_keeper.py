@@ -307,6 +307,23 @@ def test_broken_card_is_skipped_alone(qtbot, seed, caplog: pytest.LogCaptureFixt
     assert len(saved_cards()) == 3
 
 
+@pytest.mark.parametrize("paths", ['"/a/b"', "null", '{"a": 1}', "3"])
+def test_section_paths_that_are_not_a_list_break_only_their_card(qtbot, seed, paths: str) -> None:
+    """구간 파일 경로가 배열이 아닌 카드는 그 카드만 빠지고 저장된 행은 그대로여야 한다.
+
+    셋 가운데 둘째의 경로가 글 · null · 사전 · 숫자 -> 목록 A · C, DB의 세 행은 켜기 전과 같음
+    """
+    seed([{"id": 1, "title": "A"}, {"id": 2, "title": "B", "section_paths": paths}])
+    seed_card(3, title="C", section_paths='["/a/1", "/a/2"]')
+    before = saved_cards()
+
+    win = _open(qtbot)
+
+    assert _titles(win) == ["A", "C"]
+    assert win.contentManager.model.items[1].section_paths == ("/a/1", "/a/2")
+    assert saved_cards() == before
+
+
 def test_text_that_is_not_utf8_breaks_only_its_card(qtbot, seed) -> None:
     """제목이 UTF-8이 아닌 카드는 그 카드만 빠지고 저장은 계속되어야 한다.
 

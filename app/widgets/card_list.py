@@ -10,12 +10,14 @@ from PySide6.QtGui import (
     QDragLeaveEvent,
     QDropEvent,
     QKeyEvent,
+    QShowEvent,
     QWheelEvent,
     QKeySequence,
     QPainter,
     QColor,
 )
 import app.theme as theme
+from app.widgets.card_fill import CardFill
 from app.widgets.focus_ring import FocusRing, watch_dialog_buttons
 from app.widgets.lazy_images import LazyImages
 from app.widgets.narrow_steps import RETURN_SLACK
@@ -405,12 +407,18 @@ class ContentListView(QScrollArea):
         # Shift 범위의 기준 카드 — 마지막으로 하나를 고르거나 푼 카드
         self._anchor: ContentItem | None = None
         self._lazyImages = LazyImages(self)  # 되살린 카드의 이미지는 보일 때 받는다 (#228)
+        self._fill = CardFill(self, self._layout, self._scroller)  # 저장된 카드의 묶음 넣기 (#936)
         self._resizing = False  # 창 크기를 끄는 중 — 화면 밖 카드 배치를 미루고 카드 hover를 끈다
 
         self._overlay = _Overlay(self)
         self._overlay.setGeometry(self.rect())
         self._overlay.raise_()
         self._overlay.show()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """창이 처음 그려지기 전에 날짜 연도를 정한다 — 되살린 카드의 날짜가 뜬 뒤에 바뀌지 않는다."""
+        super().showEvent(event)
+        self._fitDates()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1045,6 +1053,7 @@ class ContentListView(QScrollArea):
         bulk = getattr(model, "bulkChanged", None)
         if bulk is not None:
             bulk.connect(self._onBulk)
+        self._fill.follow(model)
         # 방어적 동기화 — 지금은 setModel이 항상 빈 모델로 불리지만(생성 직후),
         # 나중에 미리 채워진 모델이 들어와도 깨지지 않게 기존 항목을 반영한다
         for row in range(model.rowCount()):
@@ -1175,10 +1184,12 @@ class ContentListView(QScrollArea):
         widget.setShowYear(self._showYear)
         widget.setPicking(self._selecting)
         self._layout.insertWidget(self._placeOf(item, row), widget)
+        self._fill.prepare(widget, CARD_HEIGHT)
         widget.setVisible(self._accepts(item))
         self._widgets[item] = widget
         self._forgetNeedMax()
-        self._overlay.update()  # 빈 리스트 안내를 즉시 감춘다
+        if not self._fill.isFilling() or self._model.rowCount() == 1:
+            self._overlay.update()  # 빈 리스트 안내를 즉시 감춘다
         self._scheduleJoins()  # 고른 카드 사이에 끼면 띠가 끊긴다 — 고른 카드가 없으면 아무것도 안 한다
         # 날짜 연도 — 들어온 카드만 다음 턴에 한 번에 본다(배치 뒤라야 폭이 있다)
         if not self._newCards:

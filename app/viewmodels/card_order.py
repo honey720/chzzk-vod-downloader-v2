@@ -18,6 +18,7 @@
 """
 
 from bisect import bisect_left
+from collections.abc import Iterable
 from functools import total_ordering
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -134,6 +135,9 @@ class CardOrder(QObject):
         bulk = getattr(model, "bulkChanged", None)  # 대역 모델에는 없을 수 있다
         if bulk is not None:
             bulk.connect(self._onBulk)
+        fill = getattr(model, "fillChanged", None)
+        if fill is not None:
+            fill.connect(self._onBulk)
 
     def _onBulk(self, on: bool) -> None:
         """여러 장 작업이 시작되면 칩 숫자 알림을 모으고, 끝나면 모은 것을 한 번 낸다."""
@@ -174,6 +178,10 @@ class CardOrder(QObject):
     def ordered(self) -> list[ContentItem]:
         """보이는 차례의 모든 카드(필터와 무관) — 다운로드 차례이기도 하다."""
         return list(self._ordered)
+
+    def arrange(self, items: Iterable[ContentItem]) -> list[ContentItem]:
+        """카드를 지금 정렬의 보이는 차례로 늘어놓는다. 아직 목록에 넣지 않은 카드는 `position`이 있어야 한다."""
+        return sorted(items, key=self._key)
 
     def indexOf(self, item: ContentItem) -> int:
         """보이는 차례에서 그 카드의 자리."""
@@ -230,7 +238,7 @@ class CardOrder(QObject):
         무관하게 끝이다. 같은 값끼리는 추가된 차례 — 내림차순이면 그것도 뒤집혀 목록 전체가 뒤집힌
         차례와 같다.
         """
-        seq = self._seq[item]
+        seq = self._seq[item] if item in self._seq else item.position
         unknown = 0
         if self._sortBy == "title":
             value = item.title.casefold()
