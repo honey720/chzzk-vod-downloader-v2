@@ -186,6 +186,29 @@ def test_new_sort_shows_its_first_cards_at_once(qtbot: QtBot, one_at_a_time: Non
     assert _shown(win.listView) == now
 
 
+def test_new_sort_while_scrolled_keeps_the_scrolled_place(
+    qtbot: QtBot, one_at_a_time: None
+) -> None:
+    """스크롤한 채 정렬을 바꾸면 그 자리에 온 카드가 새 첫 화면을 끼운 뒤에도 그 자리에 있어야 한다.
+
+    20장 이상 들어왔을 때 세 칸 스크롤, 제목 내림차순 -> 들어온 카드의 내림차순 넷째가 뷰포트 맨 위
+    """
+    _seed(window=_window(600, 300))
+    win = VodDownloader()
+    view, model = win.listView, win.contentManager.model
+    qtbot.waitUntil(lambda: model.rowCount() >= 20)
+    first, second = (view.widgetFor(item) for item in model.items[:2])
+    loaded = sorted((item.title for item in model.items), reverse=True)
+    view.verticalScrollBar().setValue(3 * (second.y() - first.y()) + first.y())
+    assert win.cardKeeper.isRestoring(), "전제: 넣을 카드가 남아 있다"
+
+    win.contentManager.order.setSort("title", descending=True)
+
+    assert loaded[0] != f"{CARDS - 1:02}" and model.rowCount() > len(loaded)
+    tops = [title for title, y in _shown(view) if y >= -view_module.CARD_CELL // 2]
+    assert tops[0] == loaded[3]
+
+
 class _Hides(QObject):
     """지켜보는 위젯이 숨은 횟수를 센다."""
 
