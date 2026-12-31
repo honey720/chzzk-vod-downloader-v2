@@ -29,8 +29,9 @@ from core.models.download_state import DownloadState
 logger = logging.getLogger(__name__)
 
 # 되살릴 때 카드 한 묶음을 넣고 배치하는 데 쓰려는 시간(초). 앞 묶음에 걸린 시간으로 다음 묶음의 장수를 정한다.
-# 묶음 뒤의 그리기까지 더해 화면이 100ms 넘게 멈추지 않게 그 절반으로 둔다
-SLICE_SECONDS = 0.05
+# 묶음 뒤의 그리기까지 더해 약 30ms 안에 화면을 내보낸다 — 간격이 그보다 벌어지면 화면에 내보내는 호출이 0.4초
+# 넘게 기다리는 Windows 기기가 있다
+SLICE_SECONDS = 0.02
 # 저장에 실패한 뒤 다시 쓰기까지 쉬는 시간(ms). DB가 잠겨 있으면 쓰기 한 번이 몇 초를 기다리므로, 쉬지 않으면
 # 카드가 바뀔 때마다 창이 멈춘다
 RETRY_MS = 30_000

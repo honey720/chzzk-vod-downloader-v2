@@ -95,6 +95,8 @@ def _run(maximized: bool, monkeypatch: pytest.MonkeyPatch) -> dict:
     begin = time.perf_counter()
     win = VodDownloader()
     shown = time.perf_counter()
+    fills: list[tuple[bool, float]] = []  # 묶음 넣기의 (시작인지, 시각)
+    win.contentManager.model.fillChanged.connect(lambda on: fills.append((on, time.perf_counter())))
     timer.start()
     ticks.append(shown)
     while win.cardKeeper.isRestoring() and time.perf_counter() - shown < RUN_LIMIT_S:
@@ -120,6 +122,11 @@ def _run(maximized: bool, monkeypatch: pytest.MonkeyPatch) -> dict:
         "first_paint_room": math.ceil(height / view_module.CARD_CELL),
         "paints": len(paints),
         "filled_ms": round((filled - shown) * 1000, 1),
+        "batches": len(fills) // 2,
+        "batch_max_ms": round(
+            max((end - on for (_, on), (_, end) in zip(fills[::2], fills[1::2])), default=0) * 1000,
+            1,
+        ),
         "max_gap_ms": round(gaps[0], 1),
         "top_ms": [round(gap, 1) for gap in gaps[:5]],
         "over_50": sum(gap > 50 for gap in gaps),
