@@ -230,11 +230,15 @@ def test_closing_the_app_ends_the_wait(
 
     worker = threading.Thread(target=look, daemon=True)
     worker.start()
-    assert waiting.wait(WAIT), "전제: 조회가 기다리고 있다"
-    network.stop_waiting_for_retries()
-    worker.join(WAIT)
+    try:
+        assert waiting.wait(WAIT), "전제: 조회가 기다리고 있다"
+        network.stop_waiting_for_retries()
+        worker.join(WAIT)
+        assert not worker.is_alive()
+    finally:  # 검사가 실패해도 대역이 되돌려지기 전에 스레드를 끝낸다
+        closing.set()
+        worker.join(WAIT)
 
-    assert not worker.is_alive()
     assert len(errors) == 1
     assert session.calls == 1
 
